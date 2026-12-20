@@ -1,0 +1,13 @@
+//! Papyrus's engine: the library on disk (SQLite + Markdown notes), finding papers from a DOI,
+//! reading PDFs with Darkline, and the Claude agent that summarizes and links them.
+
+pub mod agent;
+pub mod db;
+pub mod extract;
+pub mod fetch;
+pub mod library;
+pub mod model;
+pub mod note;
+
+pub use library::{Config, EFFORTS, Library, MODELS, config_path, default_root, expand};
+pub use model::{Collection, Link, LinkView, Paper, Status, Summary, TagCount};

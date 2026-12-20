@@ -1,0 +1,500 @@
+//! Finding a paper from what the person typed: a DOI, an arXiv id, a URL or a local PDF.
+//! Metadata comes from Crossref (or arXiv); full text from open-access sources only:
+//! Unpaywall, arXiv, bioRxiv/medRxiv, Europe PMC (PDF, else its JATS full text).
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::Value;
+use std::io::Read;
+use std::path::PathBuf;
+use std::time::Duration;
+
+const UA: &str = concat!("Papyrus/", env!("CARGO_PKG_VERSION"), " (paper summarizer; open-access lookups)");
+const MAX_PDF: u64 = 200 * 1024 * 1024;
+
+/// What the person asked to add.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    Doi(String),
+    Arxiv(String),
+    PdfFile(PathBuf),
+    PdfUrl(String),
+}
+
+impl Input {
+    pub fn describe(&self) -> String {
+        match self {
+            Input::Doi(d) => format!("doi:{d}"),
+            Input::Arxiv(a) => format!("arXiv:{a}"),
+            Input::PdfFile(p) => p.display().to_string(),
+            Input::PdfUrl(u) => u.clone(),
+        }
+    }
+}
+
+/// Find a DOI inside any text (a URL, a reference, a page of a PDF).
+pub fn find_doi(s: &str) -> Option<String> {
+    let lower_idx = s.find("10.")?;
+    // Try every "10." occurrence: the first may be a version number.
+    let mut from = lower_idx;
+    loop {
+        let rest = &s[from..];
+        if let Some(d) = doi_at(rest) {
+            return Some(d);
+        }
+        let next = rest[3..].find("10.")?;
+        from += 3 + next;
+    }
+}
+
+fn doi_at(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut i = 3;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i - 3 < 4 || i - 3 > 9 || b.get(i) != Some(&b'/') {
+        return None;
+    }
+    i += 1;
+    let start_suffix = i;
+    while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'"' | b'<' | b'>' | b'{' | b'}' | b'|' | b'\\' | b'^' | b'`') {
+        i += 1;
+    }
+    let mut doi = &s[..i];
+    // Trailing punctuation belongs to the sentence, not the DOI.
+    while doi.len() > start_suffix && doi.ends_with(['.', ',', ';', ')', ']', '\'']) {
+        // Keep a closing parenthesis that closes one opened inside the DOI.
+        if doi.ends_with(')') && doi.matches('(').count() >= doi.matches(')').count() {
+            break;
+        }
+        doi = &doi[..doi.len() - 1];
+    }
+    if doi.len() <= start_suffix {
+        return None;
+    }
+    Some(doi.to_string())
+}
+
+/// An arXiv identifier from `2301.01234`, `arXiv:2301.01234v2`, an abs/pdf URL or an arXiv DOI.
+pub fn find_arxiv(s: &str) -> Option<String> {
+    let s = s.trim();
+    let lower = s.to_ascii_lowercase();
+    let tail = if let Some(i) = lower.find("arxiv.org/abs/").or_else(|| lower.find("arxiv.org/pdf/")) {
+        &s[i + 14..]
+    } else if let Some(i) = lower.find("arxiv.") {
+        &s[i + 6..]
+    } else if let Some(stripped) = lower.strip_prefix("arxiv:") {
+        &s[s.len() - stripped.len()..]
+    } else {
+        s
+    };
+    let id: String = tail.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '/' || *c == '-').collect();
+    let id = id.trim_end_matches(".pdf").trim_end_matches('/');
+    // New-style ids: YYMM.NNNNN with an optional version.
+    let (num, _ver) = id.split_once('v').map_or((id, ""), |(a, b)| (a, b));
+    let ok = num.len() >= 9 && num.as_bytes()[4] == b'.' && num[..4].bytes().all(|c| c.is_ascii_digit()) && num[5..].bytes().all(|c| c.is_ascii_digit());
+    if ok { Some(num.to_string()) } else { None }
+}
+
+/// Read what the person typed or dropped.
+pub fn parse_input(raw: &str) -> Result<Input> {
+    let s = raw.trim().trim_matches('"').trim_matches('\'');
+    if s.is_empty() {
+        bail!("Paste a DOI, an arXiv id, a link or a PDF path");
+    }
+    let decoded;
+    let path = match s.strip_prefix("file://") {
+        Some(rest) => {
+            decoded = percent_decode(rest);
+            decoded.as_str()
+        }
+        None => s,
+    };
+    let expanded = if let Some(rest) = path.strip_prefix("~/") { std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest)) } else { Some(PathBuf::from(path)) };
+    if let Some(p) = expanded.filter(|p| p.is_file()) {
+        return Ok(Input::PdfFile(p));
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.contains("arxiv") || (find_arxiv(s).is_some() && !s.contains('/')) {
+        if let Some(id) = find_arxiv(s) {
+            return Ok(Input::Arxiv(id));
+        }
+    }
+    if let Some(doi) = find_doi(s) {
+        if doi.to_ascii_lowercase().starts_with("10.48550/arxiv.") {
+            if let Some(id) = find_arxiv(&doi) {
+                return Ok(Input::Arxiv(id));
+            }
+        }
+        return Ok(Input::Doi(doi));
+    }
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Ok(Input::PdfUrl(s.to_string()));
+    }
+    if lower.ends_with(".pdf") {
+        bail!("No such file: {s}");
+    }
+    bail!("Couldn't read “{s}” as a DOI, arXiv id, link or PDF path")
+}
+
+/// Bibliographic details.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Meta {
+    pub doi: Option<String>,
+    pub title: String,
+    pub authors: Vec<String>,
+    pub year: Option<i32>,
+    pub venue: Option<String>,
+    pub abstract_: Option<String>,
+    pub url: Option<String>,
+}
+
+/// Full text found for a paper.
+pub enum FullText {
+    Pdf { bytes: Vec<u8>, source: String, url: String },
+    /// Text only (JATS XML turned into Markdown), when no PDF could be downloaded.
+    Text { markdown: String, source: String, url: String },
+}
+
+pub struct Fetcher {
+    agent: ureq::Agent,
+    /// Unpaywall asks callers for a contact address; without one it is skipped.
+    email: Option<String>,
+}
+
+fn strip_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// JATS XML (PMC, bioRxiv) as rough Markdown: section titles become headings, paragraphs
+/// paragraphs; references and tables' markup dropped.
+pub fn jats_to_markdown(xml: &str) -> String {
+    let mut out = String::new();
+    let take = |tag: &str, s: &str| -> Option<(usize, usize)> {
+        let open = s.find(&format!("<{tag}"))?;
+        let body = open + s[open..].find('>')? + 1;
+        let close = body + s[body..].find(&format!("</{tag}>"))?;
+        Some((body, close))
+    };
+    if let Some((a, b)) = take("article-title", xml) {
+        out.push_str(&format!("# {}\n\n", strip_tags(&xml[a..b])));
+    }
+    if let Some((a, b)) = take("abstract", xml) {
+        out.push_str(&format!("## Abstract\n\n{}\n\n", strip_tags(&xml[a..b])));
+    }
+    let body = take("body", xml).map_or("", |(a, b)| &xml[a..b]);
+    // Walk titles and paragraphs in order.
+    let mut i = 0;
+    while i < body.len() {
+        let next_title = body[i..].find("<title").map(|x| x + i);
+        let next_p = body[i..].find("<p").map(|x| x + i).filter(|&x| body[x + 2..].starts_with(['>', ' ']));
+        let (tag, at) = match (next_title, next_p) {
+            (Some(t), Some(p)) if t < p => ("title", t),
+            (_, Some(p)) => ("p", p),
+            (Some(t), None) => ("title", t),
+            (None, None) => break,
+        };
+        let Some((a, b)) = take(tag, &body[at..]) else { break };
+        let text = strip_tags(&body[at + a..at + b]);
+        if !text.is_empty() {
+            if tag == "title" {
+                out.push_str(&format!("## {text}\n\n"));
+            } else {
+                out.push_str(&text);
+                out.push_str("\n\n");
+            }
+        }
+        i = at + b;
+    }
+    out
+}
+
+fn json_str(v: &Value) -> Option<String> {
+    v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+impl Fetcher {
+    pub fn new(email: Option<String>) -> Fetcher {
+        let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).user_agent(UA).build();
+        Fetcher { agent: config.into(), email: email.filter(|e| e.contains('@')) }
+    }
+
+    fn get_json(&self, url: &str) -> Result<Value> {
+        let mut resp = self.agent.get(url).header("Accept", "application/json").call().with_context(|| format!("GET {url}"))?;
+        Ok(resp.body_mut().with_config().limit(32 * 1024 * 1024).read_json::<Value>()?)
+    }
+
+    fn get_text(&self, url: &str) -> Result<String> {
+        let mut resp = self.agent.get(url).call().with_context(|| format!("GET {url}"))?;
+        Ok(resp.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string()?)
+    }
+
+    /// Download a URL and keep it only if it really is a PDF (publishers often answer with an
+    /// HTML landing page or a bot check).
+    pub fn get_pdf(&self, url: &str) -> Result<Vec<u8>> {
+        let mut resp = self.agent.get(url).header("Accept", "application/pdf,*/*;q=0.5").call().with_context(|| format!("GET {url}"))?;
+        let mut bytes = Vec::new();
+        resp.body_mut().with_config().limit(MAX_PDF).reader().take(MAX_PDF).read_to_end(&mut bytes)?;
+        let head = &bytes[..bytes.len().min(1024)];
+        if !head.windows(5).any(|w| w == b"%PDF-") {
+            bail!("{url} did not return a PDF");
+        }
+        Ok(bytes)
+    }
+
+    /// Crossref's record for a DOI.
+    pub fn crossref(&self, doi: &str) -> Result<Meta> {
+        let v = self.get_json(&format!("https://api.crossref.org/works/{}", urlencode(doi)))?;
+        let m = &v["message"];
+        let title = m["title"].get(0).and_then(json_str).map(|t| strip_tags(&t)).unwrap_or_default();
+        let authors = m["author"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| {
+                        let given = json_str(&p["given"]).unwrap_or_default();
+                        let family = json_str(&p["family"]).or_else(|| json_str(&p["name"]))?;
+                        Some(if given.is_empty() { family } else { format!("{given} {family}") })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let year = ["published-print", "published-online", "issued", "created"]
+            .iter()
+            .find_map(|k| m[k]["date-parts"].get(0).and_then(|d| d.get(0)).and_then(Value::as_i64))
+            .map(|y| y as i32);
+        let venue = m["container-title"].get(0).and_then(json_str).or_else(|| json_str(&m["publisher"]).filter(|_| m["type"] == "posted-content"));
+        let abstract_ = json_str(&m["abstract"]).map(|a| strip_tags(&a).trim_start_matches("Abstract").trim().to_string());
+        Ok(Meta { doi: Some(doi.to_string()), title, authors, year, venue, abstract_, url: json_str(&m["URL"]) })
+    }
+
+    /// arXiv's Atom record.
+    pub fn arxiv_meta(&self, id: &str) -> Result<Meta> {
+        let xml = self.get_text(&format!("https://export.arxiv.org/api/query?id_list={id}"))?;
+        let entry = xml.split("<entry>").nth(1).ok_or_else(|| anyhow!("arXiv has no record for {id}"))?;
+        let field = |tag: &str| -> Option<String> {
+            let a = entry.find(&format!("<{tag}"))?;
+            let a = a + entry[a..].find('>')? + 1;
+            let b = a + entry[a..].find(&format!("</{tag}>"))?;
+            Some(strip_tags(&entry[a..b]))
+        };
+        let authors = entry.split("<author>").skip(1).filter_map(|a| a.split("<name>").nth(1)?.split("</name>").next().map(|n| n.trim().to_string())).collect();
+        let year = field("published").and_then(|p| p.get(..4)?.parse().ok());
+        let doi = field("arxiv:doi");
+        Ok(Meta {
+            doi: Some(doi.unwrap_or_else(|| format!("10.48550/arXiv.{id}"))),
+            title: field("title").unwrap_or_default(),
+            authors,
+            year,
+            venue: Some(field("arxiv:journal_ref").unwrap_or_else(|| "arXiv".into())),
+            abstract_: field("summary"),
+            url: Some(format!("https://arxiv.org/abs/{id}")),
+        })
+    }
+
+    fn try_pdf(&self, name: &str, url: &str, tried: &mut Vec<String>, log: &mut dyn FnMut(&str)) -> Option<FullText> {
+        log(&format!("Trying {name}…"));
+        match self.get_pdf(url) {
+            Ok(bytes) => Some(FullText::Pdf { bytes, source: name.into(), url: url.into() }),
+            Err(e) => {
+                tried.push(format!("{name}: {e:#}"));
+                None
+            }
+        }
+    }
+
+    /// Look for an open-access full text, trying sources in order. Returns the attempts made
+    /// when nothing worked so the person can see why.
+    pub fn full_text(&self, doi: &str, log: &mut dyn FnMut(&str)) -> std::result::Result<FullText, Vec<String>> {
+        let mut tried = Vec::new();
+        let lower = doi.to_ascii_lowercase();
+        let pdf = |name: &str, url: &str, tried: &mut Vec<String>, log: &mut dyn FnMut(&str)| self.try_pdf(name, url, tried, log);
+
+        if let Some(id) = lower.strip_prefix("10.48550/arxiv.") {
+            if let Some(t) = pdf("arxiv", &format!("https://arxiv.org/pdf/{id}"), &mut tried, log) {
+                return Ok(t);
+            }
+        }
+
+        // bioRxiv / medRxiv: their API gives the latest version and its JATS XML.
+        let mut rxiv_xml = None;
+        if lower.starts_with("10.1101/") {
+            for server in ["biorxiv", "medrxiv"] {
+                let Ok(v) = self.get_json(&format!("https://api.biorxiv.org/details/{server}/{doi}/na/json")) else { continue };
+                let Some(last) = v["collection"].as_array().and_then(|c| c.last()) else { continue };
+                let version = last["version"].as_str().unwrap_or("1").to_string();
+                rxiv_xml = json_str(&last["jatsxml"]);
+                if let Some(t) = pdf(server, &format!("https://www.{server}.org/content/{doi}v{version}.full.pdf"), &mut tried, log) {
+                    return Ok(t);
+                }
+                break;
+            }
+        }
+
+        if let Some(email) = &self.email {
+            log("Asking Unpaywall…");
+            match self.get_json(&format!("https://api.unpaywall.org/v2/{}?email={}", urlencode(doi), urlencode(email))) {
+                Ok(v) => {
+                    let mut urls: Vec<String> = Vec::new();
+                    if let Some(u) = json_str(&v["best_oa_location"]["url_for_pdf"]) {
+                        urls.push(u);
+                    }
+                    for loc in v["oa_locations"].as_array().into_iter().flatten() {
+                        if let Some(u) = json_str(&loc["url_for_pdf"]) {
+                            if !urls.contains(&u) {
+                                urls.push(u);
+                            }
+                        }
+                    }
+                    if urls.is_empty() && v["is_oa"] == Value::Bool(false) {
+                        tried.push("unpaywall: not open access".into());
+                    }
+                    for u in urls.iter().take(4) {
+                        if let Some(t) = pdf("unpaywall", u, &mut tried, log) {
+                            return Ok(t);
+                        }
+                    }
+                }
+                Err(e) => tried.push(format!("unpaywall: {e:#}")),
+            }
+        }
+
+        // Europe PMC: an open-access PDF, else its full-text XML.
+        log("Asking Europe PMC…");
+        let q = format!("https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:%22{}%22&format=json&resultType=core", urlencode(doi));
+        match self.get_json(&q) {
+            Ok(v) => {
+                if let Some(r) = v["resultList"]["result"].get(0) {
+                    let pmcid = json_str(&r["pmcid"]);
+                    let oa = r["isOpenAccess"].as_str() == Some("Y");
+                    for u in r["fullTextUrlList"]["fullTextUrl"].as_array().into_iter().flatten() {
+                        if u["documentStyle"] == "pdf" && matches!(u["availabilityCode"].as_str(), Some("OA") | Some("F")) {
+                            if let Some(url) = json_str(&u["url"]) {
+                                if let Some(t) = pdf("europepmc", &url, &mut tried, log) {
+                                    return Ok(t);
+                                }
+                            }
+                        }
+                    }
+                    if let (Some(pmcid), true) = (&pmcid, oa) {
+                        if let Some(t) = pdf("europepmc", &format!("https://europepmc.org/articles/{pmcid}?pdf=render"), &mut tried, log) {
+                            return Ok(t);
+                        }
+                        log("Reading Europe PMC full text…");
+                        let url = format!("https://www.ebi.ac.uk/europepmc/webservices/rest/{pmcid}/fullTextXML");
+                        match self.get_text(&url) {
+                            Ok(xml) => {
+                                let md = jats_to_markdown(&xml);
+                                if md.len() > 2000 {
+                                    return Ok(FullText::Text { markdown: md, source: "europepmc-xml".into(), url });
+                                }
+                                tried.push("europepmc: full text too short".into());
+                            }
+                            Err(e) => tried.push(format!("europepmc xml: {e:#}")),
+                        }
+                    } else if pmcid.is_none() {
+                        tried.push("europepmc: not in PMC".into());
+                    }
+                } else {
+                    tried.push("europepmc: no record".into());
+                }
+            }
+            Err(e) => tried.push(format!("europepmc: {e:#}")),
+        }
+
+        if let Some(url) = rxiv_xml {
+            log("Reading preprint full text…");
+            if let Ok(xml) = self.get_text(&url) {
+                let md = jats_to_markdown(&xml);
+                if md.len() > 2000 {
+                    return Ok(FullText::Text { markdown: md, source: "biorxiv-xml".into(), url });
+                }
+            }
+        }
+        Err(tried)
+    }
+}
+
+/// `%20` → space, for `file://` URIs from drag and drop.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && s.is_char_boundary(i + 3) {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn urlencode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_file_uris_are_decoded() {
+        let dir = std::env::temp_dir().join(format!("papyrus uri {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("my paper.pdf");
+        std::fs::write(&f, b"%PDF-1.4").unwrap();
+        let uri = format!("file://{}", f.display().to_string().replace(' ', "%20"));
+        assert!(matches!(parse_input(&uri), Ok(Input::PdfFile(p)) if p == f));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dois_are_found_in_text_and_urls() {
+        assert_eq!(find_doi("https://doi.org/10.1038/s41586-020-2649-2").as_deref(), Some("10.1038/s41586-020-2649-2"));
+        assert_eq!(find_doi("see doi:10.1101/2023.01.02.522470.").as_deref(), Some("10.1101/2023.01.02.522470"));
+        assert_eq!(find_doi("v10.2 then 10.1016/S0140-6736(20)30183-5, next").as_deref(), Some("10.1016/S0140-6736(20)30183-5"));
+        assert_eq!(find_doi("no doi here"), None);
+    }
+
+    #[test]
+    fn inputs_are_classified() {
+        assert_eq!(parse_input("10.1038/nature12373").unwrap(), Input::Doi("10.1038/nature12373".into()));
+        assert_eq!(parse_input("https://arxiv.org/abs/1706.03762v7").unwrap(), Input::Arxiv("1706.03762".into()));
+        assert_eq!(parse_input("arXiv:2301.01234").unwrap(), Input::Arxiv("2301.01234".into()));
+        assert_eq!(parse_input("10.48550/arXiv.1706.03762").unwrap(), Input::Arxiv("1706.03762".into()));
+        assert_eq!(parse_input("https://example.org/paper.pdf").unwrap(), Input::PdfUrl("https://example.org/paper.pdf".into()));
+        assert!(parse_input("hello").is_err());
+    }
+
+    #[test]
+    fn jats_becomes_markdown() {
+        let xml = "<article><article-title>On <i>Things</i></article-title><abstract><p>We study things.</p></abstract><body><sec><title>Intro</title><p>Things &amp; stuff.</p></sec></body></article>";
+        let md = jats_to_markdown(xml);
+        assert!(md.starts_with("# On Things\n"), "{md}");
+        assert!(md.contains("## Intro\n\nThings & stuff."), "{md}");
+    }
+}

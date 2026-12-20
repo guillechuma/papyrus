@@ -1,0 +1,4 @@
+[toolchain]
+# Darkline (the PDF engine and viewer) requires this toolchain.
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]

@@ -1,0 +1,564 @@
+//! A library on disk and the pipeline that fills it.
+//!
+//! ```text
+//! ~/.config/papyrus/config.json   settings, including where the library is
+//!                                 ($XDG_CONFIG_HOME, or PAPYRUS_CONFIG for a whole path)
+//!
+//! <library>/                  (default ~/Papyrus; set in Settings, or PAPYRUS_HOME)
+//!   notes/<key>.md            one Markdown note per paper (Obsidian-friendly)
+//!   pdfs/<key>.pdf            the PDFs
+//!   .papyrus/library.db       SQLite index: papers, tags, collections, links, full-text search
+//!   text/<key>.md             each paper's full text, extracted from the PDF
+//! ```
+
+use crate::agent::{Agent, LibraryContext, find_claude};
+use crate::db::{Db, now};
+use crate::fetch::{FullText, Input, Meta, parse_input};
+use crate::model::{Link, Paper, Status};
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    /// The library folder; empty means ~/Papyrus.
+    pub library: String,
+    /// Claude model alias or id for reading papers and answering questions.
+    pub model: String,
+    /// Claude's thinking effort: low, medium, high, xhigh or max.
+    pub effort: String,
+    /// Path to the `claude` executable; empty finds it on PATH.
+    pub claude_path: String,
+    /// Sent to Unpaywall, which asks API users for a contact address. Empty skips Unpaywall.
+    pub contact_email: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { library: String::new(), model: "opus".into(), effort: "medium".into(), claude_path: String::new(), contact_email: String::new() }
+    }
+}
+
+pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// `~/x` → `$HOME/x`.
+pub fn expand(p: &str) -> PathBuf {
+    match p.strip_prefix("~/") {
+        Some(rest) => home().join(rest),
+        None if p == "~" => home(),
+        None => PathBuf::from(p),
+    }
+}
+
+/// Where settings live: `$PAPYRUS_CONFIG`, else `$XDG_CONFIG_HOME/papyrus/config.json`, else
+/// `~/.config/papyrus/config.json`.
+pub fn config_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("PAPYRUS_CONFIG") {
+        return PathBuf::from(p);
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".config"));
+    base.join("papyrus").join("config.json")
+}
+
+impl Config {
+    pub fn load() -> Config {
+        std::fs::read_to_string(config_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let path = config_path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(tmp, &path)?;
+        Ok(())
+    }
+}
+
+pub struct Library {
+    pub root: PathBuf,
+    pub db: Db,
+    pub config: Config,
+}
+
+/// The library folder: `$PAPYRUS_HOME`, else the one in the config, else `~/Papyrus`.
+pub fn default_root() -> PathBuf {
+    if let Some(p) = std::env::var_os("PAPYRUS_HOME") {
+        return PathBuf::from(p);
+    }
+    let c = Config::load();
+    if !c.library.trim().is_empty() {
+        return expand(c.library.trim());
+    }
+    home().join("Papyrus")
+}
+
+const STOP: &[&str] = &["a", "an", "the", "of", "on", "in", "for", "and", "to", "with", "from", "by", "at", "is", "are", "via", "toward", "towards", "using", "how", "why", "what", "do", "does"];
+
+fn ascii_word(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' | 'ã' | 'å' => Some('a'),
+            'é' | 'è' | 'ë' | 'ê' => Some('e'),
+            'í' | 'ì' | 'ï' | 'î' => Some('i'),
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' | 'ø' => Some('o'),
+            'ú' | 'ù' | 'ü' | 'û' => Some('u'),
+            'ñ' => Some('n'),
+            'ç' => Some('c'),
+            c if c.is_ascii_alphanumeric() => Some(c.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `smith2023crispr`: first author's family name, year, first meaningful title word.
+pub fn citekey(authors: &[String], year: Option<i32>, title: &str) -> String {
+    let family = authors.first().map(|a| ascii_word(a.rsplit(' ').next().unwrap_or(a).to_lowercase().as_str())).unwrap_or_default();
+    let word = title.split_whitespace().map(|w| ascii_word(&w.to_lowercase())).find(|w| w.len() > 2 && !STOP.contains(&w.as_str())).unwrap_or_default();
+    let mut key = format!("{}{}{}", if family.is_empty() { "anon" } else { &family }, year.map(|y| y.to_string()).unwrap_or_default(), word);
+    key.truncate(40);
+    key
+}
+
+impl Library {
+    pub fn open(root: impl Into<PathBuf>) -> Result<Library> {
+        let root = root.into();
+        for d in ["notes", "pdfs", "text", ".papyrus"] {
+            std::fs::create_dir_all(root.join(d)).with_context(|| format!("creating {}", root.join(d).display()))?;
+        }
+        // Libraries made before the full text was visible kept it in .papyrus/text.
+        let old = root.join(".papyrus/text");
+        if let Ok(entries) = std::fs::read_dir(&old) {
+            for e in entries.flatten() {
+                let to = root.join("text").join(e.file_name());
+                if !to.exists() {
+                    let _ = std::fs::rename(e.path(), to);
+                }
+            }
+            let _ = std::fs::remove_dir(&old);
+        }
+        let db = Db::open(&root.join(".papyrus/library.db"))?;
+        // Settings used to live inside the library; carry them over once.
+        let old = root.join(".papyrus/config.json");
+        let config = if !config_path().exists() && old.exists() {
+            std::fs::read_to_string(&old).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        } else {
+            Config::load()
+        };
+        let lib = Library { root, db, config };
+        if !config_path().exists() {
+            lib.save_config()?;
+            let _ = std::fs::remove_file(old);
+        }
+        Ok(lib)
+    }
+
+    pub fn save_config(&self) -> Result<()> {
+        self.config.save()
+    }
+
+    pub fn note_path(&self, key: &str) -> PathBuf {
+        self.root.join("notes").join(format!("{key}.md"))
+    }
+
+    pub fn text_path(&self, key: &str) -> PathBuf {
+        self.root.join("text").join(format!("{key}.md"))
+    }
+
+    pub fn pdf_path(&self, p: &Paper) -> Option<PathBuf> {
+        p.pdf.as_ref().map(|rel| self.root.join(rel)).filter(|p| p.is_file())
+    }
+
+    pub fn agent(&self) -> Result<Agent> {
+        let claude = find_claude(Some(&self.config.claude_path)).ok_or_else(|| anyhow!("Couldn't find the `claude` command. Install Claude Code or set its path in Settings."))?;
+        let or = |v: &str, d: &str| if v.trim().is_empty() { d.to_string() } else { v.trim().to_string() };
+        Ok(Agent { claude, model: or(&self.config.model, "opus"), effort: or(&self.config.effort, "medium") })
+    }
+
+    fn unique_key(&self, base: &str, current: Option<&str>) -> Result<String> {
+        let base = if base.is_empty() { "paper" } else { base };
+        if Some(base) == current || !self.db.key_taken(base)? {
+            return Ok(base.to_string());
+        }
+        for c in 'b'..='z' {
+            let k = format!("{base}{c}");
+            if Some(k.as_str()) == current || !self.db.key_taken(&k)? {
+                return Ok(k);
+            }
+        }
+        Ok(format!("{base}-{}", now()))
+    }
+
+    /// Add a paper from what the person typed (DOI, arXiv id, link or PDF path). Returns its id
+    /// and whether it was already in the library. The record starts `queued`; call
+    /// [`Library::process`] to fetch, read and summarize it.
+    pub fn add(&self, raw: &str) -> Result<(i64, bool)> {
+        let input = parse_input(raw)?;
+        let doi = match &input {
+            Input::Doi(d) => Some(d.clone()),
+            Input::Arxiv(a) => Some(format!("10.48550/arXiv.{a}")),
+            _ => None,
+        };
+        if let Some(d) = &doi {
+            if let Some(p) = self.db.find_by_doi(d)? {
+                return Ok((p.id, true));
+            }
+        }
+        let provisional = self.unique_key(&format!("new{}", now() % 1_000_000), None)?;
+        let mut p = Paper { key: provisional, doi, status: Status::Queued, ..Paper::default() };
+        match &input {
+            Input::PdfFile(path) => {
+                p.title = path.file_stem().map(|s| s.to_string_lossy().replace(['_', '-'], " ")).unwrap_or_default();
+                p.source = Some("local".into());
+                let rel = format!("pdfs/{}.pdf", p.key);
+                std::fs::copy(path, self.root.join(&rel)).with_context(|| format!("copying {}", path.display()))?;
+                p.pdf = Some(rel);
+            }
+            Input::PdfUrl(u) => {
+                p.url = Some(u.clone());
+                p.source = Some("url".into());
+            }
+            Input::Arxiv(a) => p.url = Some(format!("https://arxiv.org/abs/{a}")),
+            Input::Doi(d) => p.url = Some(format!("https://doi.org/{d}")),
+        }
+        let id = self.db.insert(&p)?;
+        Ok((id, false))
+    }
+
+    /// Attach a PDF to a paper (one that "needs PDF", or to replace its PDF) and queue it.
+    pub fn attach_pdf(&self, id: i64, path: &Path) -> Result<()> {
+        let mut p = self.db.paper(id)?;
+        let rel = format!("pdfs/{}.pdf", p.key);
+        let dst = self.root.join(&rel);
+        // Copying a file onto itself would truncate it.
+        let same = matches!((path.canonicalize(), dst.canonicalize()), (Ok(a), Ok(b)) if a == b);
+        if !same {
+            std::fs::copy(path, &dst).with_context(|| format!("copying {}", path.display()))?;
+        }
+        p.pdf = Some(rel);
+        p.source = Some("local".into());
+        p.status = Status::Queued;
+        p.status_detail = None;
+        self.db.update(&p)
+    }
+
+    /// One line per paper for the agent: `key | year | title | tags | tldr`.
+    pub fn catalog(&self, except: Option<i64>) -> Result<Vec<String>> {
+        Ok(self
+            .db
+            .papers()?
+            .iter()
+            .filter(|p| Some(p.id) != except && p.status == Status::Ready)
+            .map(|p| {
+                let tldr = p.summary.as_ref().map(|s| s.tldr.as_str()).unwrap_or("");
+                format!("{} | {} | {} | {} | {}", p.key, p.year.map(|y| y.to_string()).unwrap_or_default(), p.display_title(), p.tags.join(", "), tldr)
+            })
+            .collect())
+    }
+
+    fn apply_meta(p: &mut Paper, m: Meta) {
+        if !m.title.is_empty() {
+            p.title = m.title;
+        }
+        if !m.authors.is_empty() {
+            p.authors = m.authors;
+        }
+        p.year = m.year.or(p.year);
+        p.venue = m.venue.or(p.venue.take());
+        p.abstract_ = m.abstract_.or(p.abstract_.take());
+        // An arXiv paper keeps its arXiv DOI: it is what finds the PDF and what dedupes a re-add.
+        let arxiv = p.doi.as_deref().is_some_and(|d| d.to_ascii_lowercase().starts_with("10.48550/arxiv."));
+        if !arxiv {
+            p.doi = m.doi.or(p.doi.take());
+        }
+        if p.url.is_none() {
+            p.url = m.url;
+        }
+    }
+
+    /// Give a paper its real citation key once its authors, year and title are known, moving
+    /// its files along.
+    fn rekey(&self, p: &mut Paper) -> Result<()> {
+        if !p.key.starts_with("new") || p.title.is_empty() {
+            return Ok(());
+        }
+        let key = self.unique_key(&citekey(&p.authors, p.year, &p.title), Some(&p.key))?;
+        if key == p.key {
+            return Ok(());
+        }
+        if let Some(rel) = &p.pdf {
+            let new_rel = format!("pdfs/{key}.pdf");
+            if std::fs::rename(self.root.join(rel), self.root.join(&new_rel)).is_ok() {
+                p.pdf = Some(new_rel);
+            }
+        }
+        let _ = std::fs::rename(self.text_path(&p.key), self.text_path(&key));
+        let _ = std::fs::remove_file(self.note_path(&p.key));
+        p.key = key;
+        self.db.update(p)
+    }
+
+    fn step(&self, p: &mut Paper, status: Status, detail: &str, progress: &mut dyn FnMut(Status, &str)) -> Result<()> {
+        p.status = status;
+        p.status_detail = Some(detail.to_string());
+        self.db.set_status(p.id, status, Some(detail))?;
+        progress(status, detail);
+        Ok(())
+    }
+
+    /// Fetch, read and summarize a queued paper. Errors are recorded on the paper too.
+    pub fn process(&self, id: i64, progress: &mut dyn FnMut(Status, &str)) -> Result<()> {
+        let r = self.process_inner(id, progress);
+        if let Err(e) = &r {
+            let msg = format!("{e:#}");
+            self.db.set_status(id, Status::Failed, Some(&msg))?;
+            progress(Status::Failed, &msg);
+            if let Ok(p) = self.db.paper(id) {
+                self.write_note(&p).ok();
+            }
+        }
+        r
+    }
+
+    fn process_inner(&self, id: i64, progress: &mut dyn FnMut(Status, &str)) -> Result<()> {
+        let mut p = self.db.paper(id)?;
+        let fetcher = crate::fetch::Fetcher::new(Some(self.config.contact_email.clone()));
+        let mut text: Option<String> = None;
+
+        // 1. Metadata and full text.
+        self.step(&mut p, Status::Fetching, "Looking up the paper…", progress)?;
+        if let Some(doi) = p.doi.clone() {
+            let lower = doi.to_ascii_lowercase();
+            let meta = if let Some(a) = lower.strip_prefix("10.48550/arxiv.") { fetcher.arxiv_meta(a) } else { fetcher.crossref(&doi) };
+            match meta {
+                Ok(m) => {
+                    Self::apply_meta(&mut p, m);
+                    if let Some(d) = &p.doi {
+                        if let Some(other) = self.db.find_by_doi(d)?.filter(|o| o.id != p.id) {
+                            bail!("Already in the library as {} ({d})", other.key);
+                        }
+                    }
+                }
+                Err(e) if p.pdf.is_none() => bail!("Couldn't find {doi}: {e:#}"),
+                Err(_) => {}
+            }
+            self.db.update(&p)?;
+            self.rekey(&mut p)?;
+        }
+        if p.pdf.is_none() {
+            let found = if let Some(doi) = p.doi.clone() {
+                let mut log = |m: &str| {
+                    let _ = self.db.set_status(id, Status::Fetching, Some(m));
+                    progress(Status::Fetching, m);
+                };
+                fetcher.full_text(&doi, &mut log)
+            } else if let Some(url) = p.url.clone() {
+                fetcher.get_pdf(&url).map(|bytes| FullText::Pdf { bytes, source: "url".into(), url }).map_err(|e| vec![format!("{e:#}")])
+            } else {
+                Err(vec!["nothing to fetch".into()])
+            };
+            match found {
+                Ok(FullText::Pdf { bytes, source, url }) => {
+                    let rel = format!("pdfs/{}.pdf", p.key);
+                    std::fs::write(self.root.join(&rel), &bytes)?;
+                    p.pdf = Some(rel);
+                    p.source = Some(source);
+                    if p.url.is_none() {
+                        p.url = Some(url);
+                    }
+                }
+                Ok(FullText::Text { markdown, source, .. }) => {
+                    p.source = Some(source);
+                    text = Some(markdown);
+                }
+                Err(tried) => {
+                    p.status = Status::NeedsPdf;
+                    p.status_detail = Some(format!("No open-access full text found. Drop the PDF here to finish.\n{}", tried.join("\n")));
+                    self.db.update(&p)?;
+                    let p = self.db.paper(id)?;
+                    self.write_note(&p)?;
+                    progress(Status::NeedsPdf, "No open-access full text found");
+                    return Ok(());
+                }
+            }
+            self.db.update(&p)?;
+        }
+
+        // 2. Text.
+        if text.is_none() {
+            let pdf = self.pdf_path(&p).ok_or_else(|| anyhow!("The PDF is missing"))?;
+            self.step(&mut p, Status::Extracting, "Reading the PDF…", progress)?;
+            let ex = crate::extract::pdf_to_markdown(&pdf)?;
+            if !crate::extract::has_text(&ex.markdown) {
+                bail!("This PDF has no text layer (a scan?), so it can't be read yet");
+            }
+            if p.doi.is_none() {
+                if let Some(doi) = ex.doi.clone() {
+                    if let Some(other) = self.db.find_by_doi(&doi)?.filter(|o| o.id != p.id) {
+                        bail!("Already in the library as {} ({})", other.key, other.display_title());
+                    }
+                    p.doi = Some(doi.clone());
+                    if let Ok(m) = fetcher.crossref(&doi) {
+                        Self::apply_meta(&mut p, m);
+                    }
+                }
+            }
+            if p.title.is_empty() || p.source.as_deref() == Some("local") && p.authors.is_empty() {
+                if let Some(t) = ex.title.clone() {
+                    p.title = t;
+                }
+            }
+            text = Some(ex.markdown);
+            self.db.update(&p)?;
+        }
+        let text = text.unwrap_or_default();
+        std::fs::write(self.text_path(&p.key), &text)?;
+
+        // 3. The agent reads it.
+        self.step(&mut p, Status::Summarizing, "Claude is reading the paper…", progress)?;
+        let agent = self.agent()?;
+        let ctx = LibraryContext { tags: self.db.tag_counts()?.into_iter().map(|t| (t.tag, t.count)).collect(), catalog: self.catalog(Some(p.id))? };
+        let mut hints = String::new();
+        if !p.title.is_empty() && p.source.as_deref() != Some("local") || p.doi.is_some() {
+            hints = format!(
+                "title: {}\nauthors: {}\nyear: {}\nvenue: {}\ndoi: {}",
+                p.title,
+                p.authors.join("; "),
+                p.year.map(|y| y.to_string()).unwrap_or_default(),
+                p.venue.clone().unwrap_or_default(),
+                p.doi.clone().unwrap_or_default()
+            );
+        }
+        let summary = agent.summarize(&text, &hints, &ctx, &self.root)?;
+
+        // 4. Fill gaps from the agent's reading, file it, link it.
+        if p.title.is_empty() || p.source.as_deref() == Some("local") && p.authors.is_empty() {
+            p.title = summary.title.clone();
+        }
+        if p.authors.is_empty() {
+            p.authors = summary.authors.clone();
+        }
+        p.year = p.year.or(summary.year);
+        if p.venue.is_none() && !summary.venue.is_empty() {
+            p.venue = Some(summary.venue.clone());
+        }
+        if p.doi.is_none() && !summary.doi.is_empty() {
+            p.doi = crate::fetch::find_doi(&summary.doi);
+        }
+        self.rekey(&mut p)?;
+        let new_text = self.text_path(&p.key);
+        if !new_text.exists() {
+            std::fs::write(new_text, &text)?;
+        }
+        let mut links = Vec::new();
+        for r in &summary.related {
+            if let Some(other) = self.db.find_by_key(r.key.trim().trim_matches(['[', ']']))? {
+                if other.id != p.id {
+                    links.push(Link { src: p.id, dst: other.id, relation: r.relation.clone(), note: r.note.clone() });
+                }
+            }
+        }
+        self.db.set_auto_tags(p.id, &summary.tags)?;
+        self.db.set_links_from(p.id, &links)?;
+        p.summary = Some(summary);
+        p.status = Status::Ready;
+        p.status_detail = None;
+        self.db.update(&p)?;
+        let p = self.db.paper(p.id)?;
+        self.write_note(&p)?;
+        for l in &links {
+            if let Ok(other) = self.db.paper(l.dst) {
+                self.write_note(&other).ok();
+            }
+        }
+        progress(Status::Ready, "Done");
+        Ok(())
+    }
+
+    /// Write (or rewrite) a paper's Markdown note.
+    pub fn write_note(&self, p: &Paper) -> Result<()> {
+        let links = self.db.links_of(p.id)?;
+        let md = crate::note::note(p, &links);
+        let path = self.note_path(&p.key);
+        let tmp = path.with_extension("md.tmp");
+        std::fs::write(&tmp, md)?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+
+    /// Rewrite every note (after renaming tags or collections).
+    pub fn write_all_notes(&self) -> Result<()> {
+        for p in self.db.papers()? {
+            self.write_note(&p)?;
+        }
+        Ok(())
+    }
+
+    /// Remove a paper, its note, PDF and text, and refresh notes that linked to it.
+    pub fn remove(&self, id: i64) -> Result<()> {
+        let p = self.db.paper(id)?;
+        let linked: Vec<i64> = self.db.links_of(id)?.into_iter().map(|l| l.other_id).collect();
+        self.db.delete(id)?;
+        let _ = std::fs::remove_file(self.note_path(&p.key));
+        let _ = std::fs::remove_file(self.text_path(&p.key));
+        if let Some(pdf) = self.pdf_path(&p) {
+            let _ = std::fs::remove_file(pdf);
+        }
+        for o in linked {
+            if let Ok(o) = self.db.paper(o) {
+                self.write_note(&o).ok();
+            }
+        }
+        Ok(())
+    }
+
+    /// Ask the library a question.
+    pub fn ask(&self, question: &str) -> Result<String> {
+        if self.db.papers()?.iter().all(|p| p.status != Status::Ready) {
+            bail!("The library has no summarized papers yet");
+        }
+        let agent = self.agent()?;
+        agent.ask(question, &self.catalog(None)?, &self.root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn citekeys_read_well() {
+        assert_eq!(citekey(&["Jennifer A. Doudna".into()], Some(2012), "A Programmable Dual-RNA–Guided DNA Endonuclease"), "doudna2012programmable");
+        assert_eq!(citekey(&["José Núñez".into()], None, "On the origin"), "nunezorigin");
+        assert_eq!(citekey(&[], Some(2020), "The Genome"), "anon2020genome");
+    }
+
+    #[test]
+    fn local_pdfs_are_copied_in_and_dois_deduplicated() {
+        let dir = std::env::temp_dir().join(format!("papyrus-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // SAFETY: the only test touching the environment.
+        unsafe { std::env::set_var("PAPYRUS_CONFIG", dir.join("config.json")) };
+        let lib = Library::open(&dir).unwrap();
+        let (a, dup) = lib.add("10.1038/nature12373").unwrap();
+        assert!(!dup);
+        assert_eq!(lib.add("https://doi.org/10.1038/nature12373").unwrap(), (a, true));
+        let pdf = dir.join("in.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4 fake").unwrap();
+        let (b, _) = lib.add(pdf.to_str().unwrap()).unwrap();
+        let p = lib.db.paper(b).unwrap();
+        assert!(lib.pdf_path(&p).is_some());
+        assert_eq!(p.title, "in");
+        lib.remove(b).unwrap();
+        assert!(lib.db.papers().unwrap().iter().all(|p| p.id != b));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

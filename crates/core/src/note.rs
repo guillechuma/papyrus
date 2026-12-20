@@ -1,0 +1,206 @@
+//! A paper as Markdown: the note written to `notes/<key>.md` (front matter, Obsidian-style
+//! `[[links]]` and `#tags`), built from sections the app also shows on their own.
+
+use crate::model::{LinkView, Paper, Summary};
+use std::fmt::Write;
+
+fn yaml_str(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn bullets(out: &mut String, items: &[String]) {
+    for i in items.iter().filter(|i| !i.trim().is_empty()) {
+        writeln!(out, "- {}", i.trim()).ok();
+    }
+}
+
+fn para(out: &mut String, heading: &str, body: &str) {
+    if !body.trim().is_empty() {
+        writeln!(out, "## {heading}\n\n{}\n", body.trim()).ok();
+    }
+}
+
+/// TL;DR, question, summary, findings, conclusions, significance.
+pub fn overview(s: &Summary) -> String {
+    let mut out = String::new();
+    if !s.tldr.is_empty() {
+        writeln!(out, "> **TL;DR** — {}\n", s.tldr.trim()).ok();
+    }
+    para(&mut out, "Research question", &s.research_question);
+    para(&mut out, "Summary", &s.summary);
+    if !s.key_findings.is_empty() {
+        out.push_str("## Key findings\n\n");
+        for (i, f) in s.key_findings.iter().enumerate() {
+            writeln!(out, "{}. **{}**", i + 1, f.finding.trim()).ok();
+            if !f.evidence.trim().is_empty() {
+                writeln!(out, "   <br>*Evidence:* {}", f.evidence.trim()).ok();
+            }
+        }
+        out.push('\n');
+    }
+    if !s.key_numbers.is_empty() {
+        out.push_str("## Key numbers\n\n| Value | Meaning |\n|---|---|\n");
+        for n in &s.key_numbers {
+            writeln!(out, "| {} | {} |", n.value.replace('|', "\\|"), n.meaning.replace('|', "\\|")).ok();
+        }
+        out.push('\n');
+    }
+    para(&mut out, "Conclusions", &s.conclusions);
+    para(&mut out, "Why it matters", &s.significance);
+    out
+}
+
+/// Methods, data and tools.
+pub fn methods(s: &Summary) -> String {
+    let m = &s.methods;
+    let mut out = String::new();
+    if !m.study_design.trim().is_empty() {
+        writeln!(out, "**Design:** {}\n", m.study_design.trim()).ok();
+    }
+    para(&mut out, "How it was done", &m.overview);
+    if !s.equations.is_empty() {
+        out.push_str("## Key equations\n\n");
+        for e in &s.equations {
+            let tex = e.latex.trim().trim_matches('$').trim();
+            if tex.is_empty() {
+                continue;
+            }
+            writeln!(out, "$$\n{tex}\n$$\n").ok();
+            if !e.meaning.trim().is_empty() {
+                writeln!(out, "{}\n", e.meaning.trim()).ok();
+            }
+        }
+    }
+    let lists: [(&str, &Vec<String>); 4] = [
+        ("Techniques", &m.techniques),
+        ("Organisms & systems", &m.organisms_or_systems),
+        ("Datasets", &m.datasets),
+        ("Software & models", &m.software),
+    ];
+    for (h, items) in lists {
+        if !items.is_empty() {
+            writeln!(out, "## {h}\n").ok();
+            bullets(&mut out, items);
+            out.push('\n');
+        }
+    }
+    para(&mut out, "Sample size", &m.sample_size);
+    para(&mut out, "Statistics", &m.statistics);
+    para(&mut out, "Data & code availability", &m.data_code_availability);
+    out
+}
+
+/// Detailed results and a critical reading.
+pub fn results(s: &Summary) -> String {
+    let mut out = String::new();
+    para(&mut out, "Results", &s.results);
+    for (h, items) in [("Strengths", &s.strengths), ("Limitations", &s.limitations), ("Open questions & next steps", &s.future_directions)] {
+        if !items.is_empty() {
+            writeln!(out, "## {h}\n").ok();
+            bullets(&mut out, items);
+            out.push('\n');
+        }
+    }
+    if !s.glossary.is_empty() {
+        out.push_str("## Glossary\n\n");
+        for t in &s.glossary {
+            writeln!(out, "- **{}** — {}", t.term.trim(), t.definition.trim()).ok();
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// "Builds on [[key]] — Title: note" lines.
+pub fn links(links: &[LinkView]) -> String {
+    let mut out = String::new();
+    for l in links {
+        let rel = crate::model::relation_label(&l.relation, l.outgoing);
+        writeln!(out, "- **{rel}** [[{}]] — {}{}", l.other_key, l.other_title, if l.note.is_empty() { String::new() } else { format!(": {}", l.note) }).ok();
+    }
+    out
+}
+
+/// The whole note.
+pub fn note(p: &Paper, link_views: &[LinkView]) -> String {
+    let mut out = String::from("---\n");
+    writeln!(out, "title: {}", yaml_str(p.display_title())).ok();
+    writeln!(out, "key: {}", p.key).ok();
+    if !p.authors.is_empty() {
+        writeln!(out, "authors: [{}]", p.authors.iter().map(|a| yaml_str(a)).collect::<Vec<_>>().join(", ")).ok();
+    }
+    if let Some(y) = p.year {
+        writeln!(out, "year: {y}").ok();
+    }
+    if let Some(v) = &p.venue {
+        writeln!(out, "venue: {}", yaml_str(v)).ok();
+    }
+    if let Some(d) = &p.doi {
+        writeln!(out, "doi: {}", yaml_str(d)).ok();
+    }
+    if let Some(u) = &p.url {
+        writeln!(out, "url: {}", yaml_str(u)).ok();
+    }
+    if !p.tags.is_empty() {
+        writeln!(out, "tags: [{}]", p.tags.join(", ")).ok();
+    }
+    if !p.collections.is_empty() {
+        writeln!(out, "collections: [{}]", p.collections.iter().map(|c| yaml_str(c)).collect::<Vec<_>>().join(", ")).ok();
+    }
+    if let Some(pdf) = &p.pdf {
+        writeln!(out, "pdf: {}", yaml_str(&format!("../{pdf}"))).ok();
+    }
+    writeln!(out, "status: {}", p.status.as_str()).ok();
+    if let Some(s) = &p.summary {
+        if !s.paper_type.is_empty() {
+            writeln!(out, "type: {}", yaml_str(&s.paper_type)).ok();
+        }
+        if !s.field.is_empty() {
+            writeln!(out, "field: {}", yaml_str(&s.field)).ok();
+        }
+        writeln!(out, "summarized_by: {}", s.model).ok();
+    }
+    out.push_str("---\n\n");
+    writeln!(out, "# {}\n", p.display_title()).ok();
+    let mut byline = vec![];
+    if !p.authors.is_empty() {
+        byline.push(p.authors.join(", "));
+    }
+    if let Some(v) = &p.venue {
+        byline.push(format!("*{v}*"));
+    }
+    if let Some(y) = p.year {
+        byline.push(y.to_string());
+    }
+    if let Some(d) = &p.doi {
+        byline.push(format!("[doi:{d}](https://doi.org/{d})"));
+    }
+    if !byline.is_empty() {
+        writeln!(out, "{}\n", byline.join(" · ")).ok();
+    }
+    if !p.tags.is_empty() {
+        writeln!(out, "{}\n", p.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ")).ok();
+    }
+    match &p.summary {
+        Some(s) => {
+            out.push_str(&overview(s));
+            out.push_str("\n# Methods\n\n");
+            out.push_str(&methods(s));
+            out.push_str("\n# Results & assessment\n\n");
+            out.push_str(&results(s));
+        }
+        None => {
+            if let Some(a) = &p.abstract_ {
+                para(&mut out, "Abstract", a);
+            }
+        }
+    }
+    if !link_views.is_empty() {
+        out.push_str("\n# Related in the library\n\n");
+        out.push_str(&links(link_views));
+    }
+    if !p.user_notes.trim().is_empty() {
+        writeln!(out, "\n# My notes\n\n{}", p.user_notes.trim()).ok();
+    }
+    out
+}

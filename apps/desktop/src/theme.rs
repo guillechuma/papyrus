@@ -1,0 +1,110 @@
+//! Papyrus's look: a warm paper-and-ink palette on rune-kit's tokens, OpenMono Nerd for
+//! every word, and Nerd Font glyphs for icons.
+
+use papyrus_core::Status;
+use rune::{Color, El, TextStyle, hex, row, text};
+use rune_kit::{Kit, PaletteSeed};
+
+pub static FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/OpenMonoNerd-Regular.ttf"),
+    include_bytes!("../assets/fonts/OpenMonoNerd-Bold.ttf"),
+    include_bytes!("../assets/fonts/OpenMonoNerd-Italic.ttf"),
+    include_bytes!("../assets/fonts/OpenMonoNerd-BoldItalic.ttf"),
+];
+pub const FAMILY: &str = "OpenMono Nerd";
+
+pub fn kit(dark: bool) -> Kit {
+    let seed = if dark {
+        PaletteSeed { bg: hex("#1a1915").unwrap(), fg: hex("#ece5d6").unwrap(), accent: hex("#e3a84b").unwrap() }
+    } else {
+        PaletteSeed { bg: hex("#f7f2e8").unwrap(), fg: hex("#2b2720").unwrap(), accent: hex("#a5660f").unwrap() }
+    };
+    Kit::from_palette(seed)
+}
+
+/// Nerd Font glyphs (Font Awesome range, present in every Nerd Font).
+pub mod g {
+    pub const BOOK: &str = "\u{f02d}";
+    pub const STAR: &str = "\u{f005}";
+    pub const STAR_O: &str = "\u{f006}";
+    pub const TAG: &str = "\u{f02b}";
+    pub const TAGS: &str = "\u{f02c}";
+    pub const FOLDER: &str = "\u{f07b}";
+    pub const FOLDER_OPEN: &str = "\u{f07c}";
+    pub const REFRESH: &str = "\u{f021}";
+    pub const WARN: &str = "\u{f071}";
+    pub const COMMENTS: &str = "\u{f086}";
+    pub const COG: &str = "\u{f013}";
+    pub const SEARCH: &str = "\u{f002}";
+    pub const PLUS: &str = "\u{f067}";
+    pub const PDF: &str = "\u{f1c1}";
+    pub const LINK: &str = "\u{f0c1}";
+    pub const TRASH: &str = "\u{f1f8}";
+    pub const EXTERNAL: &str = "\u{f08e}";
+    pub const CLOCK: &str = "\u{f017}";
+    pub const CHECK: &str = "\u{f00c}";
+    pub const TIMES: &str = "\u{f00d}";
+    pub const BULB: &str = "\u{f0eb}";
+    pub const DOWNLOAD: &str = "\u{f0ed}";
+    pub const PENCIL: &str = "\u{f040}";
+    pub const COPY: &str = "\u{f0c5}";
+    pub const FILE_TEXT: &str = "\u{f0f6}";
+    pub const ALIGN_LEFT: &str = "\u{f036}";
+    pub const QUOTE: &str = "\u{f10d}";
+    pub const SCROLL: &str = "\u{f15c}";
+    pub const SPIN: &str = "\u{f110}";
+}
+
+pub fn style(base: TextStyle, size: f32, weight: f32) -> TextStyle {
+    TextStyle { size, weight, line_height: (size * 1.35).round(), ..base }
+}
+
+/// An icon glyph in a fixed square so rows line up.
+pub fn icon(glyph: &str, size: f32, color: Color, k: &Kit) -> El {
+    row().size(size + 4.0, size + 4.0).center().child(text(glyph.to_owned()).font(style(k.ty.ui, size, 400.0)).color(color))
+}
+
+/// Status colour and glyph.
+pub fn status_look(s: Status, k: &Kit) -> (Color, &'static str) {
+    match s {
+        Status::Ready => (k.c.success.icon, g::CHECK),
+        Status::NeedsPdf => (k.c.warning.icon, g::PDF),
+        Status::Failed => (k.c.danger.icon, g::WARN),
+        Status::Queued => (k.c.text_muted, g::CLOCK),
+        Status::Fetching => (k.c.info.icon, g::DOWNLOAD),
+        Status::Extracting => (k.c.info.icon, g::FILE_TEXT),
+        Status::Summarizing => (k.c.text_accent, g::BULB),
+    }
+}
+
+/// A small rounded label.
+pub fn chip(label: &str, fg: Color, bg: Color, k: &Kit) -> El {
+    row().h(22.0).px(8.0).radius(11.0).fill(bg).items_center().gap(4.0).child(text(label.to_owned()).font(k.ty.small).color(fg))
+}
+
+/// "2 minutes ago" style.
+pub fn ago(then: i64) -> String {
+    let d = (papyrus_core::db::now() - then).max(0);
+    match d {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", d / 60),
+        3600..=86_399 => format!("{} h ago", d / 3600),
+        86_400..=2_591_999 => format!("{} d ago", d / 86_400),
+        _ => format!("{} mo ago", d / 2_592_000),
+    }
+}
+
+/// A square, borderless button drawing a Nerd Font glyph. Attach `.on_press(..)`.
+pub fn gbtn(glyph: &str, help: &str, k: &Kit) -> El {
+    row()
+        .size(26.0, 26.0)
+        .radius(6.0)
+        .center()
+        .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .role("button")
+        .label(help.to_owned())
+        .help(help.to_owned())
+        .focusable(true)
+        .child(text(glyph.to_owned()).font(style(k.ty.ui, 12.0, 400.0)).color(k.c.icon_muted))
+}
