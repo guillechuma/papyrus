@@ -7,6 +7,23 @@ It also pulls out the key equations (rendered as math, in the app and in Obsidia
 paper from your existing vocabulary, and links it to related papers already in your library.
 Copy a BibTeX entry from any paper, or run `papyrus-cli bib` for the whole library.
 
+Around the reading:
+
+- **Reading status.** Mark papers to read, reading or read, and filter by status in the sidebar.
+- **Read it again.** Re-read a paper with another model or thinking level. Papyrus reuses the
+  saved text, and earlier readings are kept so you can restore one.
+- **Citations.** Each paper's reference list comes from Crossref. References already in your
+  library are linked both ways ("cites" and "cited by", also in the notes), and the others can
+  be added with one click.
+- **Highlights.** Select text in the PDF and press H to save a highlight with a comment. Highlights
+  go into the paper's note and are included in search.
+- **Compare.** Pick papers in the list with the columns button, optionally give a focus, and get
+  a side-by-side comparison table, saved to `comparisons/`.
+- **New papers.** Follow topics to get recent papers from arXiv, preprint servers (via Europe PMC)
+  and, optionally, PubMed, checked every six hours.
+- **Watch folder.** Set a folder in Settings. PDFs saved there are added and read on their own,
+  and a PDF already in the library is recognized and skipped.
+
 Built with [Rune](https://github.com/anomalyco/rune). PDFs are read and shown with
 [Darkline](https://github.com/anomalyco/darkline). Set in OpenMono Nerd.
 
@@ -16,6 +33,10 @@ Built with [Rune](https://github.com/anomalyco/rune). PDFs are read and shown wi
 cargo run --release -p papyrus            # the app
 cargo run --release -p papyrus-cli -- add 10.1186/s13059-014-0550-8 arXiv:1303.3997 ~/paper.pdf
 ```
+
+The CLI (`papyrus-cli help`) also has `list`, `show <key>`, `ask`, `bib`, `reread <key> [model] [effort]`,
+`mark <key> to-read|reading|read`, `refs <key>`, `compare <k1> <k2>… [-- focus]`,
+`import <folder>` and `feed add <words>|check|list`.
 
 Requires [Claude Code](https://claude.com/claude-code) (`claude`) logged in. Papyrus runs it
 headless (`claude -p`) with your own login. Choose the model (default Opus) and thinking
@@ -32,7 +53,9 @@ is self-contained and portable, and it opens as an Obsidian vault:
 notes/<key>.md            one note per paper: front matter, #tags, [[links]], your notes
 pdfs/<key>.pdf
 text/<key>.md             the full text extracted from the PDF (what "Ask" searches)
-.papyrus/library.db       SQLite: papers, tags, collections, links, full-text search
+comparisons/<a>-vs-<b>.md saved comparisons
+.papyrus/library.db       SQLite: papers, tags, collections, links, citations, highlights,
+                          earlier readings, followed topics, full-text search
 ```
 
 Full text comes from open-access sources only: arXiv, bioRxiv/medRxiv, Europe PMC
@@ -49,6 +72,8 @@ When none has the paper, it is marked **Needs PDF**. Drop the PDF on the window 
 | Ctrl+, | Settings |
 | ↑ / ↓ or j / k | Previous / next paper |
 | 1 – 6 | Overview, Methods, Results, PDF, Connections, Notes |
+| H | Highlight the selected PDF text (PDF tab) |
+| Esc | Leave compare mode, cancel a highlight, clear the search |
 | Ctrl+Shift+B | Toggle the sidebar |
 
 ## Headless checks

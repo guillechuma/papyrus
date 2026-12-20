@@ -113,7 +113,8 @@ structured digests of them. Be accurate and specific: report numbers, effect siz
 written; never invent results, datasets or citations. When the text is ambiguous or a detail is missing, say so. \
 Judge the work critically but fairly. Write for a scientist who is smart but outside the subfield. \
 Write mathematics as LaTeX: inline as $...$ and display equations as $$...$$ on their own lines; never put a bare $ \
-before a number (write USD 5, not a dollar sign).";
+before a number (write USD 5, not a dollar sign). Your answer is JSON, so every backslash in a string is doubled: \
+LaTeX \\frac{a}{b} is written \"\\\\frac{a}{b}\" inside the JSON.";
 
 /// Everything the agent sees besides the paper.
 pub struct LibraryContext {
@@ -128,6 +129,57 @@ pub struct Agent {
     pub model: String,
     /// Thinking effort: low, medium, high, xhigh, max.
     pub effort: String,
+}
+
+/// Parse a JSON object from model text: strips a code fence, and when that fails, doubles
+/// backslashes that start LaTeX commands (`\frac`, `\beta`, `\nu`…) which the model left single.
+pub fn parse_json_lenient(text: &str) -> Option<Value> {
+    let t = text.trim();
+    let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).map_or(t, |r| r.trim_end().trim_end_matches("```")).trim();
+    let t = match (t.find('{'), t.rfind('}')) {
+        (Some(a), Some(b)) if b > a => &t[a..=b],
+        _ => t,
+    };
+    if let Ok(v) = serde_json::from_str::<Value>(t) {
+        return v.is_object().then_some(v);
+    }
+    let fixed = repair_latex_escapes(t);
+    serde_json::from_str::<Value>(&fixed).ok().filter(Value::is_object)
+}
+
+/// Double a backslash when what follows can't be a JSON escape, or is a LaTeX command that
+/// happens to start like one (`\nu`, `\beta`, `\frac`, `\theta`, `\rho`).
+fn repair_latex_escapes(s: &str) -> String {
+    const LATEX: &[&str] = &[
+        "nu", "neq", "nabla", "newline", "not", "ne", "beta", "bar", "begin", "big", "bigg", "binom", "bf", "boldsymbol", "bullet", "frac", "forall", "flat",
+        "theta", "tau", "times", "text", "textbf", "textit", "textrm", "top", "tilde", "to", "tfrac", "rho", "right", "rangle", "rm", "rfloor", "rceil", "ref",
+    ];
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + 64);
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            let next = b[i + 1];
+            if matches!(next, b'"' | b'\\' | b'/') {
+                out.push('\\');
+                out.push(next as char);
+                i += 2;
+                continue;
+            }
+            let word: String = s[i + 1..].chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+            let json_escape = matches!(next, b'b' | b'f' | b'n' | b'r' | b't') || (next == b'u' && s[i + 2..].chars().take(4).filter(|c| c.is_ascii_hexdigit()).count() == 4);
+            let latex = LATEX.iter().any(|w| word.starts_with(w) && (word.len() == w.len() || LATEX.contains(&word.as_str())));
+            if !json_escape || latex {
+                out.push_str("\\\\");
+                i += 1;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// How long one `claude` run may take (a long paper at max effort takes a while).
@@ -236,11 +288,33 @@ impl Agent {
         prompt.push_str("\n## The paper (extracted from its PDF; `<!-- page N -->` marks pages)\n\n");
         prompt.push_str(&clip(paper_text));
 
-        let v = self.run(cmd, &prompt)?;
-        let out = v.get("structured_output").cloned().filter(|o| o.is_object()).or_else(|| v["result"].as_str().and_then(|r| serde_json::from_str(r).ok()));
+        let (v, out) = match self.run(cmd, &prompt) {
+            Ok(v) => {
+                let out = v.get("structured_output").cloned().filter(|o| o.is_object()).or_else(|| v["result"].as_str().and_then(parse_json_lenient));
+                (v, out)
+            }
+            // Structured output can give up on LaTeX-heavy papers (backslashes the model forgot to
+            // double). Ask once more for plain JSON text and repair it here.
+            Err(e) if format!("{e:#}").contains("structured output") => {
+                let mut cmd = self.command(cwd);
+                cmd.arg("--tools").arg("").arg("--system-prompt").arg(SUMMARY_SYSTEM);
+                let mut p2 = prompt.clone();
+                p2.push_str("\n\n## Output\nReply with one JSON object only (no prose, no code fence) that follows this JSON schema:\n");
+                p2.push_str(&schema);
+                let v = self.run(cmd, &p2)?;
+                let out = v["result"].as_str().and_then(parse_json_lenient);
+                (v, out)
+            }
+            Err(e) => return Err(e),
+        };
         let out = out.ok_or_else(|| anyhow!("claude returned no structured summary"))?;
         let mut s: Summary = serde_json::from_value(out).context("reading the summary")?;
-        s.model = v["modelUsage"].as_object().and_then(|m| m.keys().next().cloned()).unwrap_or_else(|| self.model.clone());
+        // The model that wrote the most, not a helper model that ran alongside it.
+        s.model = v["modelUsage"]
+            .as_object()
+            .and_then(|m| m.iter().max_by_key(|(_, u)| u["outputTokens"].as_u64().unwrap_or(0)).map(|(k, _)| k.clone()))
+            .unwrap_or_else(|| self.model.clone());
+        s.effort = self.effort.clone();
         s.generated_at = crate::db::now();
         Ok(s)
     }
@@ -264,5 +338,49 @@ impl Agent {
         prompt.push_str(question);
         let v = self.run(cmd, &prompt)?;
         Ok(v["result"].as_str().unwrap_or_default().trim().to_string())
+    }
+
+    /// Compare papers side by side. `papers` are `(key, title)`; their notes and full texts are
+    /// read from the library at `root`.
+    pub fn compare(&self, papers: &[(String, String)], focus: &str, root: &Path) -> Result<String> {
+        let mut cmd = self.command(root);
+        cmd.arg("--tools").arg("Read,Grep,Glob").arg("--allowed-tools").arg("Read Grep Glob").arg("--append-system-prompt").arg(
+            "You compare scientific papers for a researcher. Each paper has a structured note in notes/<key>.md and its full text \
+             in text/<key>.md; read the notes first and the full texts where you need detail. Be specific and accurate: report \
+             designs, sample sizes, data, methods, numbers and statistics as the papers give them, and say when something is not \
+             reported. Cite papers as [[key]]. Write Markdown; write math as LaTeX in $...$ or $$...$$. Do not modify any files.",
+        );
+        let mut prompt = String::from("Compare these papers:\n");
+        for (key, title) in papers {
+            prompt.push_str(&format!("- [[{key}]] {title}\n"));
+        }
+        if !focus.trim().is_empty() {
+            prompt.push_str(&format!("\nFocus on: {}\n", focus.trim()));
+        }
+        prompt.push_str(
+            "\nStructure the answer as:\n\
+             1. **In one paragraph**: how these papers relate.\n\
+             2. **Side by side**: one Markdown table, a column per paper (headed by its key), rows for question, design, \
+             data / organisms, sample size, methods, key results (with numbers), main limitation.\n\
+             3. **Where they agree**, 4. **Where they disagree or differ** (and possible reasons: data, design, definitions), \
+             5. **Which to trust for what**, 6. **Open questions** they leave together.\n",
+        );
+        let v = self.run(cmd, &prompt)?;
+        Ok(v["result"].as_str().unwrap_or_default().trim().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latex_left_unescaped_in_json_is_repaired() {
+        let bad = r#"{"latex": "\frac{a}{b} + \beta_i \nu \theta \rho \sigma", "meaning": "line one\nline two \"quoted\" é"}"#;
+        let v = parse_json_lenient(bad).expect("repaired");
+        assert_eq!(v["latex"], r"\frac{a}{b} + \beta_i \nu \theta \rho \sigma");
+        assert_eq!(v["meaning"], "line one\nline two \"quoted\" é");
+        let fenced = "```json\n{\"a\": 1}\n```";
+        assert_eq!(parse_json_lenient(fenced).unwrap()["a"], 1);
     }
 }

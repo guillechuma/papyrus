@@ -147,6 +147,77 @@ pub struct Meta {
     pub venue: Option<String>,
     pub abstract_: Option<String>,
     pub url: Option<String>,
+    /// The reference list, when the source has one (Crossref often does, arXiv never).
+    pub references: Option<Vec<crate::model::Reference>>,
+}
+
+/// One citation in Crossref's `reference` list, as text.
+fn crossref_reference(r: &Value) -> crate::model::Reference {
+    let doi = json_str(&r["DOI"]).map(|d| d.trim().to_ascii_lowercase());
+    let text = json_str(&r["unstructured"]).map(|t| strip_tags(&t)).unwrap_or_else(|| {
+        let mut parts = Vec::new();
+        if let Some(a) = json_str(&r["author"]) {
+            parts.push(a);
+        }
+        if let Some(y) = json_str(&r["year"]) {
+            parts.push(format!("({y})"));
+        }
+        if let Some(t) = json_str(&r["article-title"]).or_else(|| json_str(&r["volume-title"])) {
+            parts.push(format!("{t}."));
+        }
+        if let Some(j) = json_str(&r["journal-title"]) {
+            parts.push(j);
+        }
+        parts.join(" ")
+    });
+    let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ").replace(" .", ".").replace(" ,", ",");
+    // Printed citations often end with their DOI, which is shown on its own.
+    if let Some(d) = &doi {
+        let lower = text.to_ascii_lowercase();
+        if let Some(i) = lower.rfind(d.as_str()) {
+            text = text[..i].trim_end_matches([' ', '.', ',', ':', '-']).trim_end_matches("doi").trim_end_matches(['.', ':', ' ']).to_string();
+        }
+    }
+    let text = if text.trim().is_empty() { doi.clone().unwrap_or_default() } else { text };
+    crate::model::Reference { doi, text, in_library: None }
+}
+
+/// One `<entry>` of an arXiv Atom feed.
+fn arxiv_entry(entry: &str) -> Option<(String, Meta, String)> {
+    let field = |tag: &str| -> Option<String> {
+        let a = entry.find(&format!("<{tag}"))?;
+        let a = a + entry[a..].find('>')? + 1;
+        let b = a + entry[a..].find(&format!("</{tag}>"))?;
+        Some(strip_tags(&entry[a..b]).split_whitespace().collect::<Vec<_>>().join(" "))
+    };
+    let id = find_arxiv(&field("id")?)?;
+    let authors = entry.split("<author>").skip(1).filter_map(|a| a.split("<name>").nth(1)?.split("</name>").next().map(|n| n.trim().to_string())).collect();
+    let published = field("published").unwrap_or_default();
+    let year = published.get(..4).and_then(|y| y.parse().ok());
+    let meta = Meta {
+        doi: Some(field("arxiv:doi").unwrap_or_else(|| format!("10.48550/arXiv.{id}"))),
+        title: field("title").unwrap_or_default(),
+        authors,
+        year,
+        venue: Some(field("arxiv:journal_ref").unwrap_or_else(|| "arXiv".into())),
+        abstract_: field("summary"),
+        url: Some(format!("https://arxiv.org/abs/{id}")),
+        references: None,
+    };
+    Some((id, meta, published.get(..10).unwrap_or("").to_string()))
+}
+
+/// A paper a search found: what to add it by, and what to show.
+pub struct Found {
+    /// A DOI, or `arXiv:<id>`.
+    pub ident: String,
+    pub title: String,
+    pub authors: String,
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    pub source: String,
+    pub abstract_: String,
+    pub url: String,
 }
 
 /// Full text found for a paper.
@@ -276,31 +347,70 @@ impl Fetcher {
             .map(|y| y as i32);
         let venue = m["container-title"].get(0).and_then(json_str).or_else(|| json_str(&m["publisher"]).filter(|_| m["type"] == "posted-content"));
         let abstract_ = json_str(&m["abstract"]).map(|a| strip_tags(&a).trim_start_matches("Abstract").trim().to_string());
-        Ok(Meta { doi: Some(doi.to_string()), title, authors, year, venue, abstract_, url: json_str(&m["URL"]) })
+        let references = m["reference"].as_array().map(|a| a.iter().map(crossref_reference).collect());
+        Ok(Meta { doi: Some(doi.to_string()), title, authors, year, venue, abstract_, url: json_str(&m["URL"]), references })
     }
 
     /// arXiv's Atom record.
     pub fn arxiv_meta(&self, id: &str) -> Result<Meta> {
         let xml = self.get_text(&format!("https://export.arxiv.org/api/query?id_list={id}"))?;
         let entry = xml.split("<entry>").nth(1).ok_or_else(|| anyhow!("arXiv has no record for {id}"))?;
-        let field = |tag: &str| -> Option<String> {
-            let a = entry.find(&format!("<{tag}"))?;
-            let a = a + entry[a..].find('>')? + 1;
-            let b = a + entry[a..].find(&format!("</{tag}>"))?;
-            Some(strip_tags(&entry[a..b]))
-        };
-        let authors = entry.split("<author>").skip(1).filter_map(|a| a.split("<name>").nth(1)?.split("</name>").next().map(|n| n.trim().to_string())).collect();
-        let year = field("published").and_then(|p| p.get(..4)?.parse().ok());
-        let doi = field("arxiv:doi");
-        Ok(Meta {
-            doi: Some(doi.unwrap_or_else(|| format!("10.48550/arXiv.{id}"))),
-            title: field("title").unwrap_or_default(),
-            authors,
-            year,
-            venue: Some(field("arxiv:journal_ref").unwrap_or_else(|| "arXiv".into())),
-            abstract_: field("summary"),
-            url: Some(format!("https://arxiv.org/abs/{id}")),
-        })
+        let (_, mut meta, _) = arxiv_entry(entry).ok_or_else(|| anyhow!("arXiv's record for {id} is incomplete"))?;
+        meta.url = Some(format!("https://arxiv.org/abs/{id}"));
+        Ok(meta)
+    }
+
+    /// The newest arXiv papers matching every word of `query`.
+    pub fn search_arxiv(&self, query: &str, max: usize) -> Result<Vec<Found>> {
+        let terms: Vec<String> = query.split_whitespace().map(|w| format!("all:{}", urlencode(w.trim_matches('"')))).collect();
+        anyhow::ensure!(!terms.is_empty(), "nothing to search for");
+        let url = format!("https://export.arxiv.org/api/query?search_query={}&sortBy=submittedDate&sortOrder=descending&max_results={max}", terms.join("+AND+"));
+        let xml = self.get_text(&url)?;
+        Ok(xml
+            .split("<entry>")
+            .skip(1)
+            .filter_map(arxiv_entry)
+            .map(|(id, m, date)| Found {
+                ident: format!("arXiv:{id}"),
+                title: m.title,
+                authors: m.authors.join(", "),
+                date,
+                source: "arXiv".into(),
+                abstract_: m.abstract_.unwrap_or_default(),
+                url: format!("https://arxiv.org/abs/{id}"),
+            })
+            .collect())
+    }
+
+    /// The newest Europe PMC records matching `query`: preprints (bioRxiv, medRxiv and others)
+    /// with `preprints`, PubMed with `pubmed`.
+    pub fn search_europepmc(&self, query: &str, kind: &str, max: usize) -> Result<Vec<Found>> {
+        let src = if kind == "pubmed" { "SRC:MED" } else { "SRC:PPR" };
+        let url = format!(
+            "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={}&sort={}&format=json&resultType=core&pageSize={max}",
+            urlencode(&format!("({}) AND {src}", query.trim())),
+            urlencode("P_PDATE_D desc")
+        );
+        let v = self.get_json(&url)?;
+        let empty = Vec::new();
+        Ok(v["resultList"]["result"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .filter_map(|r| {
+                let doi = json_str(&r["doi"])?;
+                let source = json_str(&r["bookOrReportDetails"]["publisher"]).or_else(|| json_str(&r["journalInfo"]["journal"]["title"])).unwrap_or_else(|| if kind == "pubmed" { "PubMed".into() } else { "Preprint".into() });
+                Some(Found {
+                    ident: doi.clone(),
+                    title: strip_tags(&json_str(&r["title"]).unwrap_or_default()).trim_end_matches('.').to_string(),
+                    authors: json_str(&r["authorString"]).unwrap_or_default(),
+                    date: json_str(&r["firstPublicationDate"]).unwrap_or_default(),
+                    source,
+                    abstract_: strip_tags(&json_str(&r["abstractText"]).unwrap_or_default()).trim_start_matches("Abstract").trim_start().to_string(),
+                    url: format!("https://doi.org/{doi}"),
+                })
+            })
+            .collect())
     }
 
     fn try_pdf(&self, name: &str, url: &str, tried: &mut Vec<String>, log: &mut dyn FnMut(&str)) -> Option<FullText> {

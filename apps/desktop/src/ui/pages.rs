@@ -1,8 +1,8 @@
-//! Full-width pages: ask the library, manage tags, settings.
+//! Full-width pages: ask the library, new papers, a comparison, tags, settings.
 
-use crate::state::{App, Filter};
-use crate::theme::{chip, g, gbtn, icon, style};
-use crate::ui::detail::{markdown, wikilinks};
+use crate::state::{App, Filter, Page};
+use crate::theme::{ago, chip, g, gbtn, icon, style};
+use crate::ui::detail::{markdown, wikilinks, wikilinks_short};
 use crate::ui::list::el_spacer;
 use crate::worker::Cmd;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
@@ -217,5 +217,253 @@ pub fn settings(s: &App, k: &Kit) -> El {
                 .child(TextInput::new(&s.settings_library).placeholder("~/Papyrus").on_edit(|s: &mut App| &mut s.settings_library).on_submit(|s: &mut App, _: &mut Tx| s.save_settings()).build(k).key("set-library").shrink())
                 .child(Button::new(format!("{} Open", g::FOLDER_OPEN)).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut App, tx: &mut Tx| { let _ = tx.open_path(&s.root); }).build(k).key("open-root")),
         ));
+    let body = body.child(field(
+        "Watch folder",
+        "PDFs saved here (or in its subfolders) are added and read automatically, e.g. your browser's download folder for papers. Each file is taken in once; a PDF already in the library is recognized and skipped. Leave empty to turn it off.",
+        row()
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .child(TextInput::new(&s.settings_watch).placeholder("~/Downloads/papers").on_edit(|s: &mut App| &mut s.settings_watch).on_submit(|s: &mut App, _: &mut Tx| s.save_settings()).build(k).key("set-watch").shrink())
+            .child(
+                Button::new(format!("{} Choose…", g::FOLDER_OPEN))
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(|_: &mut App, tx: &mut Tx| {
+                        let opts = rune::FileDialogOptions { title: "Folder to watch for new PDFs".into(), ..rune::FileDialogOptions::default() };
+                        tx.open_folder(opts, |s: &mut App, r, _: &mut Tx| {
+                            if let Ok(Some(dir)) = r {
+                                s.settings_watch = TextEdit::new(dir.display().to_string());
+                                s.save_settings();
+                            }
+                        });
+                    })
+                    .build(k)
+                    .key("choose-watch"),
+            ),
+    ));
     page("Settings", "Papyrus reads papers with Claude Code, using your own Claude login.", body, k)
+}
+
+const SOURCES: [(&str, &str); 3] = [("arXiv", "arxiv"), ("Preprints", "preprints"), ("PubMed", "pubmed")];
+
+/// New papers from followed topics.
+pub fn feed(s: &App, k: &Kit) -> El {
+    let c = &k.c;
+    let mut body = col().w_full().gap(16.0);
+
+    // Follow a topic.
+    let mut sources = row().gap(6.0).items_center().child(text("in").font(k.ty.small).color(c.text_muted));
+    for (i, (label, _)) in SOURCES.iter().enumerate() {
+        let on = s.feed_sources[i];
+        sources = sources.child(
+            chip(&format!("{} {label}", if on { g::CHECK_SQUARE } else { g::SQUARE_O }), if on { c.text_base } else { c.text_muted }, if on { c.layer_02 } else { rune::Color::TRANSPARENT }, k)
+                .border(1.0, c.border_weak)
+                .role("checkbox")
+                .checked(on)
+                .label(*label)
+                .on_press(move |s: &mut App| s.feed_sources[i] = !s.feed_sources[i])
+                .key(format!("src-{i}")),
+        );
+    }
+    body = body.child(
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .items_center()
+                    .child(
+                        TextInput::new(&s.feed_query)
+                            .placeholder("Follow a topic, e.g. spatial transcriptomics deconvolution")
+                            .on_edit(|s: &mut App| &mut s.feed_query)
+                            .on_submit(|s: &mut App, _: &mut Tx| {
+                                let q = s.feed_query.text.clone();
+                                s.follow(&q);
+                            })
+                            .build(k)
+                            .key("feed-input")
+                            .grow(1.0)
+                            .shrink(),
+                    )
+                    .child(Button::new("Follow").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(|s: &mut App| {
+                        let q = s.feed_query.text.clone();
+                        s.follow(&q);
+                    })
+                    .build(k)
+                    .key("feed-follow")),
+            )
+            .child(sources),
+    );
+
+    // Suggestions: the library's main tags not followed yet.
+    if s.snap.feeds.len() < 8 {
+        let followed: Vec<String> = s.snap.feeds.iter().map(|f| f.query.to_lowercase()).collect();
+        let sugg: Vec<String> = s.snap.tags.iter().map(|t| t.tag.replace('-', " ")).filter(|t| !followed.contains(t)).take(6).collect();
+        if !sugg.is_empty() {
+            let mut r = row().w_full().gap(6.0).flex_wrap().items_center().child(text("From your tags:").font(k.ty.small).color(c.text_faint));
+            for t in sugg {
+                let q = t.clone();
+                r = r.child(chip(&format!("{} {t}", g::PLUS), c.text_muted, rune::Color::TRANSPARENT, k).border(1.0, c.border_weak).hover_fill(c.layer_01).role("button").on_press(move |s: &mut App| s.follow(&q)).key(format!("sugg-{t}")));
+            }
+            body = body.child(r);
+        }
+    }
+
+    // Followed topics.
+    if !s.snap.feeds.is_empty() {
+        let mut r = row().w_full().gap(6.0).flex_wrap().items_center();
+        let all = s.feed_only.is_none();
+        r = r.child(chip("All", if all { c.text_base } else { c.text_muted }, if all { c.layer_02 } else { rune::Color::TRANSPARENT }, k).border(1.0, c.border_weak).role("button").on_press(|s: &mut App| s.feed_only = None).key("feed-all"));
+        for f in &s.snap.feeds {
+            let id = f.id;
+            let on = s.feed_only == Some(id);
+            let label = if f.unseen > 0 { format!("{} {} · {}", g::RSS, f.query, f.unseen) } else { format!("{} {}", g::RSS, f.query) };
+            let checked = f.checked_at.map(|t| format!("checked {}", ago(t))).unwrap_or_else(|| "not checked yet".into());
+            let x = text(g::TIMES).font(style(k.ty.ui, 9.0, 400.0)).color(c.text_faint).help("Stop following").role("button").label(format!("Stop following {}", f.query)).on_press(move |s: &mut App| {
+                s.send(Cmd::DeleteFeed(id));
+                if s.feed_only == Some(id) {
+                    s.feed_only = None;
+                }
+            });
+            r = r.child(
+                chip(&label, if on { c.text_base } else { c.text_muted }, if on { c.layer_02 } else { rune::Color::TRANSPARENT }, k)
+                    .border(1.0, c.border_weak)
+                    .hover_fill(c.layer_01)
+                    .help(format!("{} · {checked}", f.sources.join(", ")))
+                    .on_press(move |s: &mut App| s.feed_only = if on { None } else { Some(id) })
+                    .child(x)
+                    .key(format!("feed-{id}")),
+            );
+        }
+        r = r.child(el_spacer());
+        if s.feeds_checking {
+            r = r.child(Spinner::new().build(k)).child(text("Looking…").font(k.ty.small).color(c.text_muted));
+        } else {
+            r = r.child(Button::new(format!("{} Check now", g::REFRESH)).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut App| {
+                s.feeds_checking = true;
+                s.send(Cmd::CheckFeeds(None));
+            })
+            .build(k)
+            .key("feed-check"));
+        }
+        if s.unseen_feed_items() > 0 {
+            r = r.child(Button::new("Mark all seen").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut App| s.send(Cmd::MarkFeedsSeen)).build(k).key("feed-seen"));
+        }
+        body = body.child(r);
+    }
+
+    // Papers found.
+    let items: Vec<&papyrus_core::FeedItem> = s.snap.feed_items.iter().filter(|i| s.feed_only.is_none_or(|f| f == i.feed_id)).collect();
+    if s.snap.feeds.is_empty() {
+        body = body.child(Callout::info().title("Follow the topics you work on").description("Papyrus looks for new papers on arXiv and preprint servers (bioRxiv, medRxiv and others, via Europe PMC), and in PubMed if you tick it, every six hours while it runs. Add the ones you want with one click and Claude reads them.").build(k));
+    } else if items.is_empty() {
+        body = body.child(text("Nothing new. Papers already in your library are left out.").font(k.ty.ui).color(c.text_muted));
+    }
+    for it in items.into_iter().take(150) {
+        let iid = it.id;
+        let ident = it.ident.clone();
+        let url = it.url.clone();
+        let mut card = col().w_full().gap(6.0).px(16.0).py(14.0).radius(k.radius.md).fill(c.layer_01).border(1.0, if it.seen { c.border_weak } else { c.border_base });
+        let mut head = row().w_full().gap(8.0);
+        if !it.seen {
+            head = head.child(rune::el().w(7.0).h(7.0).radius(4.0).fill(c.text_accent).mt(6.0));
+        }
+        head = head.child(text(it.title.clone()).font(style(k.ty.ui_medium, 13.5, 600.0)).color(c.text_base).wrap().selectable(true).shrink().grow(1.0));
+        card = card
+            .child(head)
+            .child(text(it.authors.clone()).font(k.ty.small).color(c.text_muted).truncate())
+            .child(text(format!("{} · {}", it.source, it.date)).font(k.ty.small).color(c.text_faint));
+        if !it.abstract_.is_empty() {
+            card = card.child(text(it.abstract_.clone()).font(k.ty.small).color(c.text_muted).wrap().max_lines(4).selectable(true));
+        }
+        card = card.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .mt(4.0)
+                .child(
+                    Button::new(format!("{} Add to library", g::PLUS))
+                        .variant(ButtonVariant::Contrast)
+                        .control_size(ControlSize::Small)
+                        .help("Claude reads it once the PDF is fetched")
+                        .on_press(move |s: &mut App| s.send(Cmd::AddFromFeed(iid, ident.clone())))
+                        .build(k)
+                        .key(format!("feed-add-{iid}")),
+                )
+                .child(Button::new(format!("{} Open", g::EXTERNAL)).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_url(&url); }).build(k))
+                .child(el_spacer())
+                .child(Button::new("Dismiss").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut App| s.send(Cmd::DismissFeedItem(iid))).build(k).key(format!("feed-dismiss-{iid}"))),
+        );
+        body = body.child(card.key(format!("item-{iid}")));
+    }
+    page("New papers", "Recent papers on the topics you follow. Add what's worth reading.", body, k)
+}
+
+/// The latest comparison.
+pub fn compare(s: &App, k: &Kit) -> El {
+    let c = &k.c;
+    let Some(run) = &s.compare else {
+        let body = col().w_full().gap(10.0).child(text("Click the columns button above the paper list, pick two or more read papers, and press Compare.").font(k.ty.ui).color(c.text_muted).wrap()).child(
+            Button::new(format!("{} Pick papers", g::COLUMNS))
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Regular)
+                .on_press(|s: &mut App| {
+                    s.page = Page::Library;
+                    s.compare_mode = true;
+                })
+                .build(k)
+                .self_start(),
+        );
+        return page("Compare", "Papers side by side: designs, data, results, where they agree and disagree.", body, k);
+    };
+    let mut chips = row().w_full().gap(6.0).flex_wrap().items_center();
+    for id in &run.ids {
+        if let Some(p) = s.paper(*id) {
+            let key = p.key.clone();
+            chips = chips.child(chip(&p.key, c.text_base, c.layer_02, k).hover_fill(c.layer_03).help(p.display_title().to_owned()).role("link").on_press(move |s: &mut App| s.open_key(&key)));
+        }
+    }
+    if !run.focus.is_empty() {
+        chips = chips.child(text(format!("focus: {}", run.focus)).font(k.ty.small).color(c.text_muted));
+    }
+    let mut body = col().w_full().gap(16.0).child(chips);
+    match &run.result {
+        None => {
+            body = body.child(
+                row()
+                    .gap(10.0)
+                    .items_center()
+                    .px(14.0)
+                    .py(12.0)
+                    .radius(k.radius.md)
+                    .fill(c.layer_01)
+                    .child(Spinner::new().build(k))
+                    .child(text(format!("Claude is reading the {} papers and comparing them. This takes a minute or two.", run.ids.len())).font(k.ty.ui).color(c.text_muted).wrap().shrink()),
+            );
+        }
+        Some(Err(e)) => body = body.child(Callout::danger().title("Couldn't compare").description(e.clone()).build(k)),
+        Some(Ok((md, path))) => {
+            let path = path.clone();
+            let copy = md.clone();
+            body = body
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .items_center()
+                        .child(text(format!("Saved to comparisons/{}", path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())).font(k.ty.small).color(c.text_faint).truncate().shrink())
+                        .child(el_spacer())
+                        .child(gbtn(g::COPY, "Copy as Markdown", k).on_press(move |s: &mut App, tx: &mut Tx| {
+                            tx.copy(copy.clone());
+                            s.notify("Copied the comparison", false);
+                        }))
+                        .child(gbtn(g::FILE_TEXT, "Open the saved file", k).on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_path(&path); })),
+                )
+                .child(markdown(&wikilinks_short(md, s), k).key("compare-md"));
+        }
+    }
+    page("Compare", "Papers side by side: designs, data, results, where they agree and disagree.", body, k)
 }

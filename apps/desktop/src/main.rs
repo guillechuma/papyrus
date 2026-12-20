@@ -76,12 +76,26 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.select(ids[step(-1)]);
                 return true;
             }
+            (_, "h") if no_mods && s.tab == Tab::Pdf => {
+                if s.capture_highlight() {
+                    tx.focus("highlight-note", false);
+                }
+                return true;
+            }
             (_, d @ ("1" | "2" | "3" | "4" | "5" | "6")) if no_mods => {
                 s.tab = Tab::ALL[d.parse::<usize>().unwrap_or(1) - 1];
                 return true;
             }
             _ => {}
         }
+    }
+    if ev.key == rune::Key::Escape && s.compare_mode {
+        s.compare_mode = false;
+        return true;
+    }
+    if ev.key == rune::Key::Escape && s.highlight_draft.is_some() {
+        s.highlight_draft = None;
+        return true;
     }
     if ev.key == rune::Key::Escape && !s.search.text.is_empty() {
         ui::list::clear_search(s);
@@ -123,6 +137,42 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         s.hits = Some(ids);
     }),
     ("drop", |s| s.drop_hover = true),
+    ("feed", |s| s.page = Page::Feed),
+    ("to-read", |s| s.set_filter(Filter::Reading(papyrus_core::ReadState::ToRead))),
+    ("reread", |s| {
+        ready(s);
+        s.open_reread();
+        // Scenes have no worker: load the history directly.
+        if let Some(id) = s.selected {
+            let v = Library::open(&s.root).and_then(|l| l.db.summary_versions(id)).unwrap_or_default();
+            s.history.insert(id, v);
+        }
+    }),
+    ("refs", |s| {
+        ready(s);
+        s.tab = Tab::Connections;
+        if let Some(id) = s.selected {
+            let r = Library::open(&s.root).and_then(|l| l.db.refs_of(id)).map_err(|e| e.to_string());
+            s.refs.insert(id, r);
+        }
+    }),
+    ("picking", |s| {
+        s.compare_mode = true;
+        let ids: Vec<i64> = s.snap.papers.iter().filter(|p| p.status == papyrus_core::Status::Ready).take(3).map(|p| p.id).collect();
+        s.compare_sel = ids;
+    }),
+    ("compare", |s| {
+        let ids: Vec<i64> = s.snap.papers.iter().filter(|p| p.status == papyrus_core::Status::Ready && p.key != "li2013aligning").map(|p| p.id).collect();
+        let dir = s.root.join("comparisons");
+        let file = std::fs::read_dir(&dir).ok().and_then(|mut d| d.next()).and_then(|e| e.ok()).map(|e| e.path());
+        let result = file.map(|f| {
+            let md = std::fs::read_to_string(&f).unwrap_or_default();
+            let body = md.splitn(3, "---").nth(2).unwrap_or("").lines().skip_while(|l| !l.starts_with("## ")).collect::<Vec<_>>().join("\n");
+            Ok((body, f))
+        });
+        s.compare = Some(state::CompareRun { generation: 1, ids, focus: "small sample sizes".into(), result });
+        s.page = Page::Compare;
+    }),
 ];
 
 fn main() {

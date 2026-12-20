@@ -1,8 +1,8 @@
 //! The middle column: add a paper, search, and the list of papers.
 
 use crate::state::{App, Sort};
-use crate::theme::{chip, g, icon, status_look, style};
-use papyrus_core::{Paper, Status};
+use crate::theme::{chip, g, gbtn, icon, read_glyph, status_look, style};
+use papyrus_core::{Paper, ReadState, Status};
 use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextInput};
 
@@ -61,10 +61,20 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
     if let Some(v) = &p.venue {
         meta.push(v.clone());
     }
+    let picking = s.compare_mode;
+    let picked = s.compare_sel.contains(&p.id);
     let title = text(p.display_title().to_owned()).font(style(k.ty.ui_medium, 13.0, 600.0)).color(c.text_base).wrap().max_lines(2);
-    let mut top = row().w_full().gap(6.0).child(col().grow(1.0).shrink().child(title));
+    let mut top = row().w_full().gap(6.0);
+    if picking {
+        top = top.child(text(if picked { g::CHECK_SQUARE } else { g::SQUARE_O }).font(style(k.ty.ui, 13.0, 400.0)).color(if picked { c.text_accent } else { c.icon_muted }).mt(1.0));
+    }
+    top = top.child(col().grow(1.0).shrink().child(title));
     if p.starred {
         top = top.child(text(g::STAR).font(style(k.ty.ui, 11.0, 400.0)).color(c.text_accent));
+    }
+    // Reading and read are worth a glance; "to read" is the default and would be noise.
+    if matches!(p.read_state, ReadState::Reading | ReadState::Read) {
+        top = top.child(text(read_glyph(p.read_state)).font(style(k.ty.ui, 11.0, 400.0)).color(if p.read_state == ReadState::Reading { c.text_accent } else { c.icon_faint }).help(p.read_state.label()));
     }
     let mut foot = row().w_full().gap(4.0).items_center().mt(2.0).clip_soft(0.0);
     if p.status != Status::Ready {
@@ -86,13 +96,18 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         .py(10.0)
         .gap(3.0)
         .radius(k.radius.md)
-        .fill(if selected { c.layer_02 } else { rune::Color::TRANSPARENT })
+        .fill(if selected && !picking || picked { c.layer_02 } else { rune::Color::TRANSPARENT })
         .hover_fill(if selected { c.layer_02 } else { c.layer_01 })
-        .border(1.0, if selected { c.border_base } else { rune::Color::TRANSPARENT })
-        .role("listitem")
+        .border(1.0, if picked { c.text_accent } else if selected && !picking { c.border_base } else { rune::Color::TRANSPARENT })
+        .role(if picking { "checkbox" } else { "listitem" })
+        .checked(picked)
         .label(p.display_title().to_owned())
         .focusable(true)
         .on_press(move |s: &mut App| {
+            if s.compare_mode {
+                s.toggle_compare(id);
+                return;
+            }
             s.save_notes();
             s.select(id);
         })
@@ -139,16 +154,71 @@ pub fn list(s: &App, k: &Kit) -> El {
         .child(text(s.filter_title()).font(style(k.ty.ui_medium, 15.0, 650.0)).color(c.text_base).truncate().shrink())
         .child(text(papers.len().to_string()).font(k.ty.small).color(c.text_faint))
         .child(el_spacer())
-        .child(if s.hits.is_some() { text("by relevance").font(k.ty.small).color(c.text_faint) } else { sort });
+        .child(if s.hits.is_some() { text("by relevance").font(k.ty.small).color(c.text_faint) } else { sort })
+        .child(
+            gbtn(g::COLUMNS, if s.compare_mode { "Stop picking papers to compare" } else { "Compare papers side by side" }, k)
+                .fill(if s.compare_mode { c.layer_03 } else { rune::Color::TRANSPARENT })
+                .on_press(|s: &mut App| {
+                    s.compare_mode = !s.compare_mode;
+                    if s.compare_mode && s.compare_sel.is_empty() {
+                        if let Some(id) = s.selected {
+                            s.compare_sel.push(id);
+                        }
+                    }
+                })
+                .key("compare-toggle"),
+        );
     let rows: El = if papers.is_empty() { empty(s, k) } else { papers.iter().fold(col().w_full().gap(2.0), |acc, p| acc.child(paper_row(s, p, k))) };
-    col()
+    let mut pane = col()
         .key("list-pane")
         .w(WIDTH)
         .h_full()
         .min_h(0.0)
         .border_sides([0.0, 1.0, 0.0, 0.0], c.border_weak)
         .child(col().w_full().px(14.0).pt(14.0).pb(10.0).gap(10.0).child(add_bar(s, k)).child(search_bar(s, k)).child(heading))
-        .child(col().key("paper-list").w_full().grow(1.0).min_h(0.0).px(8.0).pb(12.0).scroll(ScrollSpec::default()).child(rows))
+        .child(col().key("paper-list").w_full().grow(1.0).min_h(0.0).px(8.0).pb(12.0).scroll(ScrollSpec::default()).child(rows));
+    if s.compare_mode {
+        pane = pane.child(compare_bar(s, k));
+    }
+    pane
+}
+
+/// The bar under the list while picking papers to compare.
+fn compare_bar(s: &App, k: &Kit) -> El {
+    let c = &k.c;
+    let n = s.compare_sel.len();
+    let hint = match n {
+        0 => "Pick papers to compare".to_string(),
+        1 => "Pick at least one more".to_string(),
+        n => format!("{n} papers picked"),
+    };
+    col()
+        .key("compare-bar")
+        .w_full()
+        .px(14.0)
+        .py(10.0)
+        .gap(8.0)
+        .fill(c.layer_01)
+        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_weak)
+        .child(row().w_full().gap(8.0).items_center().child(icon(g::COLUMNS, 12.0, c.text_accent, k)).child(text(hint).font(k.ty.ui_medium).color(c.text_base).truncate().shrink()))
+        .child(
+            TextInput::new(&s.compare_focus)
+                .placeholder("Focus (optional), e.g. small sample sizes")
+                .on_edit(|s: &mut App| &mut s.compare_focus)
+                .on_submit(|s: &mut App, _: &mut Tx| s.start_compare())
+                .build(k)
+                .key("compare-focus")
+                .w_full(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(Button::new("Compare").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).disabled(n < 2).on_press(|s: &mut App| s.start_compare()).build(k).key("compare-go"))
+                .child(Button::new("Clear").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(|s: &mut App| s.compare_sel.clear()).build(k).key("compare-clear"))
+                .child(el_spacer())
+                .child(Button::new("Done").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(|s: &mut App| s.compare_mode = false).build(k).key("compare-done")),
+        )
 }
 
 pub fn el_spacer() -> El {

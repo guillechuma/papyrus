@@ -10,6 +10,12 @@
 //! papyrus-cli retry <key>                   process a paper again
 //! papyrus-cli notes                         rewrite every note
 //! papyrus-cli bib [key…]                    BibTeX for the given papers, or all
+//! papyrus-cli reread <key> [model] [effort] read again from the saved text
+//! papyrus-cli mark <key> <to-read|reading|read|none>
+//! papyrus-cli refs <key>                    the paper's references (fetched from Crossref)
+//! papyrus-cli compare <key> <key>… [-- focus]  compare papers, saved in comparisons/
+//! papyrus-cli import <folder>               add every new PDF in a folder
+//! papyrus-cli feed add <words> | feed check | feed list
 //! ```
 //! The library is `$PAPYRUS_HOME` or `~/Papyrus`.
 
@@ -17,7 +23,7 @@ use anyhow::{Result, bail};
 use papyrus_core::{Library, Status, default_root};
 
 fn usage() -> ! {
-    eprintln!("usage: papyrus-cli <add|list|show|search|ask|tags|retry|notes|bib> [args]\nlibrary: {}", default_root().display());
+    eprintln!("usage: papyrus-cli <add|list|show|search|ask|tags|retry|notes|bib|reread|mark|refs|compare|import|feed> [args]\nlibrary: {}", default_root().display());
     std::process::exit(2)
 }
 
@@ -67,7 +73,7 @@ fn main() -> Result<()> {
         }
         "show" => {
             let p = by_key(&lib, rest.first().map(String::as_str).unwrap_or_else(|| usage()))?;
-            println!("{}", papyrus_core::note::note(&p, &lib.db.links_of(p.id)?));
+            println!("{}", lib.note_markdown(&p)?);
         }
         "search" => {
             for id in lib.db.search(&rest.join(" "), 20)? {
@@ -89,6 +95,72 @@ fn main() -> Result<()> {
                 }
             }
         }
+        "reread" => {
+            let p = by_key(&lib, rest.first().map(String::as_str).unwrap_or_else(|| usage()))?;
+            let key = p.key.clone();
+            let r = lib.reread(p.id, rest.get(1).map(String::as_str), rest.get(2).map(String::as_str), &mut |s: Status, msg: &str| eprintln!("  [{key}] {:<11} {msg}", s.label()));
+            if let Err(e) = r {
+                eprintln!("  failed: {e:#}");
+            }
+            let p = lib.db.paper(p.id)?;
+            let sm = p.summary.as_ref();
+            println!("{} {} — read by {} ({} effort)", p.status.label(), p.key, sm.map_or("?", |s| s.model.as_str()), sm.map_or("?", |s| s.effort.as_str()));
+        }
+        "mark" => {
+            let p = by_key(&lib, rest.first().map(String::as_str).unwrap_or_else(|| usage()))?;
+            let state = papyrus_core::ReadState::parse(rest.get(1).map(String::as_str).unwrap_or_else(|| usage()));
+            lib.db.set_read_state(p.id, state)?;
+            lib.write_note(&lib.db.paper(p.id)?)?;
+            println!("{}: {}", p.key, state.label());
+        }
+        "refs" => {
+            let p = by_key(&lib, rest.first().map(String::as_str).unwrap_or_else(|| usage()))?;
+            let refs = if lib.db.refs_fetched(p.id)? { lib.db.refs_of(p.id)? } else { lib.fetch_refs(p.id)? };
+            for (i, r) in refs.iter().enumerate() {
+                let mark = r.in_library.and_then(|id| lib.db.paper(id).ok()).map(|o| format!("  [in library: {}]", o.key)).unwrap_or_default();
+                println!("{:>3}. {}{}{mark}", i + 1, r.text, r.doi.as_ref().map(|d| format!(" doi:{d}")).unwrap_or_default());
+            }
+            if refs.is_empty() {
+                println!("No reference list (Crossref has none for this paper).");
+            }
+        }
+        "compare" => {
+            let (keys, focus) = match rest.iter().position(|a| a == "--") {
+                Some(i) => (&rest[..i], rest[i + 1..].join(" ")),
+                None => (rest, String::new()),
+            };
+            let ids = keys.iter().map(|k| by_key(&lib, k).map(|p| p.id)).collect::<Result<Vec<_>>>()?;
+            let (md, path) = lib.compare(&ids, &focus)?;
+            println!("{md}\n\nSaved to {}", path.display());
+        }
+        "import" => {
+            let dir = papyrus_core::expand(rest.first().map(String::as_str).unwrap_or_else(|| usage()));
+            let (ids, errors) = lib.import_folder(&dir)?;
+            for e in errors {
+                eprintln!("  skipped {e}");
+            }
+            println!("{} new PDFs", ids.len());
+            for id in ids {
+                process(&lib, id)?;
+            }
+        }
+        "feed" => match rest.first().map(String::as_str) {
+            Some("add") => {
+                let q = rest[1..].join(" ");
+                let id = lib.db.add_feed(&q, &["arxiv".into(), "preprints".into()])?;
+                println!("following “{q}” on arXiv and preprint servers");
+                println!("{} new papers", lib.check_feeds(Some(id))?);
+            }
+            Some("check") => println!("{} new papers", lib.check_feeds(None)?),
+            _ => {
+                for f in lib.db.feeds()? {
+                    println!("{:>3} new  {}  [{}]", f.unseen, f.query, f.sources.join(", "));
+                }
+                for it in lib.db.feed_items(40)?.into_iter().filter(|i| !i.seen) {
+                    println!("  {}  {:<10}  {}  ({})", it.date, it.source, it.title, it.ident);
+                }
+            }
+        },
         _ => usage(),
     }
     Ok(())

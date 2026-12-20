@@ -82,12 +82,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Ask => pages::ask(s, &k),
         Page::Tags => pages::tags(s, &k),
         Page::Settings => pages::settings(s, &k),
+        Page::Feed => pages::feed(s, &k),
+        Page::Compare => pages::compare(s, &k),
     };
     let title = match s.page {
         Page::Library => s.selected_paper().map(|p| p.key.clone()).unwrap_or_else(|| "Papyrus".into()),
         Page::Ask => "Ask the library".into(),
         Page::Tags => "Tags".into(),
         Page::Settings => "Settings".into(),
+        Page::Feed => "New papers".into(),
+        Page::Compare => "Compare".into(),
     };
     let toolbar = Toolbar::new().title(title);
     let split = SplitView::new(main)

@@ -4,11 +4,14 @@
 //!   runs searches, and sends a fresh [`Snapshot`] after each change or when another process
 //!   (the CLI) changed the database.
 //! - The **pipeline** thread processes papers one at a time (fetch → read → summarize).
-//! - Each question to the library runs on its own thread.
+//! - Each question, comparison, reference lookup and feed check runs on its own thread.
+//! - The **watch** thread adds PDFs that appear in the watch folder.
 //!
 //! Every answer arrives as an [`Ev`] and wakes the window.
 
-use papyrus_core::{Collection, Config, Library, LinkView, Paper, Status, TagCount};
+use papyrus_core::{Collection, Config, Feed, FeedItem, Highlight, Library, LinkView, Paper, ReadState, Reference, Status, SummaryVersion, TagCount};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -20,6 +23,11 @@ pub struct Snapshot {
     pub tags: Vec<TagCount>,
     pub collections: Vec<Collection>,
     pub links: HashMap<i64, Vec<LinkView>>,
+    pub highlights: HashMap<i64, Vec<Highlight>>,
+    /// Citations between library papers: `(citing, cited)`.
+    pub citations: Vec<(i64, i64)>,
+    pub feeds: Vec<Feed>,
+    pub feed_items: Vec<FeedItem>,
     pub config: Config,
 }
 
@@ -33,7 +41,21 @@ impl Snapshot {
                 links.insert(p.id, l);
             }
         }
-        Ok(Snapshot { papers, tags: lib.db.tag_counts()?, collections: lib.db.collections()?, links, config: lib.config.clone() })
+        let mut highlights: HashMap<i64, Vec<Highlight>> = HashMap::new();
+        for h in lib.db.all_highlights()? {
+            highlights.entry(h.paper_id).or_default().push(h);
+        }
+        Ok(Snapshot {
+            papers,
+            tags: lib.db.tag_counts()?,
+            collections: lib.db.collections()?,
+            links,
+            highlights,
+            citations: lib.db.citations()?,
+            feeds: lib.db.feeds()?,
+            feed_items: lib.db.feed_items(300)?,
+            config: lib.config.clone(),
+        })
     }
 }
 
@@ -56,6 +78,32 @@ pub enum Cmd {
     Ask(u64, String),
     SaveConfig(Config),
     Refresh,
+    SetReadState(i64, ReadState),
+    /// Read again from the saved text, with this model and effort.
+    Reread(i64, String, String),
+    /// Bring back an earlier reading: (version, paper).
+    RestoreSummary(i64, i64),
+    LoadHistory(i64),
+    /// A paper's references; `true` fetches them again.
+    LoadRefs(i64, bool),
+    /// (paper, page, quote, comment)
+    AddHighlight(i64, usize, String, String),
+    SetHighlightComment(i64, String),
+    DeleteHighlight(i64),
+    /// (generation, papers, focus)
+    Compare(u64, Vec<i64>, String),
+    AddFeed(String, Vec<String>),
+    DeleteFeed(i64),
+    CheckFeeds(Option<i64>),
+    /// Add a feed's paper to the library.
+    AddFromFeed(i64, String),
+    DismissFeedItem(i64),
+    MarkFeedsSeen,
+}
+
+enum Job {
+    Process(i64),
+    Reread(i64, String, String),
 }
 
 pub enum Ev {
@@ -66,6 +114,11 @@ pub enum Ev {
     SearchHits(u64, Vec<i64>),
     Answer(u64, Result<String, String>),
     Error(String),
+    Info(String),
+    Refs(i64, Result<Vec<Reference>, String>),
+    History(i64, Vec<SummaryVersion>),
+    Compared(u64, Result<(String, PathBuf), String>),
+    FeedsChecked(Result<usize, String>),
 }
 
 pub struct Worker {
@@ -87,7 +140,8 @@ fn err(e: anyhow::Error) -> String {
 pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> Worker {
     let (cmd_tx, cmd_rx) = channel::<Cmd>();
     let (ev_tx, ev_rx) = channel::<Ev>();
-    let (job_tx, job_rx) = channel::<i64>();
+    let (job_tx, job_rx) = channel::<Job>();
+    let checking_feeds = Arc::new(AtomicBool::new(false));
 
     // Pipeline.
     {
@@ -98,7 +152,10 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
         std::thread::Builder::new()
             .name("papyrus-pipeline".into())
             .spawn(move || {
-                while let Ok(id) = job_rx.recv() {
+                while let Ok(job) = job_rx.recv() {
+                    let id = match &job {
+                        Job::Process(id) | Job::Reread(id, ..) => *id,
+                    };
                     // Opened per paper, so changed settings apply to the next one.
                     let lib = match Library::open(&root) {
                         Ok(l) => l,
@@ -110,13 +167,17 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                     };
                     // A malformed PDF must not take the queue down with it.
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        lib.process(id, &mut |status, msg| {
+                        let mut progress = |status: Status, msg: &str| {
                             let _ = ev.send(Ev::Progress(id, status, msg.to_string()));
                             wake();
                             if matches!(status, Status::Summarizing | Status::Ready) {
                                 let _ = store.send(Cmd::Refresh);
                             }
-                        })
+                        };
+                        match &job {
+                            Job::Process(_) => lib.process(id, &mut progress),
+                            Job::Reread(_, model, effort) => lib.reread(id, Some(model), Some(effort), &mut progress),
+                        }
                     }));
                     if r.is_err() {
                         let msg = "Papyrus crashed while reading this paper (the PDF may be malformed). Try another copy of the PDF.";
@@ -128,6 +189,53 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                 }
             })
             .expect("pipeline thread");
+    }
+
+    // Watch folder.
+    {
+        let ev = ev_tx.clone();
+        let wake = wake.clone();
+        let store = cmd_tx.clone();
+        let root = root.clone();
+        let job_tx = job_tx.clone();
+        std::thread::Builder::new()
+            .name("papyrus-watch".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(8));
+                    let folder = Config::load().watch_folder;
+                    if folder.trim().is_empty() {
+                        continue;
+                    }
+                    let dir = papyrus_core::expand(folder.trim());
+                    if !dir.is_dir() {
+                        continue;
+                    }
+                    let Ok(lib) = Library::open(&root) else { continue };
+                    match lib.import_folder(&dir) {
+                        Ok((ids, errors)) => {
+                            if !ids.is_empty() {
+                                let n = ids.len();
+                                for id in ids {
+                                    let _ = job_tx.send(Job::Process(id));
+                                }
+                                let _ = ev.send(Ev::Info(format!("Added {n} new PDF{} from the watch folder", if n == 1 { "" } else { "s" })));
+                                let _ = store.send(Cmd::Refresh);
+                                wake();
+                            }
+                            for e in errors {
+                                let _ = ev.send(Ev::Error(format!("Watch folder: {e}")));
+                                wake();
+                            }
+                        }
+                        Err(e) => {
+                            let _ = ev.send(Ev::Error(format!("Watch folder: {}", err(e))));
+                            wake();
+                        }
+                    }
+                }
+            })
+            .expect("watch thread");
     }
 
     // Store.
@@ -155,17 +263,21 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                 // Papers left mid-way by an earlier run start again.
                 if let Ok(papers) = lib.db.papers() {
                     for p in papers.iter().rev().filter(|p| p.status.busy()) {
-                        let _ = job_tx.send(p.id);
+                        let _ = job_tx.send(Job::Process(p.id));
                     }
                 }
                 snapshot(&lib);
                 let mut seen = lib.db.data_version();
                 let mut lib = lib;
-                let _ = cmd_tx2;
                 loop {
                     let cmd = match cmd_rx.recv_timeout(Duration::from_millis(1500)) {
                         Ok(c) => c,
                         Err(RecvTimeoutError::Timeout) => {
+                            // Feeds are looked at every six hours while the app is open.
+                            let stale = lib.db.feeds().unwrap_or_default().iter().any(|f| f.checked_at.is_none_or(|t| papyrus_core::db::now() - t > 6 * 3600));
+                            if stale && !checking_feeds.load(Ordering::Relaxed) {
+                                spawn_feed_check(&lib.root, None, &checking_feeds, &ev_tx, &wake, false);
+                            }
                             let v = lib.db.data_version();
                             if v != seen {
                                 seen = v;
@@ -182,7 +294,7 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                                 for i in inputs {
                                     let r = lib.add(&i);
                                     if let Ok((id, false)) = &r {
-                                        let _ = job_tx.send(*id);
+                                        let _ = job_tx.send(Job::Process(*id));
                                     }
                                     out.push((i, r.map_err(err)));
                                 }
@@ -191,12 +303,12 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                             }
                             Cmd::Retry(id) => {
                                 lib.db.set_status(id, Status::Queued, None)?;
-                                let _ = job_tx.send(id);
+                                let _ = job_tx.send(Job::Process(id));
                                 true
                             }
                             Cmd::AttachPdf(id, path) => {
                                 lib.attach_pdf(id, &path)?;
-                                let _ = job_tx.send(id);
+                                let _ = job_tx.send(Job::Process(id));
                                 true
                             }
                             Cmd::Delete(id) => {
@@ -271,6 +383,100 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                                 true
                             }
                             Cmd::Refresh => true,
+                            Cmd::SetReadState(id, st) => {
+                                lib.db.set_read_state(id, st)?;
+                                lib.write_note(&lib.db.paper(id)?)?;
+                                true
+                            }
+                            Cmd::Reread(id, model, effort) => {
+                                lib.db.set_status(id, Status::Queued, Some("Waiting to be read again"))?;
+                                let _ = job_tx.send(Job::Reread(id, model, effort));
+                                true
+                            }
+                            Cmd::RestoreSummary(version, paper) => {
+                                lib.restore_summary(version, paper)?;
+                                send(Ev::History(paper, lib.db.summary_versions(paper)?));
+                                true
+                            }
+                            Cmd::LoadHistory(id) => {
+                                send(Ev::History(id, lib.db.summary_versions(id)?));
+                                false
+                            }
+                            Cmd::LoadRefs(id, again) => {
+                                if !again && lib.db.refs_fetched(id)? {
+                                    send(Ev::Refs(id, Ok(lib.db.refs_of(id)?)));
+                                    false
+                                } else {
+                                    let root = lib.root.clone();
+                                    let ev = ev_tx.clone();
+                                    let wake = wake.clone();
+                                    let store = cmd_tx2.clone();
+                                    std::thread::spawn(move || {
+                                        let r = Library::open(&root).and_then(|l| l.fetch_refs(id)).map_err(err);
+                                        let _ = ev.send(Ev::Refs(id, r));
+                                        let _ = store.send(Cmd::Refresh);
+                                        wake();
+                                    });
+                                    false
+                                }
+                            }
+                            Cmd::AddHighlight(id, page, quote, comment) => {
+                                lib.db.add_highlight(id, page, &quote, &comment)?;
+                                lib.write_note(&lib.db.paper(id)?)?;
+                                true
+                            }
+                            Cmd::SetHighlightComment(h, comment) => {
+                                let p = lib.db.set_highlight_comment(h, &comment)?;
+                                lib.write_note(&lib.db.paper(p)?)?;
+                                true
+                            }
+                            Cmd::DeleteHighlight(h) => {
+                                if let Some(p) = lib.db.delete_highlight(h)? {
+                                    lib.write_note(&lib.db.paper(p)?)?;
+                                }
+                                true
+                            }
+                            Cmd::Compare(generation, ids, focus) => {
+                                let root = lib.root.clone();
+                                let ev = ev_tx.clone();
+                                let wake = wake.clone();
+                                std::thread::spawn(move || {
+                                    let r = Library::open(&root).and_then(|l| l.compare(&ids, &focus)).map_err(err);
+                                    let _ = ev.send(Ev::Compared(generation, r));
+                                    wake();
+                                });
+                                false
+                            }
+                            Cmd::AddFeed(query, sources) => {
+                                let id = lib.db.add_feed(&query, &sources)?;
+                                spawn_feed_check(&lib.root, Some(id), &checking_feeds, &ev_tx, &wake, true);
+                                true
+                            }
+                            Cmd::DeleteFeed(id) => {
+                                lib.db.delete_feed(id)?;
+                                true
+                            }
+                            Cmd::CheckFeeds(only) => {
+                                spawn_feed_check(&lib.root, only, &checking_feeds, &ev_tx, &wake, true);
+                                false
+                            }
+                            Cmd::AddFromFeed(item, ident) => {
+                                let r = lib.add(&ident);
+                                if let Ok((id, false)) = &r {
+                                    let _ = job_tx.send(Job::Process(*id));
+                                }
+                                lib.db.dismiss_feed_item(item)?;
+                                send(Ev::Added(vec![(ident, r.map_err(err))]));
+                                true
+                            }
+                            Cmd::DismissFeedItem(item) => {
+                                lib.db.dismiss_feed_item(item)?;
+                                true
+                            }
+                            Cmd::MarkFeedsSeen => {
+                                lib.db.mark_feed_items_seen()?;
+                                true
+                            }
                         })
                     })();
                     match r {
@@ -287,4 +493,23 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
     }
 
     Worker { tx: cmd_tx, rx: ev_rx }
+}
+
+/// Check feeds on a thread of its own (network), unless a check is already running.
+fn spawn_feed_check(root: &std::path::Path, only: Option<i64>, busy: &Arc<AtomicBool>, ev: &Sender<Ev>, wake: &(impl Fn() + Send + Sync + Clone + 'static), report: bool) {
+    if busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let root = root.to_path_buf();
+    let busy = busy.clone();
+    let ev = ev.clone();
+    let wake = wake.clone();
+    std::thread::spawn(move || {
+        let r = Library::open(&root).and_then(|l| l.check_feeds(only)).map_err(err);
+        busy.store(false, Ordering::SeqCst);
+        if report || r.as_ref().is_ok_and(|n| *n > 0) {
+            let _ = ev.send(Ev::FeedsChecked(r));
+        }
+        wake();
+    });
 }

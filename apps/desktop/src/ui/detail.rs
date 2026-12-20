@@ -1,16 +1,31 @@
 //! The selected paper: header, tags and collections, then the agent's reading in tabs.
 
 use crate::state::{App, Filter, Tab};
-use crate::theme::{chip, g, gbtn, icon, status_look, style};
+use crate::theme::{ago, chip, g, gbtn, icon, read_glyph, status_look, style};
 use crate::ui::list::el_spacer;
 use crate::worker::Cmd;
 use papyrus_core::model::relation_label;
-use papyrus_core::{Paper, Status, note};
+use papyrus_core::{EFFORTS, MODELS, Paper, ReadState, Status, note};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Kit, Markdown, SegmentedControl, Spinner, TextArea, TextInput};
 
-/// `[[key]]` → a link the app can follow.
+/// `[[key]]` → a link the app can follow, labelled with the paper's title.
 pub fn wikilinks(md: &str, s: &App) -> String {
+    wikilinks_with(md, s, |p, key| format!("{} ({key})", p.display_title()))
+}
+
+/// `[[key]]` → a link labelled "Love 2014", for dense text such as tables.
+pub fn wikilinks_short(md: &str, s: &App) -> String {
+    wikilinks_with(md, s, |p, key| {
+        let family = p.authors.first().and_then(|a| a.split_whitespace().last()).unwrap_or(key);
+        match p.year {
+            Some(y) => format!("{family} {y}"),
+            None => family.to_string(),
+        }
+    })
+}
+
+fn wikilinks_with(md: &str, s: &App, label: impl Fn(&Paper, &str) -> String) -> String {
     let mut out = String::with_capacity(md.len());
     let mut rest = md;
     while let Some(i) = rest.find("[[") {
@@ -19,7 +34,7 @@ pub fn wikilinks(md: &str, s: &App) -> String {
         match after.find("]]") {
             Some(j) => {
                 let key = after[..j].trim();
-                let label = s.by_key(key).map_or(key.to_string(), |p| format!("{} ({})", p.display_title(), key));
+                let label = s.by_key(key).map_or(key.to_string(), |p| label(p, key));
                 out.push_str(&format!("[{}](paper:{key})", label.replace(['[', ']'], "")));
                 rest = &after[j + 2..];
             }
@@ -167,6 +182,112 @@ fn collections_row(s: &App, p: &Paper, k: &Kit) -> El {
     r
 }
 
+fn reading_row(p: &Paper, k: &Kit) -> El {
+    let c = &k.c;
+    let id = p.id;
+    let mut r = row().w_full().gap(6.0).flex_wrap().items_center().child(icon(g::BOOK, 11.0, c.icon_faint, k));
+    for st in ReadState::MARKED {
+        let on = p.read_state == st;
+        r = r.child(
+            chip(&format!("{} {}", read_glyph(st), st.label()), if on { c.text_base } else { c.text_muted }, if on { c.layer_02 } else { rune::Color::TRANSPARENT }, k)
+                .border(1.0, if on { c.border_base } else { c.border_weak })
+                .hover_fill(c.layer_03)
+                .role("radio")
+                .checked(on)
+                .label(st.label())
+                .help(if on { "Click again to clear" } else { "Mark it" })
+                .on_press(move |s: &mut App| s.send(Cmd::SetReadState(id, if on { ReadState::None } else { st })))
+                .key(format!("read-{}", st.as_str())),
+        );
+    }
+    r
+}
+
+/// Read the paper again, perhaps with another model or effort, and earlier readings.
+fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
+    let c = &k.c;
+    let mut panel = col().w_full().gap(12.0).px(16.0).py(14.0).radius(k.radius.lg).fill(c.layer_01).border(1.0, c.border_weak).key("reread-panel");
+    let current = p.summary.as_ref().map(|sm| {
+        let effort = if sm.effort.is_empty() { String::new() } else { format!(", {} effort", sm.effort) };
+        format!("Current reading: {}{effort}, {}", if sm.model.is_empty() { "unknown model" } else { &sm.model }, ago(sm.generated_at))
+    });
+    panel = panel
+        .child(row().gap(8.0).items_center().child(icon(g::REFRESH, 12.0, c.text_accent, k)).child(text("Read it again").font(k.ty.ui_medium).color(c.text_base)))
+        .child(text(current.unwrap_or_else(|| "Not read yet".into())).font(k.ty.small).color(c.text_muted));
+    let model_at = MODELS.iter().position(|m| *m == s.reread_model);
+    panel = panel
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .items_center()
+                .child(text("Model").font(k.ty.small).color(c.text_muted).w(60.0))
+                .child(SegmentedControl::new(&["Opus", "Sonnet", "Haiku"], model_at).fit().on_pick(|s: &mut App, i, _: &mut Tx| s.reread_model = MODELS[i.min(2)].into()).build(k).key("reread-model")),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .items_center()
+                .child(text("Thinking").font(k.ty.small).color(c.text_muted).w(60.0))
+                .child(
+                    SegmentedControl::new(&["Low", "Medium", "High", "XHigh", "Max"], EFFORTS.iter().position(|e| *e == s.reread_effort))
+                        .fit()
+                        .on_pick(|s: &mut App, i, _: &mut Tx| s.reread_effort = EFFORTS[i.min(4)].into())
+                        .build(k)
+                        .key("reread-effort"),
+                ),
+        );
+    let id = p.id;
+    panel = panel.child(
+        row()
+            .w_full()
+            .gap(6.0)
+            .flex_wrap()
+            .child(Button::new("Read again").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).help("Uses the saved full text; the current reading is kept below").on_press(|s: &mut App| s.reread()).build(k).key("reread-go"))
+            .child(
+                Button::new("Fetch and read from scratch")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Regular)
+                    .help("Looks the paper up and downloads it again, with the model in Settings")
+                    .on_press(move |s: &mut App| {
+                        s.send(Cmd::Retry(id));
+                        s.reread_open = false;
+                    })
+                    .build(k)
+                    .key("reread-scratch"),
+            )
+            .child(el_spacer())
+            .child(Button::new("Close").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(|s: &mut App| s.reread_open = false).build(k).key("reread-close")),
+    );
+    let versions = s.history.get(&p.id).cloned().unwrap_or_default();
+    if !versions.is_empty() {
+        panel = panel.child(row().gap(6.0).items_center().mt(4.0).child(icon(g::HISTORY, 11.0, c.icon_muted, k)).child(text("Earlier readings").font(k.ty.ui_medium).color(c.text_base)));
+        for v in versions {
+            let vid = v.id;
+            let tldr = v.summary.tldr.clone();
+            let effort = if v.summary.effort.is_empty() { String::new() } else { format!(" · {} effort", v.summary.effort) };
+            panel = panel.child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .items_center()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .gap(2.0)
+                            .child(text(format!("{}{effort} · {}", if v.summary.model.is_empty() { "unknown model" } else { &v.summary.model }, ago(v.created_at))).font(k.ty.small).color(c.text_muted))
+                            .child(text(tldr).font(k.ty.small).color(c.text_faint).wrap().max_lines(2)),
+                    )
+                    .child(Button::new("Restore").variant(ButtonVariant::Outline).control_size(ControlSize::Small).help("Make this the current reading; the current one is kept").on_press(move |s: &mut App| s.send(Cmd::RestoreSummary(vid, id))).build(k).key(format!("restore-{vid}")))
+                    .key(format!("version-{vid}")),
+            );
+        }
+    }
+    panel
+}
+
 fn actions(s: &App, p: &Paper, k: &Kit) -> El {
     let id = p.id;
     let starred = p.starred;
@@ -204,7 +325,11 @@ fn actions(s: &App, p: &Paper, k: &Kit) -> El {
             .key("copy-bib"),
     );
     if !p.status.busy() {
-        r = r.child(gbtn(g::REFRESH, if p.status == Status::Ready { "Read it again" } else { "Retry" }, k).on_press(move |s: &mut App| s.send(Cmd::Retry(id))).key("retry"));
+        r = if p.summary.is_some() {
+            r.child(gbtn(g::REFRESH, "Read it again…", k).fill(if s.reread_open { k.c.layer_03 } else { rune::Color::TRANSPARENT }).on_press(|s: &mut App| s.open_reread()).key("retry"))
+        } else {
+            r.child(gbtn(g::REFRESH, "Retry", k).on_press(move |s: &mut App| s.send(Cmd::Retry(id))).key("retry"))
+        };
     }
     r.child(gbtn(g::TRASH, "Remove from library", k).on_press(move |s: &mut App| {
         s.send(Cmd::Delete(id));
@@ -304,7 +429,11 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
         .child(title)
         .child(byline)
         .child(tags_row(s, p, k))
-        .child(collections_row(s, p, k));
+        .child(collections_row(s, p, k))
+        .child(reading_row(p, k));
+    if s.reread_open && !p.status.busy() {
+        out = out.child(reread_panel(s, p, k));
+    }
     if let Some(sm) = &p.summary {
         if !sm.tldr.is_empty() {
             out = out.child(
@@ -405,13 +534,206 @@ fn connections(s: &App, p: &Paper, k: &Kit) -> El {
             );
         }
     }
+    out.child(citations(s, p, k)).child(references(s, p, k))
+}
+
+fn paper_link(s: &App, id: i64, k: &Kit) -> Option<El> {
+    let o = s.paper(id)?;
+    let key = o.key.clone();
+    let meta = [o.author_line(), o.year.map(|y| y.to_string()).unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+    Some(
+        row()
+            .w_full()
+            .gap(8.0)
+            .px(12.0)
+            .py(8.0)
+            .radius(k.radius.md)
+            .hover_fill(k.c.layer_01)
+            .items_center()
+            .role("link")
+            .on_press(move |s: &mut App| s.open_key(&key))
+            .child(text(o.display_title().to_owned()).font(k.ty.ui).color(k.c.text_base).truncate().shrink().grow(1.0))
+            .child(text(meta).font(k.ty.small).color(k.c.text_faint))
+            .key(format!("cite-{id}")),
+    )
+}
+
+/// Citations between this paper and others in the library.
+fn citations(s: &App, p: &Paper, k: &Kit) -> El {
+    let c = &k.c;
+    let cites: Vec<i64> = s.snap.citations.iter().filter(|(a, _)| *a == p.id).map(|(_, b)| *b).collect();
+    let cited_by: Vec<i64> = s.snap.citations.iter().filter(|(_, b)| *b == p.id).map(|(a, _)| *a).collect();
+    let mut out = col().w_full().gap(4.0).mt(10.0);
+    if cites.is_empty() && cited_by.is_empty() {
+        return out;
+    }
+    if !cites.is_empty() {
+        out = out.child(text(format!("Cites in your library ({})", cites.len())).font(k.ty.ui_medium).color(c.text_base));
+        for id in cites {
+            if let Some(e) = paper_link(s, id, k) {
+                out = out.child(e);
+            }
+        }
+    }
+    if !cited_by.is_empty() {
+        out = out.child(text(format!("Cited by in your library ({})", cited_by.len())).font(k.ty.ui_medium).color(c.text_base).mt(6.0));
+        for id in cited_by {
+            if let Some(e) = paper_link(s, id, k) {
+                out = out.child(e);
+            }
+        }
+    }
+    out
+}
+
+/// The paper's reference list, with one-click adds for those not in the library.
+fn references(s: &App, p: &Paper, k: &Kit) -> El {
+    let c = &k.c;
+    let id = p.id;
+    let mut head = row().w_full().gap(8.0).items_center().mt(10.0).child(text("References").font(k.ty.ui_medium).color(c.text_base));
+    let mut out = col().w_full().gap(6.0);
+    match s.refs.get(&p.id) {
+        None => {
+            out = out.child(row().gap(8.0).items_center().child(Spinner::new().build(k)).child(text("Looking up the reference list…").font(k.ty.small).color(c.text_muted)));
+        }
+        Some(Err(e)) => {
+            out = out.child(text(format!("Couldn't get the reference list: {e}")).font(k.ty.small).color(c.danger.icon).wrap());
+        }
+        Some(Ok(refs)) if refs.is_empty() => {
+            let why = if p.doi.as_deref().is_some_and(|d| d.to_ascii_lowercase().starts_with("10.48550/arxiv.")) {
+                "arXiv papers have no reference list in Crossref."
+            } else if p.doi.is_none() {
+                "This paper has no DOI, so its references can't be looked up."
+            } else {
+                "Crossref has no reference list for this paper (many publishers don't deposit one)."
+            };
+            out = out.child(text(why).font(k.ty.small).color(c.text_muted).wrap());
+        }
+        Some(Ok(refs)) => {
+            let inside = refs.iter().filter(|r| r.in_library.is_some()).count();
+            head = head.child(text(format!("{} · {inside} in your library", refs.len())).font(k.ty.small).color(c.text_faint));
+            let shown = if s.refs_all { refs.len() } else { refs.len().min(25) };
+            for (i, r) in refs.iter().take(shown).enumerate() {
+                let mut line = row().w_full().gap(10.0).px(4.0).py(4.0).child(text(format!("{}.", i + 1)).font(k.ty.small).color(c.text_faint).w(26.0)).child(
+                    text(r.text.clone()).font(k.ty.small).color(if r.in_library.is_some() { c.text_base } else { c.text_muted }).wrap().max_lines(3).selectable(true).shrink().grow(1.0),
+                );
+                if let Some(other) = r.in_library.and_then(|o| s.paper(o)) {
+                    let key = other.key.clone();
+                    line = line.child(chip(&format!("{} in library", g::CHECK), c.text_accent, c.layer_02, k).hover_fill(c.layer_03).role("link").on_press(move |s: &mut App| s.open_key(&key)));
+                } else if let Some(doi) = r.doi.clone() {
+                    let d2 = doi.clone();
+                    line = line
+                        .child(gbtn(g::LINK, "Open on doi.org", k).on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_url(&format!("https://doi.org/{d2}")); }))
+                        .child(
+                            Button::new(format!("{} Add", g::PLUS))
+                                .variant(ButtonVariant::Outline)
+                                .control_size(ControlSize::Small)
+                                .help("Add it to the library and have Claude read it")
+                                .on_press(move |s: &mut App| s.send(Cmd::Add(vec![doi.clone()])))
+                                .build(k),
+                        );
+                }
+                out = out.child(line.key(format!("ref-{i}")));
+            }
+            if refs.len() > shown {
+                out = out.child(Button::new(format!("Show all {}", refs.len())).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut App| s.refs_all = true).build(k).key("refs-all").self_start());
+            }
+        }
+    }
+    if s.refs.contains_key(&id) {
+        head = head.child(el_spacer()).child(
+            gbtn(g::REFRESH, "Look up the references again", k)
+                .on_press(move |s: &mut App| {
+                    s.refs.remove(&id);
+                    s.refs_loading.insert(id);
+                    s.send(Cmd::LoadRefs(id, true));
+                })
+                .key("refs-refresh"),
+        );
+    }
+    col().w_full().gap(6.0).child(head).child(out)
+}
+
+/// The paper's highlights, each linking back to its page.
+fn highlights(s: &App, p: &Paper, k: &Kit) -> El {
+    let c = &k.c;
+    let hs = s.snap.highlights.get(&p.id).cloned().unwrap_or_default();
+    let mut out = col().w_full().gap(10.0).child(row().gap(8.0).items_center().child(icon(g::BRUSH, 11.0, c.icon_muted, k)).child(text(format!("Highlights ({})", hs.len())).font(k.ty.ui_medium).color(c.text_base)));
+    if hs.is_empty() {
+        return out.child(text("Select a passage on the PDF tab and press Highlight (or H) to keep it here, in the note, and in search.").font(k.ty.small).color(c.text_muted).wrap());
+    }
+    for h in hs {
+        let hid = h.id;
+        let page = h.page;
+        let quote = h.quote.clone();
+        let editing = s.editing_highlight.as_ref().filter(|(e, _)| *e == hid);
+        let mut card = col()
+            .w_full()
+            .gap(8.0)
+            .px(14.0)
+            .py(12.0)
+            .radius(k.radius.md)
+            .fill(c.layer_01)
+            .border_sides([0.0, 0.0, 0.0, 3.0], c.text_accent)
+            .child(text(h.quote.clone()).font(style(k.ty.body, 13.5, 450.0)).color(c.text_base).wrap().selectable(true));
+        card = match editing {
+            Some((_, edit)) => card.child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .items_center()
+                    .child(
+                        TextInput::new(edit)
+                            .placeholder("Your comment")
+                            .on_edit(|s: &mut App| &mut s.editing_highlight.as_mut().expect("editing").1)
+                            .on_submit(move |s: &mut App, _: &mut Tx| {
+                                if let Some((id, e)) = s.editing_highlight.take() {
+                                    s.send(Cmd::SetHighlightComment(id, e.text.clone()));
+                                }
+                            })
+                            .build(k)
+                            .key(format!("hl-edit-{hid}"))
+                            .grow(1.0)
+                            .shrink(),
+                    )
+                    .child(Button::new("Save").variant(ButtonVariant::Contrast).control_size(ControlSize::Small).on_press(|s: &mut App| {
+                        if let Some((id, e)) = s.editing_highlight.take() {
+                            s.send(Cmd::SetHighlightComment(id, e.text.clone()));
+                        }
+                    })
+                    .build(k)),
+            ),
+            None if !h.comment.trim().is_empty() => card.child(text(h.comment.clone()).font(k.ty.ui).color(c.text_muted).wrap().selectable(true)),
+            None => card,
+        };
+        let comment = h.comment.clone();
+        card = card.child(
+            row()
+                .w_full()
+                .gap(4.0)
+                .items_center()
+                .child(text(format!("p. {}", h.page + 1)).font(k.ty.small).color(c.text_accent).role("link").help("Show it in the PDF").on_press(move |s: &mut App| s.show_highlight(page, &quote)))
+                .child(text(format!(" · {}", ago(h.created_at))).font(k.ty.small).color(c.text_faint))
+                .child(el_spacer())
+                .child(gbtn(g::PENCIL, "Edit the comment", k).on_press(move |s: &mut App, tx: &mut Tx| {
+                    s.editing_highlight = Some((hid, TextEdit::new(comment.clone())));
+                    tx.focus(&format!("hl-edit-{hid}"), false);
+                }))
+                .child(gbtn(g::TRASH, "Delete the highlight", k).on_press(move |s: &mut App| s.send(Cmd::DeleteHighlight(hid)))),
+        );
+        out = out.child(card.key(format!("hl-{hid}")));
+    }
     out
 }
 
 fn notes_tab(s: &App, k: &Kit) -> El {
+    let hl = s.selected_paper().map(|p| highlights(s, p, k));
     col()
         .w_full()
         .gap(10.0)
+        .children(hl)
+        .child(rune::el().w_full().h(1.0).fill(k.c.border_weak).my(6.0))
+        .child(text("My notes").font(k.ty.ui_medium).color(k.c.text_base))
         .child(text("Your notes are saved into the paper's Markdown note under “My notes”.").font(k.ty.small).color(k.c.text_muted).wrap())
         .child(
             TextArea::new(&s.notes)
@@ -479,7 +801,7 @@ pub fn detail(s: &App, k: &Kit) -> El {
             .key("detail-empty");
     };
     if s.tab == Tab::Pdf {
-        let bar = row()
+        let mut bar = row()
             .w_full()
             .px(20.0)
             .py(10.0)
@@ -487,7 +809,59 @@ pub fn detail(s: &App, k: &Kit) -> El {
             .items_center()
             .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
             .child(tabs(s, k));
-        return col().key("detail").grow(1.0).shrink().h_full().min_h(0.0).child(bar).child(pdf_pane(s, p, k));
+        if p.pdf.is_some() {
+            let n = s.snap.highlights.get(&p.id).map_or(0, Vec::len);
+            bar = bar.child(el_spacer());
+            if n > 0 {
+                bar = bar.child(text(format!("{n} highlight{}", if n == 1 { "" } else { "s" })).font(k.ty.small).color(k.c.text_muted).role("link").help("See them on the Notes tab").on_press(|s: &mut App| s.tab = Tab::Notes));
+            }
+            bar = bar.child(
+                Button::new(format!("{} Highlight", g::BRUSH))
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .help("Keep the selected passage (H)")
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        if s.capture_highlight() {
+                            tx.focus("highlight-note", false);
+                        }
+                    })
+                    .build(k)
+                    .key("highlight-btn"),
+            );
+        }
+        let mut pane = col().key("detail").grow(1.0).shrink().h_full().min_h(0.0).child(bar);
+        if let Some(d) = s.highlight_draft.as_ref().filter(|d| d.paper == p.id) {
+            pane = pane.child(
+                col()
+                    .w_full()
+                    .px(20.0)
+                    .py(10.0)
+                    .gap(8.0)
+                    .fill(k.c.layer_01)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+                    .child(text(format!("“{}” — p. {}", d.quote, d.page + 1)).font(k.ty.small).color(k.c.text_base).wrap().max_lines(3))
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(6.0)
+                            .items_center()
+                            .child(
+                                TextInput::new(&s.highlight_note)
+                                    .placeholder("Add a comment (optional), then Return")
+                                    .on_edit(|s: &mut App| &mut s.highlight_note)
+                                    .on_submit(|s: &mut App, _: &mut Tx| s.save_highlight())
+                                    .build(k)
+                                    .key("highlight-note")
+                                    .grow(1.0)
+                                    .shrink(),
+                            )
+                            .child(Button::new("Save").variant(ButtonVariant::Contrast).control_size(ControlSize::Small).on_press(|s: &mut App| s.save_highlight()).build(k).key("highlight-save"))
+                            .child(Button::new("Cancel").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut App| s.highlight_draft = None).build(k)),
+                    )
+                    .key("highlight-draft"),
+            );
+        }
+        return pane.child(pdf_pane(s, p, k));
     }
     let content = col()
         .w_full()

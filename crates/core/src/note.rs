@@ -121,8 +121,35 @@ pub fn links(links: &[LinkView]) -> String {
     out
 }
 
+/// What a note shows besides the paper itself.
+#[derive(Default)]
+pub struct NoteContext {
+    pub links: Vec<LinkView>,
+    pub highlights: Vec<crate::model::Highlight>,
+    /// Library papers this one cites, and that cite it: `(key, title)`.
+    pub cites: Vec<(String, String)>,
+    pub cited_by: Vec<(String, String)>,
+}
+
+/// Highlights as quotes with their page and comment.
+pub fn highlights(hs: &[crate::model::Highlight]) -> String {
+    let mut out = String::new();
+    for h in hs {
+        for line in h.quote.lines() {
+            writeln!(out, "> {line}").ok();
+        }
+        writeln!(out, ">\n> — p. {}", h.page + 1).ok();
+        if !h.comment.trim().is_empty() {
+            writeln!(out, "\n{}", h.comment.trim()).ok();
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// The whole note.
-pub fn note(p: &Paper, link_views: &[LinkView]) -> String {
+pub fn note(p: &Paper, cx: &NoteContext) -> String {
+    let link_views = &cx.links;
     let mut out = String::from("---\n");
     writeln!(out, "title: {}", yaml_str(p.display_title())).ok();
     writeln!(out, "key: {}", p.key).ok();
@@ -151,6 +178,12 @@ pub fn note(p: &Paper, link_views: &[LinkView]) -> String {
         writeln!(out, "pdf: {}", yaml_str(&format!("../{pdf}"))).ok();
     }
     writeln!(out, "status: {}", p.status.as_str()).ok();
+    if p.read_state != crate::model::ReadState::None {
+        writeln!(out, "reading: {}", p.read_state.as_str()).ok();
+    }
+    if p.starred {
+        out.push_str("starred: true\n");
+    }
     if let Some(s) = &p.summary {
         if !s.paper_type.is_empty() {
             writeln!(out, "type: {}", yaml_str(&s.paper_type)).ok();
@@ -159,6 +192,9 @@ pub fn note(p: &Paper, link_views: &[LinkView]) -> String {
             writeln!(out, "field: {}", yaml_str(&s.field)).ok();
         }
         writeln!(out, "summarized_by: {}", s.model).ok();
+        if !s.effort.is_empty() {
+            writeln!(out, "effort: {}", s.effort).ok();
+        }
     }
     out.push_str("---\n\n");
     writeln!(out, "# {}\n", p.display_title()).ok();
@@ -195,9 +231,19 @@ pub fn note(p: &Paper, link_views: &[LinkView]) -> String {
             }
         }
     }
-    if !link_views.is_empty() {
+    if !link_views.is_empty() || !cx.cites.is_empty() || !cx.cited_by.is_empty() {
         out.push_str("\n# Related in the library\n\n");
         out.push_str(&links(link_views));
+        for (key, title) in &cx.cites {
+            writeln!(out, "- **cites** [[{key}]] — {title}").ok();
+        }
+        for (key, title) in &cx.cited_by {
+            writeln!(out, "- **cited by** [[{key}]] — {title}").ok();
+        }
+    }
+    if !cx.highlights.is_empty() {
+        out.push_str("\n# Highlights\n\n");
+        out.push_str(&highlights(&cx.highlights));
     }
     if !p.user_notes.trim().is_empty() {
         writeln!(out, "\n# My notes\n\n{}", p.user_notes.trim()).ok();

@@ -51,6 +51,15 @@ pub mod g {
     pub const FILE_TEXT: &str = "\u{f0f6}";
     pub const ALIGN_LEFT: &str = "\u{f036}";
     pub const QUOTE: &str = "\u{f10d}";
+    pub const BOOKMARK: &str = "\u{f02e}";
+    pub const EYE: &str = "\u{f06e}";
+    pub const CHECK_CIRCLE: &str = "\u{f058}";
+    pub const RSS: &str = "\u{f09e}";
+    pub const COLUMNS: &str = "\u{f0db}";
+    pub const BRUSH: &str = "\u{f1fc}";
+    pub const HISTORY: &str = "\u{f1da}";
+    pub const SQUARE_O: &str = "\u{f096}";
+    pub const CHECK_SQUARE: &str = "\u{f14a}";
     pub const SCROLL: &str = "\u{f15c}";
     pub const SPIN: &str = "\u{f110}";
 }
@@ -65,6 +74,16 @@ pub fn icon(glyph: &str, size: f32, color: Color, k: &Kit) -> El {
 }
 
 /// Status colour and glyph.
+/// The icon for a reading state.
+pub fn read_glyph(r: papyrus_core::ReadState) -> &'static str {
+    match r {
+        papyrus_core::ReadState::ToRead => g::BOOKMARK,
+        papyrus_core::ReadState::Reading => g::EYE,
+        papyrus_core::ReadState::Read => g::CHECK_CIRCLE,
+        papyrus_core::ReadState::None => g::BOOK,
+    }
+}
+
 pub fn status_look(s: Status, k: &Kit) -> (Color, &'static str) {
     match s {
         Status::Ready => (k.c.success.icon, g::CHECK),

@@ -1,9 +1,9 @@
 //! The navigation sidebar: library views, collections, tags, Ask, Settings.
 
 use crate::state::{App, Filter, Page};
-use crate::theme::{g, gbtn, icon};
+use crate::theme::{g, gbtn, icon, read_glyph};
 use crate::worker::Cmd;
-use papyrus_core::Status;
+use papyrus_core::{ReadState, Status};
 use rune::{El, TextEdit, Tx};
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection};
 use rune_kit::{Kit, TextInput};
@@ -16,6 +16,12 @@ fn nav(label: &str, glyph: &str, count: Option<usize>, selected: bool, k: &Kit) 
         r = r.detail(n.to_string());
     }
     r
+}
+
+fn reading_row(s: &App, r: ReadState, k: &Kit) -> El {
+    let sel = s.page == Page::Library && s.filter == Filter::Reading(r);
+    let n = s.snap.papers.iter().filter(|p| p.read_state == r).count();
+    nav(r.label(), read_glyph(r), Some(n), sel, k).on_select(move |s: &mut App, _| s.set_filter(Filter::Reading(r))).build(k).key(format!("nav-{}", r.as_str()))
 }
 
 pub fn sidebar(s: &App, k: &Kit) -> El {
@@ -34,6 +40,9 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         .row_gap(2.0)
         .header(nav("All papers", g::BOOK, Some(papers.len()), lib && s.filter == Filter::All, k).on_select(|s: &mut App, _| s.set_filter(Filter::All)).build(k).key("nav-all"))
         .header(nav("Starred", g::STAR, Some(starred), lib && s.filter == Filter::Starred, k).on_select(|s: &mut App, _| s.set_filter(Filter::Starred)).build(k).key("nav-starred"))
+        .header(reading_row(s, ReadState::ToRead, k))
+        .header(reading_row(s, ReadState::Reading, k))
+        .header(reading_row(s, ReadState::Read, k))
         .header(
             nav("In progress", g::REFRESH, Some(busy), lib && s.filter == Filter::InProgress, k)
                 .on_select(|s: &mut App, _| s.set_filter(Filter::InProgress))
@@ -50,7 +59,15 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
                 })
                 .build(k)
                 .key("nav-ask"),
-        );
+        )
+        .header({
+            let unseen = s.unseen_feed_items();
+            let mut r = nav("New papers", g::RSS, None, s.page == Page::Feed, k);
+            if unseen > 0 {
+                r = r.detail(unseen.to_string());
+            }
+            r.on_select(|s: &mut App, _| s.page = Page::Feed).build(k).key("nav-feed")
+        });
 
     // Collections.
     let add_collection = gbtn(g::PLUS, "New collection", k)

@@ -9,12 +9,14 @@
 //!   pdfs/<key>.pdf            the PDFs
 //!   .papyrus/library.db       SQLite index: papers, tags, collections, links, full-text search
 //!   text/<key>.md             each paper's full text, extracted from the PDF
+//!   comparisons/*.md          side-by-side comparisons of papers
 //! ```
 
 use crate::agent::{Agent, LibraryContext, find_claude};
 use crate::db::{Db, now};
 use crate::fetch::{FullText, Input, Meta, parse_input};
-use crate::model::{Link, Paper, Status};
+use crate::model::{Link, Paper, Reference, Status, Summary};
+use crate::note::NoteContext;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -32,11 +34,13 @@ pub struct Config {
     pub claude_path: String,
     /// Sent to Unpaywall, which asks API users for a contact address. Empty skips Unpaywall.
     pub contact_email: String,
+    /// PDFs saved here (or in its subfolders) are added automatically; empty turns it off.
+    pub watch_folder: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { library: String::new(), model: "opus".into(), effort: "medium".into(), claude_path: String::new(), contact_email: String::new() }
+        Config { library: String::new(), model: "opus".into(), effort: "medium".into(), claude_path: String::new(), contact_email: String::new(), watch_folder: String::new() }
     }
 }
 
@@ -128,10 +132,20 @@ pub fn citekey(authors: &[String], year: Option<i32>, title: &str) -> String {
     key
 }
 
+/// A fingerprint of a file's bytes, to spot the same PDF added twice (not cryptographic).
+pub fn content_hash(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{:x}-{h:016x}", bytes.len())
+}
+
 impl Library {
     pub fn open(root: impl Into<PathBuf>) -> Result<Library> {
         let root = root.into();
-        for d in ["notes", "pdfs", "text", ".papyrus"] {
+        for d in ["notes", "pdfs", "text", "comparisons", ".papyrus"] {
             std::fs::create_dir_all(root.join(d)).with_context(|| format!("creating {}", root.join(d).display()))?;
         }
         // Libraries made before the full text was visible kept it in .papyrus/text.
@@ -212,6 +226,15 @@ impl Library {
                 return Ok((p.id, true));
             }
         }
+        let mut hash = None;
+        if let Input::PdfFile(path) = &input {
+            self.backfill_hashes()?;
+            let h = content_hash(&std::fs::read(path).with_context(|| format!("reading {}", path.display()))?);
+            if let Some(p) = self.db.find_by_hash(&h)? {
+                return Ok((p.id, true));
+            }
+            hash = Some(h);
+        }
         let provisional = self.unique_key(&format!("new{}", now() % 1_000_000), None)?;
         let mut p = Paper { key: provisional, doi, status: Status::Queued, ..Paper::default() };
         match &input {
@@ -230,7 +253,20 @@ impl Library {
             Input::Doi(d) => p.url = Some(format!("https://doi.org/{d}")),
         }
         let id = self.db.insert(&p)?;
+        if let Some(h) = hash {
+            self.db.set_pdf_hash(id, &h)?;
+        }
         Ok((id, false))
+    }
+
+    /// Fingerprint PDFs stored before fingerprints existed, so a copy added later is spotted.
+    fn backfill_hashes(&self) -> Result<()> {
+        for (id, rel) in self.db.papers_without_hash()? {
+            if let Ok(bytes) = std::fs::read(self.root.join(rel)) {
+                self.db.set_pdf_hash(id, &content_hash(&bytes))?;
+            }
+        }
+        Ok(())
     }
 
     /// Attach a PDF to a paper (one that "needs PDF", or to replace its PDF) and queue it.
@@ -242,6 +278,9 @@ impl Library {
         let same = matches!((path.canonicalize(), dst.canonicalize()), (Ok(a), Ok(b)) if a == b);
         if !same {
             std::fs::copy(path, &dst).with_context(|| format!("copying {}", path.display()))?;
+        }
+        if let Ok(bytes) = std::fs::read(&dst) {
+            self.db.set_pdf_hash(id, &content_hash(&bytes))?;
         }
         p.pdf = Some(rel);
         p.source = Some("local".into());
@@ -339,8 +378,12 @@ impl Library {
             let lower = doi.to_ascii_lowercase();
             let meta = if let Some(a) = lower.strip_prefix("10.48550/arxiv.") { fetcher.arxiv_meta(a) } else { fetcher.crossref(&doi) };
             match meta {
-                Ok(m) => {
+                Ok(mut m) => {
+                    let refs = m.references.take();
                     Self::apply_meta(&mut p, m);
+                    if let Some(refs) = refs {
+                        self.db.set_refs(p.id, &refs)?;
+                    }
                     if let Some(d) = &p.doi {
                         if let Some(other) = self.db.find_by_doi(d)?.filter(|o| o.id != p.id) {
                             bail!("Already in the library as {} ({d})", other.key);
@@ -369,6 +412,7 @@ impl Library {
                 Ok(FullText::Pdf { bytes, source, url }) => {
                     let rel = format!("pdfs/{}.pdf", p.key);
                     std::fs::write(self.root.join(&rel), &bytes)?;
+                    self.db.set_pdf_hash(p.id, &content_hash(&bytes))?;
                     p.pdf = Some(rel);
                     p.source = Some(source);
                     if p.url.is_none() {
@@ -422,9 +466,13 @@ impl Library {
         let text = text.unwrap_or_default();
         std::fs::write(self.text_path(&p.key), &text)?;
 
-        // 3. The agent reads it.
-        self.step(&mut p, Status::Summarizing, "Claude is reading the paper…", progress)?;
         let agent = self.agent()?;
+        self.read_text(&mut p, &text, &agent, progress)
+    }
+
+    /// Have Claude read a paper's text, then file the reading (steps 3 and 4 of `process`).
+    fn read_text(&self, p: &mut Paper, text: &str, agent: &Agent, progress: &mut dyn FnMut(Status, &str)) -> Result<()> {
+        self.step(p, Status::Summarizing, &format!("Claude ({}, {} effort) is reading the paper…", agent.model, agent.effort), progress)?;
         let ctx = LibraryContext { tags: self.db.tag_counts()?.into_iter().map(|t| (t.tag, t.count)).collect(), catalog: self.catalog(Some(p.id))? };
         let mut hints = String::new();
         if !p.title.is_empty() && p.source.as_deref() != Some("local") || p.doi.is_some() {
@@ -437,9 +485,9 @@ impl Library {
                 p.doi.clone().unwrap_or_default()
             );
         }
-        let summary = agent.summarize(&text, &hints, &ctx, &self.root)?;
+        let summary = agent.summarize(text, &hints, &ctx, &self.root)?;
 
-        // 4. Fill gaps from the agent's reading, file it, link it.
+        // Fill gaps from the agent's reading.
         if p.title.is_empty() || p.source.as_deref() == Some("local") && p.authors.is_empty() {
             p.title = summary.title.clone();
         }
@@ -453,11 +501,19 @@ impl Library {
         if p.doi.is_none() && !summary.doi.is_empty() {
             p.doi = crate::fetch::find_doi(&summary.doi);
         }
-        self.rekey(&mut p)?;
+        self.rekey(p)?;
         let new_text = self.text_path(&p.key);
         if !new_text.exists() {
-            std::fs::write(new_text, &text)?;
+            std::fs::write(new_text, text)?;
         }
+        self.file_summary(p, summary)?;
+        progress(Status::Ready, "Done");
+        Ok(())
+    }
+
+    /// Make `summary` the paper's reading: keep the old one in its history, set Claude's tags
+    /// and links, and rewrite the notes it touches.
+    fn file_summary(&self, p: &mut Paper, summary: Summary) -> Result<()> {
         let mut links = Vec::new();
         for r in &summary.related {
             if let Some(other) = self.db.find_by_key(r.key.trim().trim_matches(['[', ']']))? {
@@ -466,27 +522,235 @@ impl Library {
                 }
             }
         }
+        let before: Vec<i64> = self.db.links_of(p.id)?.into_iter().map(|l| l.other_id).collect();
+        if let Some(old) = p.summary.take() {
+            self.db.push_summary_version(p.id, &old)?;
+        }
         self.db.set_auto_tags(p.id, &summary.tags)?;
         self.db.set_links_from(p.id, &links)?;
         p.summary = Some(summary);
         p.status = Status::Ready;
         p.status_detail = None;
-        self.db.update(&p)?;
-        let p = self.db.paper(p.id)?;
-        self.write_note(&p)?;
-        for l in &links {
-            if let Ok(other) = self.db.paper(l.dst) {
+        self.db.update(p)?;
+        let fresh = self.db.paper(p.id)?;
+        self.write_note(&fresh)?;
+        // Papers it links to (or used to), cites, or is cited by show it in their notes.
+        let mut others: Vec<i64> = links.iter().map(|l| l.dst).chain(before).collect();
+        others.extend(self.db.refs_of(p.id)?.into_iter().filter_map(|r| r.in_library));
+        others.extend(self.db.cited_by(p.id)?);
+        others.sort_unstable();
+        others.dedup();
+        for o in others.into_iter().filter(|o| *o != p.id) {
+            if let Ok(other) = self.db.paper(o) {
                 self.write_note(&other).ok();
             }
         }
-        progress(Status::Ready, "Done");
         Ok(())
+    }
+
+    /// Read a paper again from its saved full text, optionally with another model or effort.
+    /// The current reading is kept in the paper's history.
+    pub fn reread(&self, id: i64, model: Option<&str>, effort: Option<&str>, progress: &mut dyn FnMut(Status, &str)) -> Result<()> {
+        let mut p = self.db.paper(id)?;
+        let text = std::fs::read_to_string(self.text_path(&p.key)).ok().filter(|t| !t.trim().is_empty());
+        let Some(text) = text else {
+            // Nothing saved: start from the beginning.
+            return self.process(id, progress);
+        };
+        let mut agent = self.agent()?;
+        if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
+            agent.model = m.trim().to_string();
+        }
+        if let Some(e) = effort.filter(|e| !e.trim().is_empty()) {
+            agent.effort = e.trim().to_string();
+        }
+        let had = p.summary.is_some();
+        let r = self.read_text(&mut p, &text, &agent, progress);
+        if let Err(e) = &r {
+            let msg = format!("{e:#}");
+            // A failed re-read leaves the earlier reading in place.
+            if had {
+                self.db.set_status(id, Status::Ready, None)?;
+            } else {
+                self.db.set_status(id, Status::Failed, Some(&msg))?;
+            }
+            progress(Status::Failed, &msg);
+        }
+        r
+    }
+
+    /// Bring back an earlier reading; the current one goes into the history.
+    pub fn restore_summary(&self, version: i64, paper: i64) -> Result<()> {
+        let v = self.db.summary_versions(paper)?.into_iter().find(|v| v.id == version).ok_or_else(|| anyhow!("That earlier reading is gone"))?;
+        let mut p = self.db.paper(paper)?;
+        self.db.delete_summary_version(version)?;
+        self.file_summary(&mut p, v.summary)
+    }
+
+    /// Fetch (or fetch again) a paper's reference list from Crossref.
+    pub fn fetch_refs(&self, id: i64) -> Result<Vec<Reference>> {
+        let p = self.db.paper(id)?;
+        let doi = p.doi.clone().filter(|d| !d.to_ascii_lowercase().starts_with("10.48550/arxiv."));
+        let refs = match doi {
+            Some(d) => crate::fetch::Fetcher::new(Some(self.config.contact_email.clone())).crossref(&d)?.references.unwrap_or_default(),
+            // arXiv and local papers have no Crossref record.
+            None => Vec::new(),
+        };
+        self.db.set_refs(id, &refs)?;
+        let refs = self.db.refs_of(id)?;
+        let mut touched: Vec<i64> = refs.iter().filter_map(|r| r.in_library).collect();
+        touched.push(id);
+        touched.sort_unstable();
+        touched.dedup();
+        for t in touched {
+            if let Ok(o) = self.db.paper(t) {
+                self.write_note(&o).ok();
+            }
+        }
+        Ok(refs)
+    }
+
+    /// What a paper's note shows besides the paper.
+    pub fn note_context(&self, p: &Paper) -> Result<NoteContext> {
+        let pair = |id: i64| self.db.paper(id).ok().map(|o| (o.key.clone(), o.display_title().to_string()));
+        let mut cites: Vec<i64> = self.db.refs_of(p.id)?.into_iter().filter_map(|r| r.in_library).filter(|o| *o != p.id).collect();
+        cites.dedup();
+        Ok(NoteContext {
+            links: self.db.links_of(p.id)?,
+            highlights: self.db.highlights_of(p.id)?,
+            cites: cites.into_iter().filter_map(pair).collect(),
+            cited_by: self.db.cited_by(p.id)?.into_iter().filter_map(pair).collect(),
+        })
+    }
+
+    /// A paper's note as Markdown.
+    pub fn note_markdown(&self, p: &Paper) -> Result<String> {
+        Ok(crate::note::note(p, &self.note_context(p)?))
+    }
+
+    /// Compare papers side by side with Claude, and save the comparison in `comparisons/`.
+    /// Returns the Markdown and where it was saved.
+    pub fn compare(&self, ids: &[i64], focus: &str) -> Result<(String, PathBuf)> {
+        anyhow::ensure!(ids.len() >= 2, "Pick at least two papers to compare");
+        let papers: Vec<Paper> = ids.iter().map(|id| self.db.paper(*id)).collect::<Result<_>>()?;
+        if let Some(p) = papers.iter().find(|p| p.status != Status::Ready) {
+            bail!("“{}” hasn't been read yet", p.display_title());
+        }
+        let pairs: Vec<(String, String)> = papers.iter().map(|p| (p.key.clone(), p.display_title().to_string())).collect();
+        let md = self.agent()?.compare(&pairs, focus, &self.root)?;
+        let mut name: String = papers.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join("-vs-");
+        name.truncate(120);
+        let path = self.root.join("comparisons").join(format!("{name}.md"));
+        let mut doc = format!("---\npapers: [{}]\ngenerated: {}\n", papers.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join(", "), now());
+        if !focus.trim().is_empty() {
+            doc.push_str(&format!("focus: \"{}\"\n", focus.trim().replace('"', "'")));
+        }
+        doc.push_str(&format!("---\n\n# {}\n\n{md}\n", pairs.iter().map(|(k, _)| format!("[[{k}]]")).collect::<Vec<_>>().join(" vs ")));
+        std::fs::write(&path, doc)?;
+        Ok((md, path))
+    }
+
+    /// Look for new papers for every feed (or one). Returns how many new ones were found.
+    pub fn check_feeds(&self, only: Option<i64>) -> Result<usize> {
+        let fetcher = crate::fetch::Fetcher::new(Some(self.config.contact_email.clone()));
+        let mut new = 0;
+        let mut errors = Vec::new();
+        for feed in self.db.feeds()?.into_iter().filter(|f| only.is_none_or(|o| o == f.id)) {
+            let mut ok = false;
+            for src in &feed.sources {
+                let found = match src.as_str() {
+                    "arxiv" => fetcher.search_arxiv(&feed.query, 25),
+                    "preprints" | "pubmed" => fetcher.search_europepmc(&feed.query, src, 25),
+                    _ => continue,
+                };
+                match found {
+                    Ok(items) => {
+                        ok = true;
+                        for f in items {
+                            let doi = f.ident.strip_prefix("arXiv:").map_or(f.ident.clone(), |a| format!("10.48550/arXiv.{a}"));
+                            if self.db.find_by_doi(&doi)?.is_some() {
+                                continue;
+                            }
+                            let item = crate::model::FeedItem {
+                                feed_id: feed.id,
+                                ident: f.ident,
+                                title: f.title,
+                                authors: f.authors,
+                                date: f.date,
+                                source: f.source,
+                                abstract_: f.abstract_,
+                                url: f.url,
+                                ..Default::default()
+                            };
+                            if self.db.add_feed_item(&item)? {
+                                new += 1;
+                            }
+                        }
+                    }
+                    Err(e) => errors.push(format!("{} ({src}): {e:#}", feed.query)),
+                }
+            }
+            if ok {
+                self.db.set_feed_checked(feed.id)?;
+            }
+        }
+        if new == 0 && !errors.is_empty() {
+            bail!("Couldn't check feeds: {}", errors.join("; "));
+        }
+        Ok(new)
+    }
+
+    /// Add every PDF in `dir` (and its subfolders) not taken in before. Files still being
+    /// written (changed in the last few seconds) wait for the next look. Returns the new
+    /// papers' ids and the errors, by file.
+    pub fn import_folder(&self, dir: &Path) -> Result<(Vec<i64>, Vec<String>)> {
+        let mut added = Vec::new();
+        let mut errors = Vec::new();
+        let mut stack = vec![(dir.to_path_buf(), 0)];
+        let now_s = now();
+        while let Some((d, depth)) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&d) else { continue };
+            for e in entries.flatten() {
+                let path = e.path();
+                let Ok(md) = e.metadata() else { continue };
+                if md.is_dir() {
+                    if depth < 4 && !e.file_name().to_string_lossy().starts_with('.') {
+                        stack.push((path, depth + 1));
+                    }
+                    continue;
+                }
+                if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")) {
+                    continue;
+                }
+                let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                if now_s - mtime < 3 {
+                    continue;
+                }
+                let key = path.display().to_string();
+                if self.db.watch_seen(&key, md.len(), mtime)? {
+                    continue;
+                }
+                match self.add(&key) {
+                    Ok((id, dup)) => {
+                        if !dup {
+                            added.push(id);
+                        }
+                        self.db.mark_watch_seen(&key, md.len(), mtime)?;
+                    }
+                    Err(err) => {
+                        errors.push(format!("{}: {err:#}", path.display()));
+                        // Not retried until the file changes.
+                        self.db.mark_watch_seen(&key, md.len(), mtime)?;
+                    }
+                }
+            }
+        }
+        Ok((added, errors))
     }
 
     /// Write (or rewrite) a paper's Markdown note.
     pub fn write_note(&self, p: &Paper) -> Result<()> {
-        let links = self.db.links_of(p.id)?;
-        let md = crate::note::note(p, &links);
+        let md = self.note_markdown(p)?;
         let path = self.note_path(&p.key);
         let tmp = path.with_extension("md.tmp");
         std::fs::write(&tmp, md)?;

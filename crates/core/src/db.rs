@@ -1,7 +1,7 @@
 //! The SQLite index: papers, tags, collections, links and a full-text index over all of them.
 //! One connection per thread; WAL mode so the app and the CLI can share the file.
 
-use crate::model::{Collection, Link, LinkView, Paper, Status, Summary, TagCount};
+use crate::model::{Collection, Feed, FeedItem, Highlight, Link, LinkView, Paper, ReadState, Reference, Status, Summary, SummaryVersion, TagCount};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
@@ -56,6 +56,55 @@ CREATE TABLE IF NOT EXISTS links (
     note TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (src, dst, relation)
 );
+CREATE TABLE IF NOT EXISTS refs (
+    paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+    idx INTEGER NOT NULL,
+    doi TEXT,
+    text TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (paper_id, idx)
+);
+CREATE INDEX IF NOT EXISTS refs_doi ON refs(doi);
+CREATE TABLE IF NOT EXISTS highlights (
+    id INTEGER PRIMARY KEY,
+    paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+    page INTEGER NOT NULL,
+    quote TEXT NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS summary_history (
+    id INTEGER PRIMARY KEY,
+    paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+    summary TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feeds (
+    id INTEGER PRIMARY KEY,
+    query TEXT NOT NULL UNIQUE,
+    sources TEXT NOT NULL DEFAULT 'arxiv,preprints',
+    created_at INTEGER NOT NULL,
+    checked_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS feed_items (
+    id INTEGER PRIMARY KEY,
+    feed_id INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+    ident TEXT NOT NULL,
+    title TEXT NOT NULL,
+    authors TEXT NOT NULL DEFAULT '',
+    date TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    abstract TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    seen INTEGER NOT NULL DEFAULT 0,
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    found_at INTEGER NOT NULL,
+    UNIQUE (feed_id, ident)
+);
+CREATE TABLE IF NOT EXISTS watch_seen (
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime INTEGER NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS papers_fts USING fts5(title, authors, body, tags, tokenize = 'porter unicode61');
 "#;
 
@@ -63,7 +112,25 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-const COLS: &str = "id, key, doi, title, authors, year, venue, abstract, url, pdf, source, status, status_detail, summary, user_notes, starred, added_at, updated_at";
+/// Columns added after the first release: (name, declaration).
+const ADDED_COLUMNS: &[(&str, &str)] = &[("read_state", "TEXT NOT NULL DEFAULT 'to-read'"), ("pdf_hash", "TEXT"), ("refs_at", "INTEGER")];
+
+fn migrate(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA)?;
+    let have: Vec<String> = {
+        let mut st = conn.prepare("PRAGMA table_info(papers)")?;
+        st.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?
+    };
+    for (name, decl) in ADDED_COLUMNS {
+        if !have.iter().any(|h| h == name) {
+            conn.execute_batch(&format!("ALTER TABLE papers ADD COLUMN {name} {decl}"))?;
+        }
+    }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS papers_hash ON papers(pdf_hash)")?;
+    Ok(())
+}
+
+const COLS: &str = "id, key, doi, title, authors, year, venue, abstract, url, pdf, source, status, status_detail, summary, user_notes, starred, added_at, updated_at, read_state";
 
 fn paper_row(r: &Row) -> rusqlite::Result<Paper> {
     let authors: String = r.get(4)?;
@@ -88,6 +155,7 @@ fn paper_row(r: &Row) -> rusqlite::Result<Paper> {
         starred: r.get::<_, i64>(15)? != 0,
         added_at: r.get(16)?,
         updated_at: r.get(17)?,
+        read_state: ReadState::parse(&r.get::<_, String>(18)?),
         tags: Vec::new(),
         collections: Vec::new(),
     })
@@ -127,14 +195,14 @@ impl Db {
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Db { conn })
     }
 
     pub fn in_memory() -> Result<Db> {
         let conn = Connection::open_in_memory()?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Db { conn })
     }
 
@@ -161,8 +229,8 @@ impl Db {
     pub fn insert(&self, p: &Paper) -> Result<i64> {
         let t = now();
         self.conn.execute(
-            "INSERT INTO papers (key, doi, title, authors, year, venue, abstract, url, pdf, source, status, status_detail, summary, user_notes, starred, added_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
+            "INSERT INTO papers (key, doi, title, authors, year, venue, abstract, url, pdf, source, status, status_detail, summary, user_notes, starred, added_at, updated_at, read_state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17)",
             params![
                 p.key,
                 p.doi,
@@ -179,7 +247,9 @@ impl Db {
                 p.summary.as_ref().map(serde_json::to_string).transpose()?,
                 p.user_notes,
                 p.starred as i64,
-                t
+                t,
+                // New papers start on the reading list.
+                if p.read_state == ReadState::None { ReadState::ToRead.as_str() } else { p.read_state.as_str() }
             ],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -227,6 +297,29 @@ impl Db {
     pub fn set_starred(&self, id: i64, starred: bool) -> Result<()> {
         self.conn.execute("UPDATE papers SET starred=?2 WHERE id=?1", params![id, starred as i64])?;
         Ok(())
+    }
+
+    pub fn set_read_state(&self, id: i64, state: ReadState) -> Result<()> {
+        self.conn.execute("UPDATE papers SET read_state=?2 WHERE id=?1", params![id, state.as_str()])?;
+        Ok(())
+    }
+
+    /// Remember a local PDF's content hash, to spot the same file added twice.
+    pub fn set_pdf_hash(&self, id: i64, hash: &str) -> Result<()> {
+        self.conn.execute("UPDATE papers SET pdf_hash=?2 WHERE id=?1", params![id, hash])?;
+        Ok(())
+    }
+
+    /// Papers with a PDF but no fingerprint yet: `(id, pdf path)`.
+    pub fn papers_without_hash(&self) -> Result<Vec<(i64, String)>> {
+        let mut st = self.conn.prepare("SELECT id, pdf FROM papers WHERE pdf IS NOT NULL AND pdf_hash IS NULL")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    pub fn find_by_hash(&self, hash: &str) -> Result<Option<Paper>> {
+        let id: Option<i64> = self.conn.query_row("SELECT id FROM papers WHERE pdf_hash = ?1", [hash], |r| r.get(0)).optional()?;
+        id.map(|id| self.paper(id)).transpose()
     }
 
     pub fn set_user_notes(&self, id: i64, notes: &str) -> Result<()> {
@@ -301,6 +394,12 @@ impl Db {
                 body.push_str(&list.join(", "));
                 body.push('\n');
             }
+        }
+        for h in self.highlights_of(id)? {
+            body.push_str(&h.quote);
+            body.push('\n');
+            body.push_str(&h.comment);
+            body.push('\n');
         }
         self.conn.execute(
             "INSERT INTO papers_fts (rowid, title, authors, body, tags) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -464,6 +563,224 @@ impl Db {
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(v)
+    }
+
+    // References (Crossref) and citations inside the library.
+
+    /// Replace a paper's reference list and note that it was fetched.
+    pub fn set_refs(&self, id: i64, refs: &[Reference]) -> Result<()> {
+        self.conn.execute("DELETE FROM refs WHERE paper_id=?1", [id])?;
+        for (i, r) in refs.iter().enumerate() {
+            self.conn.execute(
+                "INSERT INTO refs (paper_id, idx, doi, text) VALUES (?1, ?2, ?3, ?4)",
+                params![id, i as i64, r.doi.as_deref().map(str::to_ascii_lowercase), r.text],
+            )?;
+        }
+        self.conn.execute("UPDATE papers SET refs_at=?2 WHERE id=?1", params![id, now()])?;
+        Ok(())
+    }
+
+    /// Whether the reference list was ever fetched (an empty list counts).
+    pub fn refs_fetched(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT refs_at IS NOT NULL FROM papers WHERE id=?1", [id], |r| r.get::<_, bool>(0)).optional()?.unwrap_or(false))
+    }
+
+    /// A paper's references in order, each with the library paper it points to.
+    pub fn refs_of(&self, id: i64) -> Result<Vec<Reference>> {
+        let mut st = self.conn.prepare(
+            "SELECT r.doi, r.text, (SELECT p.id FROM papers p WHERE p.doi = r.doi COLLATE NOCASE) FROM refs r WHERE r.paper_id=?1 ORDER BY r.idx",
+        )?;
+        let v = st.query_map([id], |r| Ok(Reference { doi: r.get(0)?, text: r.get(1)?, in_library: r.get(2)? }))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Every citation between two library papers: `(citing, cited)`.
+    pub fn citations(&self) -> Result<Vec<(i64, i64)>> {
+        let mut st = self.conn.prepare("SELECT DISTINCT r.paper_id, p.id FROM refs r JOIN papers p ON p.doi = r.doi COLLATE NOCASE WHERE r.doi IS NOT NULL AND p.id != r.paper_id")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Library papers that cite this one.
+    pub fn cited_by(&self, id: i64) -> Result<Vec<i64>> {
+        let mut st = self.conn.prepare("SELECT DISTINCT r.paper_id FROM refs r JOIN papers p ON p.doi = r.doi COLLATE NOCASE WHERE p.id = ?1 AND r.paper_id != ?1")?;
+        let v = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    // Highlights.
+
+    pub fn add_highlight(&self, paper: i64, page: usize, quote: &str, comment: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO highlights (paper_id, page, quote, comment, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![paper, page as i64, quote.trim(), comment.trim(), now()],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.reindex(paper)?;
+        Ok(id)
+    }
+
+    /// Change a highlight's comment; returns its paper.
+    pub fn set_highlight_comment(&self, id: i64, comment: &str) -> Result<i64> {
+        let paper: i64 = self.conn.query_row("SELECT paper_id FROM highlights WHERE id=?1", [id], |r| r.get(0))?;
+        self.conn.execute("UPDATE highlights SET comment=?2 WHERE id=?1", params![id, comment.trim()])?;
+        self.reindex(paper)?;
+        Ok(paper)
+    }
+
+    /// Delete a highlight; returns its paper.
+    pub fn delete_highlight(&self, id: i64) -> Result<Option<i64>> {
+        let paper: Option<i64> = self.conn.query_row("SELECT paper_id FROM highlights WHERE id=?1", [id], |r| r.get(0)).optional()?;
+        self.conn.execute("DELETE FROM highlights WHERE id=?1", [id])?;
+        if let Some(p) = paper {
+            self.reindex(p)?;
+        }
+        Ok(paper)
+    }
+
+    fn highlight_row(r: &Row) -> rusqlite::Result<Highlight> {
+        Ok(Highlight { id: r.get(0)?, paper_id: r.get(1)?, page: r.get::<_, i64>(2)? as usize, quote: r.get(3)?, comment: r.get(4)?, created_at: r.get(5)? })
+    }
+
+    /// A paper's highlights in page order.
+    pub fn highlights_of(&self, paper: i64) -> Result<Vec<Highlight>> {
+        let mut st = self.conn.prepare("SELECT id, paper_id, page, quote, comment, created_at FROM highlights WHERE paper_id=?1 ORDER BY page, id")?;
+        let v = st.query_map([paper], Self::highlight_row)?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    pub fn all_highlights(&self) -> Result<Vec<Highlight>> {
+        let mut st = self.conn.prepare("SELECT id, paper_id, page, quote, comment, created_at FROM highlights ORDER BY paper_id, page, id")?;
+        let v = st.query_map([], Self::highlight_row)?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    // Earlier readings.
+
+    pub fn push_summary_version(&self, paper: i64, summary: &Summary) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO summary_history (paper_id, summary, created_at) VALUES (?1, ?2, ?3)",
+            params![paper, serde_json::to_string(summary)?, if summary.generated_at > 0 { summary.generated_at } else { now() }],
+        )?;
+        Ok(())
+    }
+
+    /// Earlier readings of a paper, newest first.
+    pub fn summary_versions(&self, paper: i64) -> Result<Vec<SummaryVersion>> {
+        let mut st = self.conn.prepare("SELECT id, paper_id, summary, created_at FROM summary_history WHERE paper_id=?1 ORDER BY created_at DESC, id DESC")?;
+        let v = st
+            .query_map([paper], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))?
+            .filter_map(|r| r.ok())
+            .filter_map(|(id, paper_id, json, created_at)| serde_json::from_str(&json).ok().map(|summary| SummaryVersion { id, paper_id, summary, created_at }))
+            .collect();
+        Ok(v)
+    }
+
+    pub fn delete_summary_version(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM summary_history WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    // Feeds.
+
+    pub fn feeds(&self) -> Result<Vec<Feed>> {
+        let mut st = self.conn.prepare(
+            "SELECT f.id, f.query, f.sources, f.checked_at,
+                    (SELECT COUNT(*) FROM feed_items i WHERE i.feed_id = f.id AND i.seen = 0 AND i.dismissed = 0)
+             FROM feeds f ORDER BY f.query COLLATE NOCASE",
+        )?;
+        let v = st
+            .query_map([], |r| {
+                let sources: String = r.get(2)?;
+                Ok(Feed {
+                    id: r.get(0)?,
+                    query: r.get(1)?,
+                    sources: sources.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+                    checked_at: r.get(3)?,
+                    unseen: r.get::<_, i64>(4)? as usize,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    pub fn add_feed(&self, query: &str, sources: &[String]) -> Result<i64> {
+        let q = query.trim();
+        anyhow::ensure!(!q.is_empty(), "a feed needs search words");
+        self.conn.execute("INSERT OR IGNORE INTO feeds (query, sources, created_at) VALUES (?1, ?2, ?3)", params![q, sources.join(","), now()])?;
+        Ok(self.conn.query_row("SELECT id FROM feeds WHERE query=?1", [q], |r| r.get(0))?)
+    }
+
+    pub fn delete_feed(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM feeds WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    pub fn set_feed_checked(&self, id: i64) -> Result<()> {
+        self.conn.execute("UPDATE feeds SET checked_at=?2 WHERE id=?1", params![id, now()])?;
+        Ok(())
+    }
+
+    /// Store a found paper; false when the feed already had it.
+    pub fn add_feed_item(&self, it: &FeedItem) -> Result<bool> {
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO feed_items (feed_id, ident, title, authors, date, source, abstract, url, found_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![it.feed_id, it.ident, it.title, it.authors, it.date, it.source, it.abstract_, it.url, now()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Items not dismissed, newest first.
+    pub fn feed_items(&self, limit: usize) -> Result<Vec<FeedItem>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, feed_id, ident, title, authors, date, source, abstract, url, seen, dismissed, found_at FROM feed_items
+             WHERE dismissed = 0 ORDER BY date DESC, found_at DESC, id DESC LIMIT ?1",
+        )?;
+        let v = st
+            .query_map([limit as i64], |r| {
+                Ok(FeedItem {
+                    id: r.get(0)?,
+                    feed_id: r.get(1)?,
+                    ident: r.get(2)?,
+                    title: r.get(3)?,
+                    authors: r.get(4)?,
+                    date: r.get(5)?,
+                    source: r.get(6)?,
+                    abstract_: r.get(7)?,
+                    url: r.get(8)?,
+                    seen: r.get::<_, i64>(9)? != 0,
+                    dismissed: r.get::<_, i64>(10)? != 0,
+                    found_at: r.get(11)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    pub fn mark_feed_items_seen(&self) -> Result<()> {
+        self.conn.execute("UPDATE feed_items SET seen=1 WHERE seen=0", [])?;
+        Ok(())
+    }
+
+    pub fn dismiss_feed_item(&self, id: i64) -> Result<()> {
+        self.conn.execute("UPDATE feed_items SET dismissed=1, seen=1 WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    // Watch folder.
+
+    /// Whether a watched file was already taken in at this size and time.
+    pub fn watch_seen(&self, path: &str, size: u64, mtime: i64) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT 1 FROM watch_seen WHERE path=?1 AND size=?2 AND mtime=?3", params![path, size as i64, mtime], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    pub fn mark_watch_seen(&self, path: &str, size: u64, mtime: i64) -> Result<()> {
+        self.conn.execute("INSERT OR REPLACE INTO watch_seen (path, size, mtime) VALUES (?1, ?2, ?3)", params![path, size as i64, mtime])?;
+        Ok(())
     }
 
     pub fn link_count(&self) -> Result<usize> {

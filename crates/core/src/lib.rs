@@ -10,4 +10,4 @@ pub mod model;
 pub mod note;
 
 pub use library::{Config, EFFORTS, Library, MODELS, config_path, default_root, expand};
-pub use model::{Collection, Link, LinkView, Paper, Status, Summary, TagCount};
+pub use model::{Collection, Feed, FeedItem, Highlight, Link, LinkView, Paper, ReadState, Reference, Status, Summary, SummaryVersion, TagCount};

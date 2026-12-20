@@ -59,6 +59,49 @@ impl Status {
     }
 }
 
+/// Where the person is with a paper.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReadState {
+    /// Not marked.
+    #[default]
+    None,
+    ToRead,
+    Reading,
+    Read,
+}
+
+impl ReadState {
+    pub const MARKED: [ReadState; 3] = [ReadState::ToRead, ReadState::Reading, ReadState::Read];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReadState::None => "",
+            ReadState::ToRead => "to-read",
+            ReadState::Reading => "reading",
+            ReadState::Read => "read",
+        }
+    }
+
+    pub fn parse(s: &str) -> ReadState {
+        match s {
+            "to-read" => ReadState::ToRead,
+            "reading" => ReadState::Reading,
+            "read" => ReadState::Read,
+            _ => ReadState::None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ReadState::None => "Not marked",
+            ReadState::ToRead => "To read",
+            ReadState::Reading => "Reading",
+            ReadState::Read => "Read",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Paper {
     pub id: i64,
@@ -80,6 +123,7 @@ pub struct Paper {
     pub summary: Option<Summary>,
     pub user_notes: String,
     pub starred: bool,
+    pub read_state: ReadState,
     pub added_at: i64,
     pub updated_at: i64,
     pub tags: Vec<String>,
@@ -172,6 +216,8 @@ pub struct Summary {
     pub related: Vec<Related>,
     /// Model that wrote it, and when (unix seconds).
     pub model: String,
+    /// The thinking effort it was read with.
+    pub effort: String,
     pub generated_at: i64,
 }
 
@@ -277,4 +323,65 @@ pub fn relation_label(relation: &str, outgoing: bool) -> String {
         "reviewed-by" => "reviews".into(),
         other => other.replace('-', " "),
     }
+}
+
+/// One entry of a paper's reference list (from Crossref).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Reference {
+    /// Lower-case DOI, when Crossref knows it.
+    pub doi: Option<String>,
+    /// The citation as printed, or as close as Crossref gives it.
+    pub text: String,
+    /// The library paper with this DOI, if any.
+    pub in_library: Option<i64>,
+}
+
+/// A passage the person marked in the PDF.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Highlight {
+    pub id: i64,
+    pub paper_id: i64,
+    /// Zero-based page index.
+    pub page: usize,
+    pub quote: String,
+    pub comment: String,
+    pub created_at: i64,
+}
+
+/// An earlier reading of a paper, kept when it is read again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SummaryVersion {
+    pub id: i64,
+    pub paper_id: i64,
+    pub summary: Summary,
+    pub created_at: i64,
+}
+
+/// A saved search for new papers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Feed {
+    pub id: i64,
+    pub query: String,
+    /// `arxiv`, `preprints` (bioRxiv/medRxiv via Europe PMC), `pubmed`.
+    pub sources: Vec<String>,
+    pub checked_at: Option<i64>,
+    pub unseen: usize,
+}
+
+/// A paper a feed found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FeedItem {
+    pub id: i64,
+    pub feed_id: i64,
+    /// What to add it by: a DOI or `arXiv:<id>`.
+    pub ident: String,
+    pub title: String,
+    pub authors: String,
+    pub date: String,
+    pub source: String,
+    pub abstract_: String,
+    pub url: String,
+    pub seen: bool,
+    pub dismissed: bool,
+    pub found_at: i64,
 }

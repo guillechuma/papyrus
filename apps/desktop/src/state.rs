@@ -1,11 +1,11 @@
 //! The window's state and what the person can do to it.
 
 use crate::worker::{Cmd, Ev, Snapshot, Worker};
-use papyrus_core::{Paper, Status};
+use papyrus_core::{Paper, ReadState, Reference, Status, SummaryVersion};
 use reader_rune_view::PdfView;
 use rune::{TextEdit, Tx};
 use rune_kit::shell::PaneState;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +16,7 @@ pub enum Filter {
     NeedsPdf,
     Collection(i64),
     Tag(String),
+    Reading(ReadState),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub enum Page {
     Ask,
     Tags,
     Settings,
+    Feed,
+    Compare,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +61,22 @@ pub struct Qa {
     pub answer: Option<Result<String, String>>,
 }
 
+/// A comparison asked of Claude.
+pub struct CompareRun {
+    pub generation: u64,
+    pub ids: Vec<i64>,
+    pub focus: String,
+    /// None while Claude works: the Markdown and where it was saved.
+    pub result: Option<Result<(String, PathBuf), String>>,
+}
+
+/// A passage taken from the PDF, waiting for its comment.
+pub struct HighlightDraft {
+    pub paper: i64,
+    pub page: usize,
+    pub quote: String,
+}
+
 pub struct App {
     pub root: PathBuf,
     pub snap: Snapshot,
@@ -90,6 +109,29 @@ pub struct App {
     pub settings_email: TextEdit,
     pub settings_effort: String,
     pub settings_library: TextEdit,
+    pub settings_watch: TextEdit,
+    /// References by paper, loaded when the Connections tab shows.
+    pub refs: HashMap<i64, Result<Vec<Reference>, String>>,
+    pub refs_loading: HashSet<i64>,
+    pub refs_all: bool,
+    /// Earlier readings by paper, loaded when the read-again panel opens.
+    pub history: HashMap<i64, Vec<SummaryVersion>>,
+    pub reread_open: bool,
+    pub reread_model: String,
+    pub reread_effort: String,
+    pub highlight_draft: Option<HighlightDraft>,
+    pub highlight_note: TextEdit,
+    pub editing_highlight: Option<(i64, TextEdit)>,
+    pub compare_mode: bool,
+    pub compare_sel: Vec<i64>,
+    pub compare_focus: TextEdit,
+    pub compare_gen: u64,
+    pub compare: Option<CompareRun>,
+    pub feed_query: TextEdit,
+    /// arXiv, preprints, PubMed.
+    pub feed_sources: [bool; 3],
+    pub feeds_checking: bool,
+    pub feed_only: Option<i64>,
     pub progress: HashMap<i64, String>,
     pub toast: Option<(String, bool)>,
     pub toast_until: f64,
@@ -136,6 +178,26 @@ impl App {
             settings_email: TextEdit::new(c.contact_email),
             settings_effort: if c.effort.is_empty() { "medium".into() } else { c.effort },
             settings_library: TextEdit::new(c.library),
+            settings_watch: TextEdit::new(c.watch_folder),
+            refs: HashMap::new(),
+            refs_loading: HashSet::new(),
+            refs_all: false,
+            history: HashMap::new(),
+            reread_open: false,
+            reread_model: String::new(),
+            reread_effort: String::new(),
+            highlight_draft: None,
+            highlight_note: TextEdit::new(""),
+            editing_highlight: None,
+            compare_mode: false,
+            compare_sel: Vec::new(),
+            compare_focus: TextEdit::new(""),
+            compare_gen: 0,
+            compare: None,
+            feed_query: TextEdit::new(""),
+            feed_sources: [true, true, false],
+            feeds_checking: false,
+            feed_only: None,
             progress: HashMap::new(),
             toast: None,
             toast_until: 0.0,
@@ -179,6 +241,7 @@ impl App {
             Filter::NeedsPdf => p.status == Status::NeedsPdf,
             Filter::Collection(c) => self.snap.collections.iter().find(|x| x.id == *c).is_some_and(|c| p.collections.contains(&c.name)),
             Filter::Tag(t) => p.tags.contains(t),
+            Filter::Reading(r) => p.read_state == *r,
         };
         if let Some(hits) = &self.hits {
             return hits.iter().filter_map(|id| self.paper(*id)).filter(keep).collect();
@@ -200,6 +263,7 @@ impl App {
             Filter::NeedsPdf => "Needs PDF".into(),
             Filter::Collection(c) => self.snap.collections.iter().find(|x| x.id == *c).map(|c| c.name.clone()).unwrap_or_default(),
             Filter::Tag(t) => format!("#{t}"),
+            Filter::Reading(r) => r.label().into(),
         }
     }
 
@@ -219,6 +283,10 @@ impl App {
             self.selected = Some(id);
             self.tag_adding = false;
             self.collection_menu = false;
+            self.reread_open = false;
+            self.refs_all = false;
+            self.highlight_draft = None;
+            self.editing_highlight = None;
             self.load_notes();
         }
     }
@@ -300,6 +368,7 @@ impl App {
         c.effort = self.settings_effort.clone();
         let moved = c.library.trim() != self.settings_library.text.trim();
         c.library = self.settings_library.text.trim().to_string();
+        c.watch_folder = self.settings_watch.text.trim().to_string();
         self.snap.config = c.clone();
         self.send(Cmd::SaveConfig(c));
         self.notify(if moved { "Settings saved. Restart Papyrus to open the new library folder." } else { "Settings saved" }, false);
@@ -316,6 +385,104 @@ impl App {
         self.save_settings();
     }
 
+    /// Open the read-again panel with the current settings picked.
+    pub fn open_reread(&mut self) {
+        self.reread_open = !self.reread_open;
+        if self.reread_open {
+            self.reread_model = self.snap.config.model.clone();
+            self.reread_effort = if self.snap.config.effort.is_empty() { "medium".into() } else { self.snap.config.effort.clone() };
+            if let Some(id) = self.selected {
+                self.send(crate::worker::Cmd::LoadHistory(id));
+            }
+        }
+    }
+
+    pub fn reread(&mut self) {
+        if let Some(id) = self.selected {
+            self.send(Cmd::Reread(id, self.reread_model.clone(), self.reread_effort.clone()));
+            self.progress.insert(id, "Waiting to be read again".into());
+            self.reread_open = false;
+        }
+    }
+
+    /// Take the PDF's selected passage as a highlight draft.
+    pub fn capture_highlight(&mut self) -> bool {
+        let Some(id) = self.selected else { return false };
+        let quote = self.pdf.selected_text().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
+        let Some(quote) = quote else {
+            self.notify("Select a passage in the PDF first, then highlight it", true);
+            return false;
+        };
+        let page = self.pdf.selection().map_or(self.pdf.current_page(), |s| s.anchor_start.page.min(s.focus.page));
+        self.highlight_draft = Some(HighlightDraft { paper: id, page, quote });
+        self.highlight_note = TextEdit::new("");
+        true
+    }
+
+    pub fn save_highlight(&mut self) {
+        if let Some(d) = self.highlight_draft.take() {
+            self.send(Cmd::AddHighlight(d.paper, d.page, d.quote, self.highlight_note.text.trim().to_string()));
+            self.pdf.clear_selection();
+            self.notify(format!("Highlight saved (p. {})", d.page + 1), false);
+        }
+    }
+
+    /// Show a highlight in the PDF: its page, with the passage found.
+    pub fn show_highlight(&mut self, page: usize, quote: &str) {
+        self.tab = Tab::Pdf;
+        self.sync_pdf();
+        self.pdf.go_to_page(page);
+        // Search for the start of the passage: long quotes span lines the search can't cross.
+        let probe: String = quote.split_whitespace().take(8).collect::<Vec<_>>().join(" ");
+        self.pdf.search(probe);
+    }
+
+    pub fn toggle_compare(&mut self, id: i64) {
+        if let Some(i) = self.compare_sel.iter().position(|x| *x == id) {
+            self.compare_sel.remove(i);
+        } else {
+            self.compare_sel.push(id);
+        }
+    }
+
+    pub fn start_compare(&mut self) {
+        let ids = self.compare_sel.clone();
+        if ids.len() < 2 {
+            self.notify("Pick at least two papers to compare", true);
+            return;
+        }
+        if let Some(p) = ids.iter().filter_map(|id| self.paper(*id)).find(|p| p.status != Status::Ready) {
+            self.notify(format!("“{}” hasn't been read yet", p.display_title()), true);
+            return;
+        }
+        self.compare_gen += 1;
+        let focus = self.compare_focus.text.trim().to_string();
+        self.send(Cmd::Compare(self.compare_gen, ids.clone(), focus.clone()));
+        self.compare = Some(CompareRun { generation: self.compare_gen, ids, focus, result: None });
+        self.compare_mode = false;
+        self.page = Page::Compare;
+    }
+
+    pub fn follow(&mut self, query: &str) {
+        let q = query.trim();
+        if q.is_empty() {
+            return;
+        }
+        let names = ["arxiv", "preprints", "pubmed"];
+        let mut sources: Vec<String> = names.iter().zip(self.feed_sources).filter(|(_, on)| *on).map(|(n, _)| n.to_string()).collect();
+        if sources.is_empty() {
+            sources = vec!["arxiv".into(), "preprints".into()];
+        }
+        self.send(Cmd::AddFeed(q.to_string(), sources));
+        self.feeds_checking = true;
+        self.feed_query = TextEdit::new("");
+        self.notify(format!("Following “{q}”: looking for papers…"), false);
+    }
+
+    pub fn unseen_feed_items(&self) -> usize {
+        self.snap.feed_items.iter().filter(|i| !i.seen).count()
+    }
+
     /// Drain the workers' answers. True when anything changed.
     pub fn drain(&mut self) -> bool {
         let Some(w) = &self.worker else { return false };
@@ -327,6 +494,10 @@ impl App {
             match ev {
                 Ev::Snapshot(s) => {
                     let first_load = self.snap.papers.is_empty();
+                    // Which references are in the library changes as papers come and go.
+                    if s.papers.len() != self.snap.papers.len() {
+                        self.refs.clear();
+                    }
                     self.snap = s;
                     // Forget progress lines for papers no longer in progress.
                     let busy: Vec<i64> = self.snap.papers.iter().filter(|p| p.status.busy()).map(|p| p.id).collect();
@@ -389,6 +560,31 @@ impl App {
                     }
                 }
                 Ev::Error(e) => self.notify(e, true),
+                Ev::Info(m) => self.notify(m, false),
+                Ev::Refs(id, r) => {
+                    self.refs_loading.remove(&id);
+                    self.refs.insert(id, r);
+                }
+                Ev::History(id, v) => {
+                    self.history.insert(id, v);
+                }
+                Ev::Compared(generation, r) => {
+                    if let Some(run) = self.compare.as_mut().filter(|c| c.generation == generation) {
+                        if let Err(e) = &r {
+                            self.toast = Some((format!("Comparison failed: {e}"), true));
+                            self.toast_until = self.now + 8.0;
+                        }
+                        run.result = Some(r);
+                    }
+                }
+                Ev::FeedsChecked(r) => {
+                    self.feeds_checking = false;
+                    match r {
+                        Ok(0) => self.notify("No new papers in your feeds", false),
+                        Ok(n) => self.notify(format!("{n} new paper{} in your feeds", if n == 1 { "" } else { "s" }), false),
+                        Err(e) => self.notify(e, true),
+                    }
+                }
             }
         }
         true
@@ -423,6 +619,20 @@ impl App {
             }
         }
         self.sync_pdf();
+        self.sync_refs();
         changed
+    }
+
+    /// Load the selected paper's references when its Connections tab shows.
+    fn sync_refs(&mut self) {
+        if self.tab != Tab::Connections || self.page != Page::Library {
+            return;
+        }
+        let Some(id) = self.selected else { return };
+        if self.refs.contains_key(&id) || self.refs_loading.contains(&id) {
+            return;
+        }
+        self.refs_loading.insert(id);
+        self.send(Cmd::LoadRefs(id, false));
     }
 }
