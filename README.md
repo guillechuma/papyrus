@@ -24,6 +24,10 @@ Around the reading:
 - **Watch folder.** Set a folder in Settings. PDFs saved there are added and read on their own,
   and a PDF already in the library is recognized and skipped.
 
+The look is a lab notebook: blue-black ink on cool paper (pale ink on a dark desk at night).
+Highlighter yellow marks only what matters: each paper's one-sentence summary and your own
+highlights.
+
 Built with [Rune](https://github.com/anomalyco/rune). PDFs are read and shown with
 [Darkline](https://github.com/anomalyco/darkline). Set in OpenMono Nerd.
 
@@ -67,7 +71,8 @@ When none has the paper, it is marked **Needs PDF**. Drop the PDF on the window 
 | Key | Action |
 |---|---|
 | Ctrl+N / Ctrl+L | Add a paper |
-| Ctrl+F | Search |
+| Ctrl+F or / | Search |
+| S | Star or unstar the open paper |
 | Ctrl+K | Ask the library |
 | Ctrl+, | Settings |
 | ↑ / ↓ or j / k | Previous / next paper |

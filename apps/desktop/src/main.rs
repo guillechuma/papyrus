@@ -82,6 +82,17 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 return true;
             }
+            (_, "/") if no_mods => {
+                tx.focus("search-input", true);
+                return true;
+            }
+            (_, "s") if no_mods && s.tab != Tab::Pdf => {
+                if let Some(p) = s.selected_paper() {
+                    let (id, on) = (p.id, !p.starred);
+                    s.send(worker::Cmd::Star(id, on));
+                }
+                return true;
+            }
             (_, d @ ("1" | "2" | "3" | "4" | "5" | "6")) if no_mods => {
                 s.tab = Tab::ALL[d.parse::<usize>().unwrap_or(1) - 1];
                 return true;
@@ -115,6 +126,7 @@ fn ready(s: &mut App) {
 /// Named states for headless snapshots (`--scene NAME`).
 #[allow(clippy::type_complexity)]
 static SCENES: &[(&str, fn(&mut App))] = &[
+    ("overview", |s| { ready(s); s.tab = Tab::Overview; }),
     ("methods", |s| { ready(s); s.tab = Tab::Methods; }),
     ("results", |s| { ready(s); s.tab = Tab::Results; }),
     ("connections", |s| { ready(s); s.tab = Tab::Connections; }),

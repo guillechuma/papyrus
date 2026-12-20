@@ -20,18 +20,18 @@ fn para(out: &mut String, heading: &str, body: &str) {
     }
 }
 
-/// TL;DR, question, summary, findings, conclusions, significance.
+/// TL;DR, question, findings and numbers, conclusions, significance, then the longer summary:
+/// what a reader needs first comes first.
 pub fn overview(s: &Summary) -> String {
     let mut out = String::new();
     if !s.tldr.is_empty() {
         writeln!(out, "> **TL;DR** — {}\n", s.tldr.trim()).ok();
     }
     para(&mut out, "Research question", &s.research_question);
-    para(&mut out, "Summary", &s.summary);
     if !s.key_findings.is_empty() {
         out.push_str("## Key findings\n\n");
         for (i, f) in s.key_findings.iter().enumerate() {
-            writeln!(out, "{}. **{}**", i + 1, f.finding.trim()).ok();
+            writeln!(out, "{}. {}", i + 1, f.finding.trim()).ok();
             if !f.evidence.trim().is_empty() {
                 writeln!(out, "   <br>*Evidence:* {}", f.evidence.trim()).ok();
             }
@@ -47,6 +47,7 @@ pub fn overview(s: &Summary) -> String {
     }
     para(&mut out, "Conclusions", &s.conclusions);
     para(&mut out, "Why it matters", &s.significance);
+    para(&mut out, "In more detail", &s.summary);
     out
 }
 

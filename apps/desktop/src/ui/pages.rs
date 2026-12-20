@@ -375,9 +375,9 @@ pub fn feed(s: &App, k: &Kit) -> El {
         card = card
             .child(head)
             .child(text(it.authors.clone()).font(k.ty.small).color(c.text_muted).truncate())
-            .child(text(format!("{}, {}", it.source, it.date)).font(k.ty.small).color(c.text_faint));
+            .child(text(format!("{}, {}", it.source, short_date(&it.date))).font(k.ty.small).color(c.text_faint));
         if !it.abstract_.is_empty() {
-            card = card.child(text(it.abstract_.clone()).font(k.ty.small).color(c.text_muted).wrap().max_lines(4).selectable(true));
+            card = card.child(text(it.abstract_.trim_start_matches("Abstract").trim_start().to_owned()).font(k.ty.small).color(c.text_muted).wrap().max_lines(4).selectable(true));
         }
         card = card.child(
             row()
@@ -466,4 +466,16 @@ pub fn compare(s: &App, k: &Kit) -> El {
         }
     }
     page("Compare", "Papers side by side: designs, data, results, where they agree and disagree.", body, k)
+}
+
+/// "2026-12-15" → "15 Dec 2026" (the year only when it isn't this one).
+fn short_date(d: &str) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let parts: Vec<&str> = d.split('-').collect();
+    let (Some(y), Some(m), Some(day)) = (parts.first(), parts.get(1).and_then(|m| m.parse::<usize>().ok()), parts.get(2).and_then(|d| d.get(..2)).and_then(|d| d.parse::<u32>().ok())) else {
+        return d.to_string();
+    };
+    let Some(month) = m.checked_sub(1).and_then(|i| MONTHS.get(i)) else { return d.to_string() };
+    let this_year = 1970 + papyrus_core::db::now() / 31_556_952;
+    if y.parse::<i64>().ok() == Some(this_year) { format!("{day} {month}") } else { format!("{day} {month} {y}") }
 }
