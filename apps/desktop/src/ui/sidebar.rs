@@ -9,6 +9,8 @@ use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection};
 use rune_kit::{Kit, TextInput};
 
 const ROW: f32 = 30.0;
+/// The most used tags; the rest are one click away on the Tags page.
+const TAGS_SHOWN: usize = 8;
 
 fn nav(label: &str, glyph: &str, count: Option<usize>, selected: bool, k: &Kit) -> SidebarRow {
     let mut r = SidebarRow::new(label).avatar(icon(glyph, 12.0, if selected { k.c.text_accent } else { k.c.icon_muted }, k)).height(ROW).selected(selected);
@@ -40,16 +42,6 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         .row_gap(2.0)
         .header(nav("All papers", g::BOOK, Some(papers.len()), lib && s.filter == Filter::All, k).on_select(|s: &mut App, _| s.set_filter(Filter::All)).build(k).key("nav-all"))
         .header(nav("Starred", g::STAR, Some(starred), lib && s.filter == Filter::Starred, k).on_select(|s: &mut App, _| s.set_filter(Filter::Starred)).build(k).key("nav-starred"))
-        .header(reading_row(s, ReadState::ToRead, k))
-        .header(reading_row(s, ReadState::Reading, k))
-        .header(reading_row(s, ReadState::Read, k))
-        .header(
-            nav("In progress", g::REFRESH, Some(busy), lib && s.filter == Filter::InProgress, k)
-                .on_select(|s: &mut App, _| s.set_filter(Filter::InProgress))
-                .build(k)
-                .key("nav-progress"),
-        )
-        .header(nav("Needs PDF", g::PDF, Some(needs), lib && s.filter == Filter::NeedsPdf, k).on_select(|s: &mut App, _| s.set_filter(Filter::NeedsPdf)).build(k).key("nav-needs"))
         .header(
             nav("Ask the library", g::COMMENTS, None, s.page == Page::Ask, k)
                 .detail("^K")
@@ -68,6 +60,22 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
             }
             r.on_select(|s: &mut App, _| s.page = Page::Feed).build(k).key("nav-feed")
         });
+
+    // Papers that need you show up only while there are some.
+    if busy > 0 || s.filter == Filter::InProgress {
+        sb = sb.header(
+            nav("In progress", g::REFRESH, Some(busy), lib && s.filter == Filter::InProgress, k)
+                .on_select(|s: &mut App, _| s.set_filter(Filter::InProgress))
+                .build(k)
+                .key("nav-progress"),
+        );
+    }
+    if needs > 0 || s.filter == Filter::NeedsPdf {
+        sb = sb.header(nav("Needs PDF", g::PDF, Some(needs), lib && s.filter == Filter::NeedsPdf, k).on_select(|s: &mut App, _| s.set_filter(Filter::NeedsPdf)).build(k).key("nav-needs"));
+    }
+
+    // Your reading pile.
+    sb = sb.section(SidebarSection::new("Reading").rows(vec![reading_row(s, ReadState::ToRead, k), reading_row(s, ReadState::Reading, k), reading_row(s, ReadState::Read, k)]));
 
     // Collections.
     let add_collection = gbtn(g::PLUS, "New collection", k)
@@ -123,7 +131,7 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         .snap
         .tags
         .iter()
-        .take(14)
+        .take(TAGS_SHOWN)
         .map(|t| {
             let tag = t.tag.clone();
             let sel = lib && s.filter == Filter::Tag(t.tag.clone());
@@ -133,11 +141,22 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
                 .key(format!("tag-{}", t.tag))
         })
         .collect();
+    if s.snap.tags.len() > TAGS_SHOWN {
+        tag_rows.push(
+            SidebarRow::new(format!("All {} tags", s.snap.tags.len()))
+                .avatar(icon(g::ELLIPSIS, 12.0, k.c.icon_faint, k))
+                .height(ROW)
+                .selected(s.page == Page::Tags)
+                .on_select(|s: &mut App, _| s.page = Page::Tags)
+                .build(k)
+                .key("all-tags"),
+        );
+    }
     if s.snap.tags.is_empty() {
         tag_rows.push(rune::text("Tags appear as papers are read").font(k.ty.small).color(k.c.text_faint).px(10.0).py(4.0));
     }
     let manage = gbtn(g::PENCIL, "Manage tags", k).on_press(|s: &mut App| s.page = Page::Tags).key("manage-tags");
-    sb = sb.section(SidebarSection::new("Tags").count(s.snap.tags.len()).action(manage).rows(tag_rows));
+    sb = sb.section(SidebarSection::new("Tags").action(manage).rows(tag_rows));
 
     sb.footer(
         nav("Settings", g::COG, None, s.page == Page::Settings, k)

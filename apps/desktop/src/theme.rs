@@ -1,5 +1,7 @@
-//! Papyrus's look: a warm paper-and-ink palette on rune-kit's tokens, OpenMono Nerd for
-//! every word, and Nerd Font glyphs for icons.
+//! Papyrus's look: a lab notebook. Blue-black ink on cool notebook paper (by night, pale ink
+//! on a dark blue desk), with highlighter yellow kept for one job: marking what matters, the
+//! digest's one-sentence summary and your own highlights. OpenMono Nerd for every word, Nerd
+//! Font glyphs for icons.
 
 use papyrus_core::Status;
 use rune::{Color, El, TextStyle, hex, row, text};
@@ -15,11 +17,53 @@ pub const FAMILY: &str = "OpenMono Nerd";
 
 pub fn kit(dark: bool) -> Kit {
     let seed = if dark {
-        PaletteSeed { bg: hex("#1a1915").unwrap(), fg: hex("#ece5d6").unwrap(), accent: hex("#e3a84b").unwrap() }
+        // Night desk: deep blue-grey, pale ink, a light fountain-pen blue.
+        PaletteSeed { bg: hex("#161b22").unwrap(), fg: hex("#dfe4ec").unwrap(), accent: hex("#93a9ff").unwrap() }
     } else {
-        PaletteSeed { bg: hex("#f7f2e8").unwrap(), fg: hex("#2b2720").unwrap(), accent: hex("#a5660f").unwrap() }
+        // Notebook paper with a faint green-grey cast, blue-black ink, fountain-pen blue.
+        PaletteSeed { bg: hex("#eef0e6").unwrap(), fg: hex("#1e232b").unwrap(), accent: hex("#2c50bd").unwrap() }
     };
-    Kit::from_palette(seed)
+    let mut k = Kit::from_palette(seed);
+    // Surfaces are paper with a little ink in it, never tinted by the accent: cards and
+    // panels read as sheets on the desk.
+    let steps = if dark { [0.045, 0.085, 0.125, 0.165] } else { [0.035, 0.065, 0.095, 0.125] };
+    let layer = |t: f32| seed.bg.mix(seed.fg, t);
+    k.c.layer_01 = layer(steps[0]);
+    k.c.layer_02 = layer(steps[1]);
+    k.c.layer_03 = layer(steps[2]);
+    k.c.layer_04 = layer(steps[3]);
+    k.c.surface_raised = if dark { layer(steps[0]) } else { seed.bg.mix(hex("#ffffff").unwrap(), 0.55) };
+    k.c.surface_raised_hover = layer(steps[2]);
+    k
+}
+
+/// Highlighter: the fill behind marked text, and the ink to set on it.
+pub fn marker(k: &Kit) -> (Color, Color) {
+    if k.c.page.luminance() < 0.3 {
+        (hex("#e9d64f").unwrap().alpha(0.2), hex("#f4eec8").unwrap())
+    } else {
+        (hex("#f8e55e").unwrap().alpha(0.5), hex("#1d2531").unwrap())
+    }
+}
+
+/// How a reference list cites it: "Love et al., Genome Biology 2014".
+pub fn citation(p: &papyrus_core::Paper) -> String {
+    let who = p.author_line();
+    let mut tail = String::new();
+    if let Some(v) = &p.venue {
+        tail.push_str(v);
+    }
+    if let Some(y) = p.year {
+        if !tail.is_empty() {
+            tail.push(' ');
+        }
+        tail.push_str(&y.to_string());
+    }
+    match (who.is_empty(), tail.is_empty()) {
+        (true, _) => tail,
+        (false, true) => who,
+        (false, false) => format!("{who}, {tail}"),
+    }
 }
 
 /// Nerd Font glyphs (Font Awesome range, present in every Nerd Font).
@@ -28,7 +72,6 @@ pub mod g {
     pub const STAR: &str = "\u{f005}";
     pub const STAR_O: &str = "\u{f006}";
     pub const TAG: &str = "\u{f02b}";
-    pub const TAGS: &str = "\u{f02c}";
     pub const FOLDER: &str = "\u{f07b}";
     pub const FOLDER_OPEN: &str = "\u{f07c}";
     pub const REFRESH: &str = "\u{f021}";
@@ -49,8 +92,6 @@ pub mod g {
     pub const PENCIL: &str = "\u{f040}";
     pub const COPY: &str = "\u{f0c5}";
     pub const FILE_TEXT: &str = "\u{f0f6}";
-    pub const ALIGN_LEFT: &str = "\u{f036}";
-    pub const QUOTE: &str = "\u{f10d}";
     pub const BOOKMARK: &str = "\u{f02e}";
     pub const EYE: &str = "\u{f06e}";
     pub const CHECK_CIRCLE: &str = "\u{f058}";
@@ -62,6 +103,7 @@ pub mod g {
     pub const CHECK_SQUARE: &str = "\u{f14a}";
     pub const SCROLL: &str = "\u{f15c}";
     pub const SPIN: &str = "\u{f110}";
+    pub const ELLIPSIS: &str = "\u{f141}";
 }
 
 pub fn style(base: TextStyle, size: f32, weight: f32) -> TextStyle {

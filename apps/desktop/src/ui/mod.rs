@@ -29,7 +29,7 @@ fn status_bar(s: &App, k: &Kit) -> El {
     } else {
         let ready = s.snap.papers.iter().filter(|p| p.status == Status::Ready).count();
         let links: usize = s.snap.links.values().map(Vec::len).sum::<usize>() / 2;
-        left = left.child(text(format!("{} papers · {ready} summarized · {} tags · {links} links", s.snap.papers.len(), s.snap.tags.len())).font(k.ty.small).color(c.text_faint));
+        left = left.child(text(library_line(s.snap.papers.len(), ready, links)).font(k.ty.small).color(c.text_faint));
     }
     row()
         .key("status-bar")
@@ -43,6 +43,19 @@ fn status_bar(s: &App, k: &Kit) -> El {
         .child(left)
         .child(list::el_spacer())
         .child(text(format!("{} {}", g::BOOK, s.root.display())).font(k.ty.small).color(c.text_faint).truncate_head().max_w(360.0))
+}
+
+/// "5 papers, 4 read by Claude, 6 connections".
+fn library_line(papers: usize, ready: usize, links: usize) -> String {
+    let n = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut parts = vec![n(papers, "paper", "papers")];
+    if ready > 0 && ready < papers {
+        parts.push(format!("{ready} read by Claude"));
+    }
+    if links > 0 {
+        parts.push(n(links, "connection", "connections"));
+    }
+    parts.join(", ")
 }
 
 fn drop_veil(s: &App, k: &Kit) -> Option<El> {
@@ -77,8 +90,9 @@ fn drop_veil(s: &App, k: &Kit) -> Option<El> {
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let k = theme::kit(cx.system_dark());
+    let mut layer: Vec<El> = Vec::new();
     let main: El = match s.page {
-        Page::Library => row().w_full().h_full().min_h(0.0).child(list::list(s, &k)).child(detail::detail(s, &k)),
+        Page::Library => row().w_full().h_full().min_h(0.0).child(list::list(s, &k)).child(detail::detail(s, &k, &mut layer)),
         Page::Ask => pages::ask(s, &k),
         Page::Tags => pages::tags(s, &k),
         Page::Settings => pages::settings(s, &k),
@@ -86,7 +100,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Compare => pages::compare(s, &k),
     };
     let title = match s.page {
-        Page::Library => s.selected_paper().map(|p| p.key.clone()).unwrap_or_else(|| "Papyrus".into()),
+        Page::Library => s.selected_paper().map(|p| p.display_title().to_owned()).unwrap_or_else(|| "Papyrus".into()),
         Page::Ask => "Ask the library".into(),
         Page::Tags => "Tags".into(),
         Page::Settings => "Settings".into(),
@@ -118,6 +132,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             }
         })
         .on_drop_hover(|s: &mut App, on: bool, _: &mut Tx| s.drop_hover = on);
+    for o in layer {
+        root = root.child(o);
+    }
     if let Some(v) = drop_veil(s, &k) {
         root = root.child(v);
     }

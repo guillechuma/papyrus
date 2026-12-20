@@ -1,7 +1,7 @@
 //! The middle column: add a paper, search, and the list of papers.
 
 use crate::state::{App, Sort};
-use crate::theme::{chip, g, gbtn, icon, read_glyph, status_look, style};
+use crate::theme::{citation, g, gbtn, icon, read_glyph, status_look, style};
 use papyrus_core::{Paper, ReadState, Status};
 use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextInput};
@@ -10,7 +10,7 @@ pub const WIDTH: f32 = 390.0;
 
 fn add_bar(s: &App, k: &Kit) -> El {
     let input = TextInput::new(&s.add)
-        .placeholder("Paste a DOI, arXiv id, link or PDF path…")
+        .placeholder("DOI, arXiv id or link")
         .on_edit(|s: &mut App| &mut s.add)
         .on_submit(|s: &mut App, _: &mut Tx| s.submit_add())
         .build(k)
@@ -50,17 +50,6 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
     let selected = s.selected == Some(p.id);
     let c = &k.c;
     let id = p.id;
-    let mut meta = Vec::new();
-    let authors = p.author_line();
-    if !authors.is_empty() {
-        meta.push(authors);
-    }
-    if let Some(y) = p.year {
-        meta.push(y.to_string());
-    }
-    if let Some(v) = &p.venue {
-        meta.push(v.clone());
-    }
     let picking = s.compare_mode;
     let picked = s.compare_sel.contains(&p.id);
     let title = text(p.display_title().to_owned()).font(style(k.ty.ui_medium, 13.0, 600.0)).color(c.text_base).wrap().max_lines(2);
@@ -82,11 +71,11 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         let label = s.progress.get(&p.id).filter(|_| p.status.busy()).cloned().unwrap_or_else(|| p.status.label().to_string());
         foot = foot.child(icon(glyph, 10.0, color, k)).child(text(label).font(k.ty.small).color(color).truncate().shrink());
     } else {
-        for t in p.tags.iter().take(2) {
-            foot = foot.child(chip(t, c.text_muted, if selected { c.layer_03 } else { c.layer_02 }, k).h(18.0).px(6.0));
-        }
-        if p.tags.len() > 2 {
-            foot = foot.child(text(format!("+{}", p.tags.len() - 2)).font(k.ty.small).color(c.text_faint));
+        // Tags as plain words: the list is for scanning titles, not for chrome.
+        let shown: Vec<String> = p.tags.iter().take(3).map(|t| format!("#{t}")).collect();
+        if !shown.is_empty() {
+            let more = if p.tags.len() > 3 { format!("  +{}", p.tags.len() - 3) } else { String::new() };
+            foot = foot.child(text(format!("{}{more}", shown.join(" "))).font(k.ty.small).color(c.text_faint).truncate().shrink());
         }
     }
     col()
@@ -95,10 +84,11 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         .px(12.0)
         .py(10.0)
         .gap(3.0)
-        .radius(k.radius.md)
+        .radius(k.radius.sm)
         .fill(if selected && !picking || picked { c.layer_02 } else { rune::Color::TRANSPARENT })
         .hover_fill(if selected { c.layer_02 } else { c.layer_01 })
-        .border(1.0, if picked { c.text_accent } else if selected && !picking { c.border_base } else { rune::Color::TRANSPARENT })
+        // The open paper carries an ink rule down its left edge, like a ruled margin.
+        .border_sides([0.0, 0.0, 0.0, 3.0], if picked || selected && !picking { c.text_accent } else { rune::Color::TRANSPARENT })
         .role(if picking { "checkbox" } else { "listitem" })
         .checked(picked)
         .label(p.display_title().to_owned())
@@ -112,11 +102,15 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
             s.select(id);
         })
         .child(top)
-        .child(text(meta.join(" · ")).font(k.ty.small).color(c.text_muted).truncate())
+        .child(text(citation(p)).font(k.ty.small).color(c.text_muted).truncate())
         .child(foot)
 }
 
 fn empty(s: &App, k: &Kit) -> El {
+    if s.snap.papers.is_empty() {
+        // The detail pane explains how to start; don't say it twice.
+        return text("No papers yet").font(k.ty.small).color(k.c.text_faint).px(12.0).py(10.0);
+    }
     let (title, hint) = if s.snap.papers.is_empty() {
         ("Your library is empty", "Paste a DOI above, or drop PDFs anywhere in the window.")
     } else if s.hits.is_some() {
@@ -154,9 +148,9 @@ pub fn list(s: &App, k: &Kit) -> El {
         .child(text(s.filter_title()).font(style(k.ty.ui_medium, 15.0, 650.0)).color(c.text_base).truncate().shrink())
         .child(text(papers.len().to_string()).font(k.ty.small).color(c.text_faint))
         .child(el_spacer())
-        .child(if s.hits.is_some() { text("by relevance").font(k.ty.small).color(c.text_faint) } else { sort })
-        .child(
-            gbtn(g::COLUMNS, if s.compare_mode { "Stop picking papers to compare" } else { "Compare papers side by side" }, k)
+        .child(if s.hits.is_some() { text("by relevance").font(k.ty.small).color(c.text_faint) } else if papers.len() < 2 { rune::el() } else { sort });
+    let heading = if s.snap.papers.len() >= 2 {
+        heading.child(gbtn(g::COLUMNS, if s.compare_mode { "Stop picking papers to compare" } else { "Compare papers side by side" }, k)
                 .fill(if s.compare_mode { c.layer_03 } else { rune::Color::TRANSPARENT })
                 .on_press(|s: &mut App| {
                     s.compare_mode = !s.compare_mode;
@@ -166,8 +160,10 @@ pub fn list(s: &App, k: &Kit) -> El {
                         }
                     }
                 })
-                .key("compare-toggle"),
-        );
+                .key("compare-toggle"))
+    } else {
+        heading
+    };
     let rows: El = if papers.is_empty() { empty(s, k) } else { papers.iter().fold(col().w_full().gap(2.0), |acc, p| acc.child(paper_row(s, p, k))) };
     let mut pane = col()
         .key("list-pane")

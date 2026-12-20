@@ -95,6 +95,10 @@ pub struct App {
     pub add_open: bool,
     pub tag_edit: TextEdit,
     pub tag_adding: bool,
+    /// Tags and collections show remove buttons only while editing.
+    pub tags_editing: bool,
+    /// The paper's "more" menu.
+    pub more_open: bool,
     pub collection_edit: TextEdit,
     pub collection_adding: bool,
     pub collection_menu: bool,
@@ -164,6 +168,8 @@ impl App {
             add_open: false,
             tag_edit: TextEdit::new(""),
             tag_adding: false,
+            tags_editing: false,
+            more_open: false,
             collection_edit: TextEdit::new(""),
             collection_adding: false,
             collection_menu: false,
@@ -282,6 +288,8 @@ impl App {
         if self.selected != Some(id) {
             self.selected = Some(id);
             self.tag_adding = false;
+            self.tags_editing = false;
+            self.more_open = false;
             self.collection_menu = false;
             self.reread_open = false;
             self.refs_all = false;

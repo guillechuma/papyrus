@@ -320,7 +320,7 @@ pub fn feed(s: &App, k: &Kit) -> El {
         for f in &s.snap.feeds {
             let id = f.id;
             let on = s.feed_only == Some(id);
-            let label = if f.unseen > 0 { format!("{} {} · {}", g::RSS, f.query, f.unseen) } else { format!("{} {}", g::RSS, f.query) };
+            let label = if f.unseen > 0 { format!("{} {}  {}", g::RSS, f.query, f.unseen) } else { format!("{} {}", g::RSS, f.query) };
             let checked = f.checked_at.map(|t| format!("checked {}", ago(t))).unwrap_or_else(|| "not checked yet".into());
             let x = text(g::TIMES).font(style(k.ty.ui, 9.0, 400.0)).color(c.text_faint).help("Stop following").role("button").label(format!("Stop following {}", f.query)).on_press(move |s: &mut App| {
                 s.send(Cmd::DeleteFeed(id));
@@ -332,7 +332,7 @@ pub fn feed(s: &App, k: &Kit) -> El {
                 chip(&label, if on { c.text_base } else { c.text_muted }, if on { c.layer_02 } else { rune::Color::TRANSPARENT }, k)
                     .border(1.0, c.border_weak)
                     .hover_fill(c.layer_01)
-                    .help(format!("{} · {checked}", f.sources.join(", ")))
+                    .help(format!("{}; {checked}", f.sources.join(", ")))
                     .on_press(move |s: &mut App| s.feed_only = if on { None } else { Some(id) })
                     .child(x)
                     .key(format!("feed-{id}")),
@@ -375,7 +375,7 @@ pub fn feed(s: &App, k: &Kit) -> El {
         card = card
             .child(head)
             .child(text(it.authors.clone()).font(k.ty.small).color(c.text_muted).truncate())
-            .child(text(format!("{} · {}", it.source, it.date)).font(k.ty.small).color(c.text_faint));
+            .child(text(format!("{}, {}", it.source, it.date)).font(k.ty.small).color(c.text_faint));
         if !it.abstract_.is_empty() {
             card = card.child(text(it.abstract_.clone()).font(k.ty.small).color(c.text_muted).wrap().max_lines(4).selectable(true));
         }
