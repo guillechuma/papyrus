@@ -2,6 +2,8 @@
 //! reading PDFs with Darkline, and the Claude agent that summarizes and links them.
 
 pub mod agent;
+pub mod archive;
+pub mod bibimport;
 pub mod db;
 pub mod extract;
 pub mod fetch;
@@ -9,5 +11,6 @@ pub mod library;
 pub mod model;
 pub mod note;
 
+pub use archive::{ExportReport, ImportReport};
 pub use library::{Config, EFFORTS, Library, MODELS, config_path, default_root, expand};
 pub use model::{Collection, Feed, FeedItem, Highlight, Link, LinkView, Paper, ReadState, Reference, Status, Summary, SummaryVersion, TagCount};

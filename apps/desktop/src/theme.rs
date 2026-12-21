@@ -89,6 +89,8 @@ pub mod g {
     pub const TIMES: &str = "\u{f00d}";
     pub const BULB: &str = "\u{f0eb}";
     pub const DOWNLOAD: &str = "\u{f0ed}";
+    pub const UPLOAD: &str = "\u{f0ee}";
+    pub const SHARE: &str = "\u{f064}";
     pub const PENCIL: &str = "\u{f040}";
     pub const COPY: &str = "\u{f0c5}";
     pub const FILE_TEXT: &str = "\u{f0f6}";

@@ -63,7 +63,7 @@ fn drop_veil(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let attach = s.selected_paper().is_some_and(|p| matches!(p.status, Status::NeedsPdf | Status::Failed));
-    let msg = if attach { "Drop the PDF to attach it to this paper" } else { "Drop PDFs to add them to your library" };
+    let msg = if attach { "Drop the PDF to attach it to this paper" } else { "Drop PDFs, a Papyrus export, or a BibTeX or RIS file" };
     Some(
         col()
             .absolute(0.0, 0.0)

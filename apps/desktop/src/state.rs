@@ -130,6 +130,8 @@ pub struct App {
     pub compare_sel: Vec<i64>,
     /// Reading mode: the open paper alone, full screen (F, Esc to leave).
     pub reading: bool,
+    /// Exports include notes, highlights, stars and reading status.
+    pub export_personal: bool,
     pub compare_focus: TextEdit,
     pub compare_gen: u64,
     pub compare: Option<CompareRun>,
@@ -200,6 +202,7 @@ impl App {
             compare_mode: false,
             compare_sel: Vec::new(),
             reading: false,
+            export_personal: true,
             compare_focus: TextEdit::new(""),
             compare_gen: 0,
             compare: None,
@@ -351,12 +354,63 @@ impl App {
     }
 
     pub fn add_files(&mut self, paths: &[PathBuf]) {
-        let pdfs: Vec<String> = paths.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))).map(|p| p.display().to_string()).collect();
-        if pdfs.is_empty() {
-            self.notify("Only PDF files can be added", true);
+        let is = |p: &PathBuf, ext: &str| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+        let exports: Vec<&PathBuf> = paths.iter().filter(|p| is(p, papyrus_core::archive::EXTENSION) || papyrus_core::bibimport::is_reference_file(p)).collect();
+        let pdfs: Vec<String> = paths.iter().filter(|p| is(p, "pdf")).map(|p| p.display().to_string()).collect();
+        if pdfs.is_empty() && exports.is_empty() {
+            self.notify("Papyrus takes PDFs, .papyrus exports, and BibTeX or RIS files", true);
             return;
         }
-        self.send(Cmd::Add(pdfs));
+        for path in exports {
+            self.import_file(path.clone());
+        }
+        if !pdfs.is_empty() {
+            self.send(Cmd::Add(pdfs));
+        }
+    }
+
+    /// Ask where to save, then export `ids` (None: the whole library) under a suggested name.
+    pub fn export(&mut self, ids: Option<Vec<i64>>, name: &str, tx: &mut Tx) {
+        let ext = papyrus_core::archive::EXTENSION;
+        let opts = rune::FileDialogOptions {
+            title: "Export papers".into(),
+            file_name: Some(format!("{name}.{ext}")),
+            filters: vec![("Papyrus export".into(), vec![ext.into()])],
+            ..rune::FileDialogOptions::default()
+        };
+        tx.save_file(opts, move |s: &mut App, r, _: &mut Tx| {
+            if let Ok(Some(mut path)) = r {
+                if path.extension().is_none() {
+                    path.set_extension(ext);
+                }
+                s.notify("Exporting…", false);
+                let personal = s.export_personal;
+                s.send(Cmd::Export(ids, path, personal));
+            }
+        });
+    }
+
+    /// Ask for a `.papyrus` export, or a BibTeX or RIS file, and bring it into the library.
+    pub fn import_dialog(&mut self, tx: &mut Tx) {
+        let opts = rune::FileDialogOptions {
+            title: "Import papers".into(),
+            filters: vec![
+                ("Papyrus export, BibTeX or RIS".into(), vec![papyrus_core::archive::EXTENSION.into(), "bib".into(), "ris".into()]),
+                ("Papyrus export".into(), vec![papyrus_core::archive::EXTENSION.into()]),
+                ("BibTeX or RIS (Zotero, Mendeley, EndNote…)".into(), vec!["bib".into(), "ris".into()]),
+            ],
+            ..rune::FileDialogOptions::default()
+        };
+        tx.open_file(opts, |s: &mut App, r, _: &mut Tx| {
+            if let Ok(Some(path)) = r {
+                s.import_file(path);
+            }
+        });
+    }
+
+    pub fn import_file(&mut self, path: PathBuf) {
+        self.notify("Importing…", false);
+        self.send(Cmd::Import(path));
     }
 
     pub fn search_changed(&mut self) {

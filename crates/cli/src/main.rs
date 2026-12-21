@@ -15,6 +15,13 @@
 //! papyrus-cli refs <key>                    the paper's references (fetched from Crossref)
 //! papyrus-cli compare <key> <key>… [-- focus]  compare papers, saved in comparisons/
 //! papyrus-cli import <folder>               add every new PDF in a folder
+//! papyrus-cli import <file.papyrus>         merge an export into the library
+//! papyrus-cli import <file.bib|file.ris>    add the papers of a BibTeX or RIS file
+//!                                           (Zotero, Mendeley, EndNote…), with their PDFs
+//! papyrus-cli export <file.papyrus> [key…] [--papers-only]
+//!                                           export papers (all by default) with their readings;
+//!                                           --papers-only leaves out notes, highlights, stars
+//!                                           and reading status
 //! papyrus-cli feed add <words> | feed check | feed list
 //! ```
 //! The library is `$PAPYRUS_HOME` or `~/Papyrus`.
@@ -23,7 +30,7 @@ use anyhow::{Result, bail};
 use papyrus_core::{Library, Status, default_root};
 
 fn usage() -> ! {
-    eprintln!("usage: papyrus-cli <add|list|show|search|ask|tags|retry|notes|bib|reread|mark|refs|compare|import|feed> [args]\nlibrary: {}", default_root().display());
+    eprintln!("usage: papyrus-cli <add|list|show|search|ask|tags|retry|notes|bib|reread|mark|refs|compare|import|export|feed> [args]\nlibrary: {}", default_root().display());
     std::process::exit(2)
 }
 
@@ -132,6 +139,28 @@ fn main() -> Result<()> {
             let ids = keys.iter().map(|k| by_key(&lib, k).map(|p| p.id)).collect::<Result<Vec<_>>>()?;
             let (md, path) = lib.compare(&ids, &focus)?;
             println!("{md}\n\nSaved to {}", path.display());
+        }
+        "import" if rest.first().is_some_and(|f| papyrus_core::expand(f).is_file()) => {
+            let r = lib.import_file(&papyrus_core::expand(&rest[0]))?;
+            for e in &r.errors {
+                eprintln!("  skipped {e}");
+            }
+            println!("{}", r.line());
+            for id in r.to_read {
+                process(&lib, id)?;
+            }
+        }
+        "export" => {
+            let Some(file) = rest.first() else { usage() };
+            let personal = !rest.iter().any(|a| a == "--papers-only");
+            let keys: Vec<&String> = rest[1..].iter().filter(|a| !a.starts_with("--")).collect();
+            let ids = keys.iter().map(|k| by_key(&lib, k).map(|p| p.id)).collect::<Result<Vec<_>>>()?;
+            let mut out = papyrus_core::expand(file);
+            if out.extension().is_none() {
+                out.set_extension(papyrus_core::archive::EXTENSION);
+            }
+            let r = lib.export_archive(if ids.is_empty() { None } else { Some(&ids) }, &out, personal)?;
+            println!("Exported {} paper{} ({} with the PDF) to {}", r.papers, if r.papers == 1 { "" } else { "s" }, r.pdfs, r.path.display());
         }
         "import" => {
             let dir = papyrus_core::expand(rest.first().map(String::as_str).unwrap_or_else(|| usage()));

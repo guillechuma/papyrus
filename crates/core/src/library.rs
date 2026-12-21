@@ -197,7 +197,7 @@ impl Library {
         Ok(Agent { claude, model: or(&self.config.model, "opus"), effort: or(&self.config.effort, "medium") })
     }
 
-    fn unique_key(&self, base: &str, current: Option<&str>) -> Result<String> {
+    pub(crate) fn unique_key(&self, base: &str, current: Option<&str>) -> Result<String> {
         let base = if base.is_empty() { "paper" } else { base };
         if Some(base) == current || !self.db.key_taken(base)? {
             return Ok(base.to_string());
@@ -260,7 +260,7 @@ impl Library {
     }
 
     /// Fingerprint PDFs stored before fingerprints existed, so a copy added later is spotted.
-    fn backfill_hashes(&self) -> Result<()> {
+    pub(crate) fn backfill_hashes(&self) -> Result<()> {
         for (id, rel) in self.db.papers_without_hash()? {
             if let Ok(bytes) = std::fs::read(self.root.join(rel)) {
                 self.db.set_pdf_hash(id, &content_hash(&bytes))?;

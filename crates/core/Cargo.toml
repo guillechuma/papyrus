@@ -12,3 +12,4 @@ serde_json = { workspace = true }
 rusqlite = { version = "0.37", features = ["bundled"] }
 ureq = { version = "3", features = ["json"] }
 anyhow = "1"
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

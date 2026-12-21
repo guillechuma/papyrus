@@ -164,6 +164,15 @@ pub fn list(s: &App, k: &Kit) -> El {
     } else {
         heading
     };
+    // Export what the list shows: a collection, a tag, a search, or everything.
+    let heading = if papers.is_empty() {
+        heading
+    } else {
+        let ids: Vec<i64> = papers.iter().map(|p| p.id).collect();
+        let name = s.filter_title();
+        let help = format!("Export the {} paper{} shown", ids.len(), if ids.len() == 1 { "" } else { "s" });
+        heading.child(gbtn(g::SHARE, &help, k).on_press(move |s: &mut App, tx: &mut Tx| s.export(Some(ids.clone()), &name, tx)).key("export-shown"))
+    };
     let rows: El = if papers.is_empty() { empty(s, k) } else { papers.iter().fold(col().w_full().gap(2.0), |acc, p| acc.child(paper_row(s, p, k))) };
     let mut pane = col()
         .key("list-pane")

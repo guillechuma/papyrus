@@ -100,6 +100,11 @@ pub enum Cmd {
     AddFromFeed(i64, String),
     DismissFeedItem(i64),
     MarkFeedsSeen,
+    /// Write these papers (None: all) to a `.papyrus` file; `true` includes notes, highlights,
+    /// stars and reading status.
+    Export(Option<Vec<i64>>, PathBuf, bool),
+    /// Merge a `.papyrus` export, or add the papers of a BibTeX or RIS file.
+    Import(PathBuf),
 }
 
 enum Job {
@@ -448,6 +453,51 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                                 std::thread::spawn(move || {
                                     let r = Library::open(&root).and_then(|l| l.compare(&ids, &focus)).map_err(err);
                                     let _ = ev.send(Ev::Compared(generation, r));
+                                    wake();
+                                });
+                                false
+                            }
+                            Cmd::Export(ids, path, personal) => {
+                                let root = lib.root.clone();
+                                let ev = ev_tx.clone();
+                                let wake = wake.clone();
+                                std::thread::spawn(move || {
+                                    let r = Library::open(&root).and_then(|l| l.export_archive(ids.as_deref(), &path, personal));
+                                    let _ = ev.send(match r {
+                                        Ok(r) => Ev::Info(format!(
+                                            "Exported {} paper{} to {}",
+                                            r.papers,
+                                            if r.papers == 1 { "" } else { "s" },
+                                            r.path.file_name().map_or_else(|| r.path.display().to_string(), |n| n.to_string_lossy().into_owned())
+                                        )),
+                                        Err(e) => Ev::Error(format!("Export failed: {}", err(e))),
+                                    });
+                                    wake();
+                                });
+                                false
+                            }
+                            Cmd::Import(path) => {
+                                let root = lib.root.clone();
+                                let ev = ev_tx.clone();
+                                let wake = wake.clone();
+                                let job_tx = job_tx.clone();
+                                let store = cmd_tx2.clone();
+                                std::thread::spawn(move || {
+                                    match Library::open(&root).and_then(|l| l.import_file(&path)) {
+                                        Ok(r) => {
+                                            for id in &r.to_read {
+                                                let _ = job_tx.send(Job::Process(*id));
+                                            }
+                                            for e in &r.errors {
+                                                let _ = ev.send(Ev::Error(format!("Import: {e}")));
+                                            }
+                                            let _ = ev.send(Ev::Info(r.line()));
+                                            let _ = store.send(Cmd::Refresh);
+                                        }
+                                        Err(e) => {
+                                            let _ = ev.send(Ev::Error(format!("Import failed: {}", err(e))));
+                                        }
+                                    }
                                     wake();
                                 });
                                 false

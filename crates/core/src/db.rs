@@ -329,6 +329,27 @@ impl Db {
         id.map(|id| self.paper(id)).transpose()
     }
 
+    /// Keep the date a paper first entered a library (an imported paper).
+    pub fn set_added_at(&self, id: i64, t: i64) -> Result<()> {
+        self.conn.execute("UPDATE papers SET added_at=?2 WHERE id=?1", params![id, t])?;
+        Ok(())
+    }
+
+    /// Run `f` in one transaction: all of it is kept, or, on an error, none of it.
+    pub fn transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        match f() {
+            Ok(v) => {
+                self.conn.execute_batch("COMMIT")?;
+                Ok(v)
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
     pub fn set_user_notes(&self, id: i64, notes: &str) -> Result<()> {
         self.conn.execute("UPDATE papers SET user_notes=?2, updated_at=?3 WHERE id=?1", params![id, notes, now()])?;
         self.reindex(id)
@@ -420,6 +441,13 @@ impl Db {
     pub fn tags_of(&self, id: i64) -> Result<Vec<String>> {
         let mut st = self.conn.prepare("SELECT tag FROM tags WHERE paper_id = ?1 ORDER BY auto, tag")?;
         let v = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// A paper's tags, each with whether Claude chose it (`true`) or a person did.
+    pub fn tags_with_origin(&self, id: i64) -> Result<Vec<(String, bool)>> {
+        let mut st = self.conn.prepare("SELECT tag, auto FROM tags WHERE paper_id = ?1 ORDER BY auto, tag")?;
+        let v = st.query_map([id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
 
@@ -541,6 +569,14 @@ impl Db {
 
     // Links.
 
+    /// Add one link, unless it is there already.
+    pub fn add_link(&self, src: i64, dst: i64, relation: &str, note: &str) -> Result<()> {
+        if src != dst {
+            self.conn.execute("INSERT OR IGNORE INTO links (src, dst, relation, note) VALUES (?1, ?2, ?3, ?4)", params![src, dst, relation, note])?;
+        }
+        Ok(())
+    }
+
     /// Replace the links a paper makes to others.
     pub fn set_links_from(&self, src: i64, links: &[Link]) -> Result<()> {
         self.conn.execute("DELETE FROM links WHERE src=?1", [src])?;
@@ -618,9 +654,14 @@ impl Db {
     // Highlights.
 
     pub fn add_highlight(&self, paper: i64, page: usize, quote: &str, comment: &str) -> Result<i64> {
+        self.add_highlight_at(paper, page, quote, comment, now())
+    }
+
+    /// `add_highlight` keeping the time it was made (an imported highlight).
+    pub fn add_highlight_at(&self, paper: i64, page: usize, quote: &str, comment: &str, created_at: i64) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO highlights (paper_id, page, quote, comment, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![paper, page as i64, quote.trim(), comment.trim(), now()],
+            params![paper, page as i64, quote.trim(), comment.trim(), created_at],
         )?;
         let id = self.conn.last_insert_rowid();
         self.reindex(paper)?;

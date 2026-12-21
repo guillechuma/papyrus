@@ -374,6 +374,13 @@ fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
             tx.copy(format!("[[{cite}]]"));
             s.notify(format!("Copied [[{cite}]]"), false);
         }))
+        .item(rune_kit::MenuItem::new("Export this paper…").description("A .papyrus file with its reading and PDF").on_select_tx({
+            let key = p.key.clone();
+            move |s: &mut App, tx: &mut Tx| {
+                s.more_open = false;
+                s.export(Some(vec![id]), &key, tx);
+            }
+        }))
         .separator()
         .item(rune_kit::MenuItem::new("Open the Markdown note").on_select_tx(move |s: &mut App, tx: &mut Tx| {
             s.more_open = false;

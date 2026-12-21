@@ -260,6 +260,46 @@ pub fn settings(s: &App, k: &Kit) -> El {
                     .key("choose-watch"),
             ),
     ));
+    let personal = s.export_personal;
+    let n = s.snap.papers.len();
+    let body = body.child(rune::el().w_full().h(1.0).fill(c.border_weak)).child(field(
+        "Export and import",
+        "An export is one .papyrus file with your papers, Claude's readings, tags, collections, links, PDFs and extracted text. Importing one (or dropping it on the window) merges it into this library: papers already here gain what the file adds and nothing is overwritten; new papers arrive already read. To export some papers only, use the button above the paper list or a paper's ⋯ menu.\n\nComing from Zotero, Mendeley or EndNote? Export your library there as BibTeX or RIS, with files, and import it here. PDFs are taken from the paths in the file, and papers without one are fetched by DOI. Claude then reads each new paper, which takes a while for a large library.",
+        col()
+            .w_full()
+            .gap(10.0)
+            .child(
+                rune_kit::Checkbox::new(personal)
+                    .label("Include my notes, highlights, stars and reading status")
+                    .description("Leave this off to share papers and readings only.")
+                    .on_toggle(|s: &mut App| s.export_personal = !s.export_personal)
+                    .build(k)
+                    .key("export-personal"),
+            )
+            .child(
+                row()
+                    .gap(8.0)
+                    .items_center()
+                    .child(
+                        Button::new(format!("{} Export the library…", g::DOWNLOAD))
+                            .variant(ButtonVariant::Outline)
+                            .control_size(ControlSize::Small)
+                            .disabled(n == 0)
+                            .on_press(|s: &mut App, tx: &mut Tx| s.export(None, "Papyrus library", tx))
+                            .build(k)
+                            .key("export-library"),
+                    )
+                    .child(
+                        Button::new(format!("{} Import…", g::UPLOAD))
+                            .variant(ButtonVariant::Outline)
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut App, tx: &mut Tx| s.import_dialog(tx))
+                            .build(k)
+                            .key("import-file"),
+                    )
+                    .child(text(format!("{n} paper{}", if n == 1 { "" } else { "s" })).font(k.ty.small).color(c.text_faint)),
+            ),
+    ));
     page("Settings", "Papyrus reads papers with Claude Code, using your own Claude login.", body, k)
 }
 

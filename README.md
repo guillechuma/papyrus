@@ -26,6 +26,16 @@ Around the reading:
   A PDF already in the library is recognized and skipped; one that fails stays in the inbox.
 - **Watch folder (optional).** Also take in PDFs from a folder of your own, such as Downloads.
   Papyrus only copies from it and never deletes anything there.
+- **Export and import.** Export the whole library, the papers in the list, or one paper as a
+  single `.papyrus` file: papers, Claude's readings (and earlier ones), tags, collections,
+  links, PDFs and extracted text, plus, unless you untick it in Settings, your notes,
+  highlights, stars and reading status. Importing one (Settings, or drop it on the window)
+  merges it: papers already in the library gain what the file adds and nothing is
+  overwritten; new papers arrive already read, so no Claude time is spent on them again.
+- **Coming from Zotero, Mendeley or EndNote.** Import a BibTeX (`.bib`) or RIS (`.ris`) export.
+  PDFs come from the file paths in it when they are on this computer, otherwise they are
+  fetched by DOI or arXiv id. Keywords become tags. Papers already in the library only gain
+  tags.
 - **Reading mode.** Press F (or the expand button) to show the open paper alone, full screen;
   Esc brings back the sidebar and list.
 
@@ -45,7 +55,8 @@ cargo run --release -p papyrus-cli -- add 10.1186/s13059-014-0550-8 arXiv:1303.3
 
 The CLI (`papyrus-cli help`) also has `list`, `show <key>`, `ask`, `bib`, `reread <key> [model] [effort]`,
 `mark <key> to-read|reading|read`, `refs <key>`, `compare <k1> <k2>… [-- focus]`,
-`import <folder>` and `feed add <words>|check|list`.
+`import <folder>`, `import <file.papyrus|file.bib|file.ris>`,
+`export <file.papyrus> [keys…] [--papers-only]` and `feed add <words>|check|list`.
 
 Requires [Claude Code](https://claude.com/claude-code) (`claude`) logged in. Papyrus runs it
 headless (`claude -p`) with your own login. Choose the model (default Opus) and thinking
@@ -67,6 +78,10 @@ comparisons/<a>-vs-<b>.md saved comparisons
 .papyrus/library.db       SQLite: papers, tags, collections, links, citations, highlights,
                           earlier readings, followed topics, full-text search
 ```
+
+To move a library to another computer, export it and import it there. Syncing the folder
+itself with iCloud Drive or Dropbox is not a good idea: a sync service can corrupt the SQLite
+index when both copies change.
 
 Full text comes from open-access sources only: arXiv, bioRxiv/medRxiv, Europe PMC
 (PDF, else its full-text XML) and Unpaywall (set a contact e-mail in Settings to enable it).

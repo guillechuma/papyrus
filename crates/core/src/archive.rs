@@ -1,0 +1,755 @@
+//! `.papyrus` files: papers with Claude's readings, the person's notes, PDFs and texts, to
+//! move between libraries or share.
+//!
+//! A zip holding `manifest.json`, one `papers/<key>.json` record per paper, `pdfs/<key>.pdf`
+//! and `text/<key>.md`. Records are plain, versioned JSON rather than a copy of the database,
+//! so a later Papyrus still reads them and an import merges into a library instead of
+//! replacing it. Importing a paper that is already in the library only adds to it.
+
+use crate::db::now;
+use crate::library::{Library, content_hash};
+use crate::model::{Paper, ReadState, Reference, Status, Summary};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+/// The file extension of an export.
+pub const EXTENSION: &str = "papyrus";
+const FORMAT: &str = "papyrus-library";
+const VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    format: String,
+    version: u32,
+    exported_at: i64,
+    papers: usize,
+    /// Whether notes, highlights, stars and reading status are included.
+    personal: bool,
+    app: String,
+}
+
+/// One paper as an export holds it.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Record {
+    key: String,
+    doi: Option<String>,
+    title: String,
+    authors: Vec<String>,
+    year: Option<i32>,
+    venue: Option<String>,
+    #[serde(rename = "abstract")]
+    abstract_: Option<String>,
+    url: Option<String>,
+    source: Option<String>,
+    added_at: i64,
+    summary: Option<Summary>,
+    earlier_readings: Vec<Earlier>,
+    tags: Vec<Tag>,
+    collections: Vec<String>,
+    /// Links this paper makes to others, by key and DOI.
+    links: Vec<LinkTo>,
+    /// The reference list, when it was fetched.
+    references: Option<Vec<Ref>>,
+    starred: bool,
+    read_state: ReadState,
+    notes: String,
+    highlights: Vec<Mark>,
+    /// Paths inside the export.
+    pdf: Option<String>,
+    text: Option<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Earlier {
+    created_at: i64,
+    summary: Summary,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Tag {
+    tag: String,
+    by_claude: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct LinkTo {
+    key: String,
+    doi: Option<String>,
+    relation: String,
+    note: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Ref {
+    doi: Option<String>,
+    text: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Mark {
+    page: usize,
+    quote: String,
+    comment: String,
+    created_at: i64,
+}
+
+#[derive(Debug)]
+pub struct ExportReport {
+    pub papers: usize,
+    pub pdfs: usize,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Default)]
+pub struct ImportReport {
+    /// Papers new to the library.
+    pub added: Vec<i64>,
+    /// Papers already in it that the import added to.
+    pub merged: Vec<i64>,
+    /// Papers that still need Claude to read them (they came without a reading).
+    pub to_read: Vec<i64>,
+    /// Records that could not be imported, with why.
+    pub errors: Vec<String>,
+}
+
+impl ImportReport {
+    /// "Imported 12 papers (3 already here, merged); 1 to read".
+    pub fn line(&self) -> String {
+        let n = |n: usize| format!("{n} paper{}", if n == 1 { "" } else { "s" });
+        let mut s = format!("Imported {}", n(self.added.len()));
+        if !self.merged.is_empty() {
+            s.push_str(&format!(", merged {} already here", n(self.merged.len())));
+        }
+        if !self.to_read.is_empty() {
+            s.push_str(&format!("; {} to read", self.to_read.len()));
+        }
+        if !self.errors.is_empty() {
+            s.push_str(&format!("; {} could not be imported", self.errors.len()));
+        }
+        s
+    }
+}
+
+/// A key safe to use as a file name: letters, digits, `-` and `_`.
+fn safe_key(key: &str) -> String {
+    let k: String = key.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(80).collect();
+    if k.is_empty() { "paper".into() } else { k }
+}
+
+impl Library {
+    /// Write `ids` (or the whole library, with `None`) to a `.papyrus` file at `out`. With
+    /// `personal` false, notes, highlights, stars and reading status are left out.
+    pub fn export_archive(&self, ids: Option<&[i64]>, out: &Path, personal: bool) -> Result<ExportReport> {
+        let all = self.db.papers()?;
+        let papers: Vec<&Paper> = match ids {
+            None => all.iter().collect(),
+            Some(ids) => {
+                let want: HashSet<i64> = ids.iter().copied().collect();
+                all.iter().filter(|p| want.contains(&p.id)).collect()
+            }
+        };
+        ensure!(!papers.is_empty(), "There are no papers to export");
+        let by_id: HashMap<i64, &Paper> = all.iter().map(|p| (p.id, p)).collect();
+        let tmp = out.with_extension("papyrus-part");
+        let result = self.write_archive(&papers, &by_id, &tmp, personal);
+        match result {
+            Ok(pdfs) => {
+                std::fs::rename(&tmp, out).with_context(|| format!("saving {}", out.display()))?;
+                Ok(ExportReport { papers: papers.len(), pdfs, path: out.to_path_buf() })
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
+    }
+
+    fn write_archive(&self, papers: &[&Paper], by_id: &HashMap<i64, &Paper>, path: &Path, personal: bool) -> Result<usize> {
+        let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+        let mut zip = ZipWriter::new(BufWriter::new(file));
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(true);
+        // PDFs are compressed already.
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(true);
+        let manifest = Manifest { format: FORMAT.into(), version: VERSION, exported_at: now(), papers: papers.len(), personal, app: format!("Papyrus {}", env!("CARGO_PKG_VERSION")) };
+        zip.start_file("manifest.json", deflated)?;
+        zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
+        let mut pdfs = 0;
+        for p in papers {
+            let mut r = self.record(p, by_id, personal)?;
+            if let Some(src) = self.pdf_path(p) {
+                let name = format!("pdfs/{}.pdf", p.key);
+                zip.start_file(name.as_str(), stored)?;
+                std::io::copy(&mut BufReader::new(File::open(&src).with_context(|| format!("reading {}", src.display()))?), &mut zip)?;
+                r.pdf = Some(name);
+                pdfs += 1;
+            }
+            if let Ok(text) = std::fs::read(self.text_path(&p.key)) {
+                let name = format!("text/{}.md", p.key);
+                zip.start_file(name.as_str(), deflated)?;
+                zip.write_all(&text)?;
+                r.text = Some(name);
+            }
+            zip.start_file(format!("papers/{}.json", p.key), deflated)?;
+            zip.write_all(&serde_json::to_vec_pretty(&r)?)?;
+        }
+        zip.finish()?.flush()?;
+        Ok(pdfs)
+    }
+
+    fn record(&self, p: &Paper, by_id: &HashMap<i64, &Paper>, personal: bool) -> Result<Record> {
+        let links = self
+            .db
+            .links_of(p.id)?
+            .into_iter()
+            .filter(|l| l.outgoing)
+            .map(|l| LinkTo { doi: by_id.get(&l.other_id).and_then(|o| o.doi.clone()), key: l.other_key, relation: l.relation, note: l.note })
+            .collect();
+        let references = if self.db.refs_fetched(p.id)? { Some(self.db.refs_of(p.id)?.into_iter().map(|r| Ref { doi: r.doi, text: r.text }).collect()) } else { None };
+        let mut r = Record {
+            key: p.key.clone(),
+            doi: p.doi.clone(),
+            title: p.title.clone(),
+            authors: p.authors.clone(),
+            year: p.year,
+            venue: p.venue.clone(),
+            abstract_: p.abstract_.clone(),
+            url: p.url.clone(),
+            source: p.source.clone(),
+            added_at: p.added_at,
+            summary: p.summary.clone(),
+            earlier_readings: self.db.summary_versions(p.id)?.into_iter().map(|v| Earlier { created_at: v.created_at, summary: v.summary }).collect(),
+            tags: self.db.tags_with_origin(p.id)?.into_iter().map(|(tag, by_claude)| Tag { tag, by_claude }).collect(),
+            collections: p.collections.clone(),
+            links,
+            references,
+            ..Record::default()
+        };
+        if personal {
+            r.starred = p.starred;
+            r.read_state = p.read_state;
+            r.notes = p.user_notes.clone();
+            r.highlights = self.db.highlights_of(p.id)?.into_iter().map(|h| Mark { page: h.page, quote: h.quote, comment: h.comment, created_at: h.created_at }).collect();
+        }
+        Ok(r)
+    }
+
+    /// Bring the papers of a `.papyrus` file into this library. A paper already here (same
+    /// DOI, same PDF, or same title and year) gains what the file adds; nothing is overwritten.
+    /// New papers keep Claude's reading, so they need no reading again.
+    pub fn import_archive(&self, path: &Path) -> Result<ImportReport> {
+        let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|_| anyhow!("{} is not a Papyrus export", path.display()))?;
+        let manifest: Manifest = {
+            let mut s = String::new();
+            zip.by_name("manifest.json").map_err(|_| anyhow!("{} is not a Papyrus export (it has no manifest)", path.display()))?.read_to_string(&mut s)?;
+            serde_json::from_str(&s).context("reading the export's manifest")?
+        };
+        ensure!(manifest.format == FORMAT, "{} is not a Papyrus export", path.display());
+        if manifest.version > VERSION {
+            bail!("This file was made by a newer Papyrus (format {}). Update Papyrus to import it.", manifest.version);
+        }
+        let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.into_owned())).filter(|n| n.starts_with("papers/") && n.ends_with(".json")).collect();
+
+        let mut report = ImportReport::default();
+        let mut records: Vec<Record> = Vec::new();
+        for name in names {
+            let mut s = String::new();
+            match zip.by_name(&name).map_err(anyhow::Error::from).and_then(|mut f| Ok(f.read_to_string(&mut s)?)).and_then(|_| Ok(serde_json::from_str::<Record>(&s)?)) {
+                Ok(r) => records.push(r),
+                Err(e) => report.errors.push(format!("{name}: {e:#}")),
+            }
+        }
+        self.backfill_hashes()?;
+
+        // First decide where each paper goes: onto a paper already here, or in as a new one
+        // under a key free in this library. Records are then put in this library's terms
+        // (`[[key]]` naming the keys papers have here) before anything is compared or written.
+        let mut plans: Vec<Option<(Option<i64>, String)>> = Vec::with_capacity(records.len());
+        let mut reserved: HashSet<String> = HashSet::new();
+        for r in &records {
+            let plan = (|| {
+                let pdf = r.pdf.as_deref().map(|name| read_entry(&mut zip, name)).transpose()?;
+                Ok::<_, anyhow::Error>(match self.find_match(r, pdf.as_deref())? {
+                    Some(id) => (Some(id), self.db.paper(id)?.key),
+                    None => {
+                        let key = self.fresh_key(&safe_key(&r.key), &reserved)?;
+                        reserved.insert(key.clone());
+                        (None, key)
+                    }
+                })
+            })();
+            match plan {
+                Ok(p) => plans.push(Some(p)),
+                Err(e) => {
+                    report.errors.push(format!("{} ({}): {e:#}", r.title, r.key));
+                    plans.push(None);
+                }
+            }
+        }
+        let renamed: HashMap<String, String> =
+            records.iter().zip(&plans).filter_map(|(r, plan)| plan.as_ref().filter(|(_, key)| key != &r.key).map(|(_, key)| (r.key.clone(), key.clone()))).collect();
+        if !renamed.is_empty() {
+            for r in &mut records {
+                r.rename_links(&renamed);
+            }
+        }
+
+        // Archive key → library paper.
+        let mut placed: HashMap<String, i64> = HashMap::new();
+        for (r, plan) in records.iter().zip(plans) {
+            let Some((existing, key)) = plan else { continue };
+            let res = (|| {
+                let pdf = r.pdf.as_deref().map(|name| read_entry(&mut zip, name)).transpose()?;
+                let text = r.text.as_deref().map(|name| read_entry(&mut zip, name)).transpose()?;
+                match existing {
+                    Some(id) => self.merge_record(id, r, pdf.as_deref(), text.as_deref()).map(|queued| (id, false, queued)),
+                    None => self.add_record(&key, r, pdf.as_deref(), text.as_deref()).map(|(id, queued)| (id, true, queued)),
+                }
+            })();
+            match res {
+                Ok((id, new, queued)) => {
+                    placed.insert(r.key.clone(), id);
+                    if new { report.added.push(id) } else { report.merged.push(id) }
+                    if queued {
+                        report.to_read.push(id);
+                    }
+                }
+                Err(e) => report.errors.push(format!("{} ({}): {e:#}", r.title, r.key)),
+            }
+        }
+
+        // Links, once every paper has its place.
+        let mut touched: HashSet<i64> = placed.values().copied().collect();
+        for r in &records {
+            let Some(&src) = placed.get(&r.key) else { continue };
+            for l in &r.links {
+                let dst = match placed.get(&l.key) {
+                    Some(&id) => Some(id),
+                    None => l.doi.as_deref().map(|d| self.db.find_by_doi(d)).transpose()?.flatten().map(|p| p.id),
+                };
+                if let Some(dst) = dst {
+                    self.db.add_link(src, dst, &l.relation, &l.note)?;
+                    touched.insert(dst);
+                }
+            }
+        }
+        for id in touched {
+            if let Ok(p) = self.db.paper(id) {
+                self.write_note(&p)?;
+            }
+        }
+        Ok(report)
+    }
+
+    fn find_match(&self, r: &Record, pdf: Option<&[u8]>) -> Result<Option<i64>> {
+        if let Some(d) = r.doi.as_deref().filter(|d| !d.is_empty())
+            && let Some(p) = self.db.find_by_doi(d)?
+        {
+            return Ok(Some(p.id));
+        }
+        if let Some(bytes) = pdf
+            && let Some(p) = self.db.find_by_hash(&content_hash(bytes))?
+        {
+            return Ok(Some(p.id));
+        }
+        let title = norm_title(&r.title);
+        if title.len() < 12 {
+            return Ok(None);
+        }
+        Ok(self.db.papers()?.into_iter().find(|p| p.year == r.year && norm_title(p.display_title()) == title && (p.doi.is_none() || r.doi.is_none())).map(|p| p.id))
+    }
+
+    /// A paper new to this library. Returns its id and whether it still needs reading.
+    fn add_record(&self, key: &str, r: &Record, pdf: Option<&[u8]>, text: Option<&[u8]>) -> Result<(i64, bool)> {
+        let key = key.to_string();
+        let queued = r.summary.is_none();
+        let rel = pdf.map(|_| format!("pdfs/{key}.pdf"));
+        if let (Some(rel), Some(bytes)) = (&rel, pdf) {
+            std::fs::write(self.root.join(rel), bytes)?;
+        }
+        let p = Paper {
+            key: key.clone(),
+            doi: r.doi.clone().filter(|d| !d.is_empty()),
+            title: r.title.clone(),
+            authors: r.authors.clone(),
+            year: r.year,
+            venue: r.venue.clone(),
+            abstract_: r.abstract_.clone(),
+            url: r.url.clone(),
+            pdf: rel.clone(),
+            source: r.source.clone(),
+            status: if queued { Status::Queued } else { Status::Ready },
+            summary: r.summary.clone(),
+            user_notes: r.notes.clone(),
+            starred: r.starred,
+            read_state: r.read_state,
+            ..Paper::default()
+        };
+        let res = self.db.transaction(|| {
+            let id = self.db.insert(&p)?;
+            if r.added_at > 0 {
+                self.db.set_added_at(id, r.added_at)?;
+            }
+            if let Some(bytes) = pdf {
+                self.db.set_pdf_hash(id, &content_hash(bytes))?;
+            }
+            self.add_parts(id, r, &[], &[])?;
+            if let Some(refs) = &r.references {
+                self.db.set_refs(id, &refs.iter().map(|x| Reference { doi: x.doi.clone(), text: x.text.clone(), in_library: None }).collect::<Vec<_>>())?;
+            }
+            Ok(id)
+        });
+        let id = match res {
+            Ok(id) => id,
+            Err(e) => {
+                if let Some(rel) = &rel {
+                    let _ = std::fs::remove_file(self.root.join(rel));
+                }
+                return Err(e);
+            }
+        };
+        if let Some(t) = text {
+            std::fs::write(self.text_path(&key), t)?;
+        }
+        Ok((id, queued))
+    }
+
+    /// Add what a record brings to a paper already here. Returns whether it now needs reading.
+    fn merge_record(&self, id: i64, r: &Record, pdf: Option<&[u8]>, text: Option<&[u8]>) -> Result<bool> {
+        let mut p = self.db.paper(id)?;
+        let marks: Vec<(usize, String)> = self.db.highlights_of(id)?.into_iter().map(|h| (h.page, h.quote)).collect();
+        let versions: Vec<Summary> = self.db.summary_versions(id)?.into_iter().map(|v| v.summary).collect();
+        let mut queued = false;
+        let mut wrote_pdf = None;
+        if self.pdf_path(&p).is_none()
+            && let Some(bytes) = pdf
+        {
+            let rel = format!("pdfs/{}.pdf", p.key);
+            std::fs::write(self.root.join(&rel), bytes)?;
+            p.pdf = Some(rel.clone());
+            wrote_pdf = Some((rel, content_hash(bytes)));
+        }
+        self.db.transaction(|| {
+            let mut changed = wrote_pdf.is_some();
+            match (&p.summary, &r.summary) {
+                (None, Some(s)) => {
+                    p.summary = Some(s.clone());
+                    p.status = Status::Ready;
+                    p.status_detail = None;
+                    changed = true;
+                }
+                // A different reading of the same paper is kept as an earlier one.
+                (Some(mine), Some(theirs)) if mine != theirs && !versions.contains(theirs) => self.db.push_summary_version(id, theirs)?,
+                _ => {}
+            }
+            if p.summary.is_none() && wrote_pdf.is_some() && matches!(p.status, Status::NeedsPdf | Status::Failed) {
+                p.status = Status::Queued;
+                queued = true;
+            }
+            if changed {
+                self.db.update(&p)?;
+            }
+            if let Some((_, hash)) = &wrote_pdf {
+                self.db.set_pdf_hash(id, hash)?;
+            }
+            if r.starred && !p.starred {
+                self.db.set_starred(id, true)?;
+            }
+            if rank(r.read_state) > rank(p.read_state) {
+                self.db.set_read_state(id, r.read_state)?;
+            }
+            let notes = r.notes.trim();
+            if !notes.is_empty() && !p.user_notes.contains(notes) {
+                let merged = if p.user_notes.trim().is_empty() { notes.to_string() } else { format!("{}\n\n---\n\n{notes}", p.user_notes.trim_end()) };
+                self.db.set_user_notes(id, &merged)?;
+            }
+            self.add_parts(id, r, &marks, &versions)?;
+            if let Some(refs) = r.references.as_ref().filter(|_| !self.db.refs_fetched(id).unwrap_or(true)) {
+                self.db.set_refs(id, &refs.iter().map(|x| Reference { doi: x.doi.clone(), text: x.text.clone(), in_library: None }).collect::<Vec<_>>())?;
+            }
+            Ok(())
+        })
+        .inspect_err(|_| {
+            if let Some((rel, _)) = &wrote_pdf {
+                let _ = std::fs::remove_file(self.root.join(rel));
+            }
+        })?;
+        if let Some(t) = text {
+            let path = self.text_path(&p.key);
+            if !path.exists() {
+                std::fs::write(path, t)?;
+            }
+        }
+        Ok(queued)
+    }
+
+    /// Tags, collections, highlights and earlier readings a record adds, skipping the
+    /// highlights and readings the paper has already.
+    fn add_parts(&self, id: i64, r: &Record, marks: &[(usize, String)], versions: &[Summary]) -> Result<()> {
+        for t in &r.tags {
+            self.db.add_tag(id, &t.tag, t.by_claude)?;
+        }
+        for name in r.collections.iter().filter(|n| !n.trim().is_empty()) {
+            let cid = self.db.create_collection(name)?;
+            self.db.set_in_collection(id, cid, true)?;
+        }
+        for h in &r.highlights {
+            if !marks.iter().any(|(page, quote)| *page == h.page && quote.trim() == h.quote.trim()) {
+                self.db.add_highlight_at(id, h.page, &h.quote, &h.comment, if h.created_at > 0 { h.created_at } else { now() })?;
+            }
+        }
+        // Oldest first, so the history keeps its order.
+        for e in r.earlier_readings.iter().rev() {
+            if !versions.contains(&e.summary) {
+                let mut s = e.summary.clone();
+                if s.generated_at == 0 {
+                    s.generated_at = e.created_at;
+                }
+                self.db.push_summary_version(id, &s)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A key for a new paper that neither this library nor the import has taken.
+    fn fresh_key(&self, base: &str, reserved: &HashSet<String>) -> Result<String> {
+        let free = |k: &str| -> Result<bool> { Ok(!reserved.contains(k) && !self.db.key_taken(k)?) };
+        if free(base)? {
+            return Ok(base.to_string());
+        }
+        for c in 'b'..='z' {
+            let k = format!("{base}{c}");
+            if free(&k)? {
+                return Ok(k);
+            }
+        }
+        (2..).map(|n| format!("{base}-{n}")).find_map(|k| free(&k).map(|ok| ok.then_some(k)).transpose()).expect("an endless range")
+    }
+}
+
+impl Record {
+    /// Point `[[old]]` in the reading and notes (and the reading's related papers) at `new`.
+    fn rename_links(&mut self, renamed: &HashMap<String, String>) {
+        let rename = |s: &mut Summary| {
+            if let Ok(mut v) = serde_json::to_value(&*s) {
+                rename_in_value(&mut v, renamed);
+                if let Ok(new) = serde_json::from_value(v) {
+                    *s = new;
+                }
+            }
+        };
+        if let Some(s) = &mut self.summary {
+            rename(s);
+        }
+        for e in &mut self.earlier_readings {
+            rename(&mut e.summary);
+        }
+        self.notes = rename_wikilinks(&self.notes, renamed);
+    }
+}
+
+fn read_entry<R: Read + std::io::Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<Vec<u8>> {
+    let mut f = zip.by_name(name).map_err(|_| anyhow!("the export lists {name} but doesn't hold it"))?;
+    let mut buf = Vec::with_capacity(f.size() as usize);
+    f.read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+fn rank(s: ReadState) -> u8 {
+    match s {
+        ReadState::None => 0,
+        ReadState::ToRead => 1,
+        ReadState::Reading => 2,
+        ReadState::Read => 3,
+    }
+}
+
+fn norm_title(t: &str) -> String {
+    t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Rename the keys inside `[[key]]` and `[[key|label]]`, each link once (so renames that
+/// chain, a → b and b → c, don't run into each other).
+fn rename_wikilinks(text: &str, renamed: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("[[") {
+        out.push_str(&rest[..i + 2]);
+        rest = &rest[i + 2..];
+        let end = rest.find([']', '|']).unwrap_or(rest.len());
+        let key = &rest[..end];
+        out.push_str(renamed.get(key).map_or(key, String::as_str));
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn rename_in_value(v: &mut Value, renamed: &HashMap<String, String>) {
+    match v {
+        Value::String(s) => *s = rename_wikilinks(s, renamed),
+        Value::Array(a) => a.iter_mut().for_each(|x| rename_in_value(x, renamed)),
+        Value::Object(o) => {
+            // `related[].key` names a paper directly.
+            if o.contains_key("relation")
+                && let Some(Value::String(k)) = o.get_mut("key")
+                && let Some(new) = renamed.get(k.as_str())
+            {
+                *k = new.clone();
+            }
+            o.values_mut().for_each(|x| rename_in_value(x, renamed));
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+    use crate::library::Config;
+    use crate::model::{Finding, Link, Related};
+
+    /// A library in a temporary folder, without touching the person's settings.
+    fn lib(name: &str) -> Library {
+        let root = std::env::temp_dir().join(format!("papyrus-archive-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["notes", "pdfs", "text", "comparisons", "inbox", ".papyrus"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let db = Db::open(&root.join(".papyrus/library.db")).unwrap();
+        Library { root, db, config: Config::default() }
+    }
+
+    fn summary(tldr: &str, related: &str) -> Summary {
+        Summary {
+            tldr: tldr.into(),
+            key_findings: vec![Finding { finding: format!("Builds on [[{related}]]."), evidence: String::new() }],
+            related: vec![Related { key: related.into(), relation: "extends".into(), note: String::new() }],
+            generated_at: 100,
+            ..Summary::default()
+        }
+    }
+
+    fn paper(l: &Library, key: &str, doi: &str, title: &str, s: Option<Summary>) -> i64 {
+        let rel = format!("pdfs/{key}.pdf");
+        std::fs::write(l.root.join(&rel), format!("%PDF-1.4 {key} {doi}")).unwrap();
+        std::fs::write(l.text_path(key), format!("full text of {key}")).unwrap();
+        let p = Paper { key: key.into(), doi: Some(doi.into()), title: title.into(), year: Some(2014), pdf: Some(rel), status: if s.is_some() { Status::Ready } else { Status::NeedsPdf }, summary: s, ..Paper::default() };
+        l.db.insert(&p).unwrap()
+    }
+
+    #[test]
+    fn a_library_round_trips_and_a_second_import_only_merges() {
+        let a = lib("a");
+        let love = paper(&a, "love2014moderated", "10.1186/s13059-014-0550-8", "Moderated estimation of fold change", Some(summary("DESeq2.", "anders2010differential")));
+        let anders = paper(&a, "anders2010differential", "10.1186/gb-2010-11-10-r106", "Differential expression analysis for sequence count data", Some(summary("DESeq.", "love2014moderated")));
+        a.db.add_tag(love, "rna-seq", false).unwrap();
+        a.db.set_auto_tags(love, &["shrinkage".into()]).unwrap();
+        let c = a.db.create_collection("Thesis").unwrap();
+        a.db.set_in_collection(love, c, true).unwrap();
+        a.db.set_links_from(love, &[Link { src: love, dst: anders, relation: "extends".into(), note: "same group".into() }]).unwrap();
+        a.db.set_user_notes(love, "Use for chapter 2, see [[anders2010differential]].").unwrap();
+        a.db.add_highlight(love, 3, "shrunken LFCs", "key idea").unwrap();
+        a.db.set_starred(love, true).unwrap();
+        a.db.set_read_state(love, ReadState::Read).unwrap();
+        a.db.push_summary_version(love, &summary("An older reading.", "anders2010differential")).unwrap();
+
+        let out = a.root.join("all.papyrus");
+        let rep = a.export_archive(None, &out, true).unwrap();
+        assert_eq!((rep.papers, rep.pdfs), (2, 2));
+
+        // Into a library that already holds a different paper under one of the keys.
+        let b = lib("b");
+        paper(&b, "anders2010differential", "10.1000/other", "Some other paper entirely", None);
+        let r = b.import_archive(&out).unwrap();
+        assert_eq!((r.added.len(), r.merged.len(), r.to_read.len(), r.errors.len()), (2, 0, 0, 0), "{:?}", r.errors);
+        let l2 = b.db.find_by_doi("10.1186/s13059-014-0550-8").unwrap().unwrap();
+        let a2 = b.db.find_by_doi("10.1186/gb-2010-11-10-r106").unwrap().unwrap();
+        assert_ne!(a2.key, "anders2010differential", "the taken key is not reused");
+        assert_eq!(l2.status, Status::Ready);
+        assert_eq!(l2.summary.as_ref().unwrap().tldr, "DESeq2.");
+        assert!(l2.summary.as_ref().unwrap().key_findings[0].finding.contains(&format!("[[{}]]", a2.key)), "wikilinks follow the new key");
+        assert_eq!(l2.summary.as_ref().unwrap().related[0].key, a2.key);
+        assert!(l2.user_notes.contains(&format!("[[{}]]", a2.key)));
+        assert!(l2.starred);
+        assert_eq!(l2.read_state, ReadState::Read);
+        assert_eq!(b.db.tags_with_origin(l2.id).unwrap(), vec![("rna-seq".to_string(), false), ("shrinkage".to_string(), true)]);
+        assert_eq!(l2.collections, vec!["Thesis".to_string()]);
+        assert_eq!(b.db.highlights_of(l2.id).unwrap().len(), 1);
+        assert_eq!(b.db.summary_versions(l2.id).unwrap().len(), 1);
+        assert!(b.db.links_of(l2.id).unwrap().iter().any(|x| x.other_id == a2.id && x.outgoing && x.note == "same group"));
+        assert!(b.pdf_path(&l2).is_some());
+        assert_eq!(std::fs::read_to_string(b.text_path(&l2.key)).unwrap(), "full text of love2014moderated");
+
+        // Importing the same file again adds nothing twice.
+        let r = b.import_archive(&out).unwrap();
+        assert_eq!((r.added.len(), r.merged.len()), (0, 2));
+        assert_eq!(b.db.papers().unwrap().len(), 3);
+        let l3 = b.db.paper(l2.id).unwrap();
+        assert_eq!(l3.user_notes, l2.user_notes);
+        assert_eq!(b.db.highlights_of(l2.id).unwrap().len(), 1);
+        assert_eq!(b.db.summary_versions(l2.id).unwrap().len(), 1);
+
+        for l in [a, b] {
+            let _ = std::fs::remove_dir_all(&l.root);
+        }
+    }
+
+    #[test]
+    fn papers_only_leaves_personal_things_out_and_merging_keeps_both_readings() {
+        let a = lib("c");
+        let id = paper(&a, "smith2020x", "10.1/x", "A paper about something long enough", Some(summary("Theirs.", "none")));
+        a.db.set_user_notes(id, "private").unwrap();
+        a.db.add_highlight(id, 0, "q", "c").unwrap();
+        a.db.set_starred(id, true).unwrap();
+        let out = a.root.join("shared.papyrus");
+        a.export_archive(Some(&[id]), &out, false).unwrap();
+
+        let b = lib("d");
+        let mine = paper(&b, "smith2020x", "10.1/x", "A paper about something long enough", Some(summary("Mine.", "none")));
+        b.db.set_user_notes(mine, "my notes").unwrap();
+        let r = b.import_archive(&out).unwrap();
+        assert_eq!((r.added.len(), r.merged.len()), (0, 1));
+        let p = b.db.paper(mine).unwrap();
+        assert_eq!(p.summary.unwrap().tldr, "Mine.", "nothing is overwritten");
+        assert_eq!(b.db.summary_versions(mine).unwrap()[0].summary.tldr, "Theirs.", "their reading is kept as an earlier one");
+        assert_eq!(p.user_notes, "my notes");
+        assert!(!p.starred);
+        assert!(b.db.highlights_of(mine).unwrap().is_empty());
+
+        // Not an export at all.
+        std::fs::write(b.root.join("bad.papyrus"), b"not a zip").unwrap();
+        assert!(b.import_archive(&b.root.join("bad.papyrus")).unwrap_err().to_string().contains("not a Papyrus export"));
+        for l in [a, b] {
+            let _ = std::fs::remove_dir_all(&l.root);
+        }
+    }
+
+    #[test]
+    fn wikilinks_are_renamed_once() {
+        let m: HashMap<String, String> = [("smith".to_string(), "smithb".to_string()), ("smithb".to_string(), "smithbb".to_string())].into();
+        assert_eq!(rename_wikilinks("see [[smith]], [[smithb|the other]] and [[jones]]", &m), "see [[smithb]], [[smithbb|the other]] and [[jones]]");
+        assert_eq!(rename_wikilinks("no links [[", &m), "no links [[");
+    }
+
+    #[test]
+    fn keys_from_a_file_cannot_leave_the_library() {
+        assert_eq!(safe_key("../../etc/passwd"), "etcpasswd");
+        assert_eq!(safe_key(""), "paper");
+        assert_eq!(safe_key("love2014moderated"), "love2014moderated");
+    }
+}
