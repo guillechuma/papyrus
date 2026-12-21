@@ -446,6 +446,40 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
     };
     match p.status {
         Status::Ready => None,
+        Status::Unread => {
+            let source = if p.pdf.is_some() {
+                "Its PDF is here."
+            } else if p.doi.is_some() || p.url.is_some() {
+                "Papyrus fetches an open-access PDF first."
+            } else {
+                "It has no PDF yet: drop one on this window, or choose it."
+            };
+            let mut buttons = row().w_full().gap(8.0).flex_wrap().items_center().child(
+                Button::new(format!("{}  Read with Claude", g::BULB))
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Regular)
+                    .on_press(move |s: &mut App| s.send(Cmd::Read(vec![id])))
+                    .build(k)
+                    .key("read-now"),
+            );
+            if p.pdf.is_none() {
+                buttons = buttons.child(choose_pdf("Choose the PDF…", ButtonVariant::Outline));
+            }
+            Some(
+                col()
+                    .w_full()
+                    .gap(10.0)
+                    .px(18.0)
+                    .py(16.0)
+                    .radius(k.radius.lg)
+                    .fill(c.layer_01)
+                    .border(1.0, c.border_weak)
+                    .child(row().gap(8.0).items_center().child(icon(g::SQUARE_O, 13.0, c.text_muted, k)).child(text("Not read yet").font(k.ty.ui_medium).color(c.text_strong)))
+                    .child(text(format!("Imported with its details only. Claude reads it when you ask. {source}")).font(k.ty.ui).color(c.text_muted).wrap())
+                    .child(buttons)
+                    .key("unread"),
+            )
+        }
         Status::NeedsPdf => {
             let detail = p.status_detail.clone().unwrap_or_default();
             let tried: Vec<(String, String)> = detail.lines().skip(1).filter(|l| !l.trim().is_empty()).map(short_reason).collect();

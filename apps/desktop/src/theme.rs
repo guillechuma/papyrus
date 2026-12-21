@@ -139,6 +139,7 @@ pub fn status_look(s: Status, k: &Kit) -> (Color, &'static str) {
         Status::Fetching => (k.c.info.icon, g::DOWNLOAD),
         Status::Extracting => (k.c.info.icon, g::FILE_TEXT),
         Status::Summarizing => (k.c.text_accent, g::BULB),
+        Status::Unread => (k.c.text_faint, g::SQUARE_O),
     }
 }
 

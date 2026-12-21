@@ -142,6 +142,12 @@ static SCENES: &[(&str, fn(&mut App))] = &[
     ("notes", |s| { ready(s); s.tab = Tab::Notes; }),
     ("pdf", |s| { ready(s); s.tab = Tab::Pdf; }),
     ("reading", |s| { ready(s); s.tab = Tab::Results; s.reading = true; }),
+    ("unread", |s| {
+        s.set_filter(Filter::Unread);
+        if let Some(id) = s.visible().first().map(|p| p.id) {
+            s.select(id);
+        }
+    }),
     ("reading-pdf", |s| { ready(s); s.tab = Tab::Pdf; s.reading = true; }),
     ("ask", |s| s.page = Page::Ask),
     ("tags", |s| s.page = Page::Tags),

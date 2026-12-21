@@ -35,7 +35,9 @@ Around the reading:
 - **Coming from Zotero, Mendeley or EndNote.** Import a BibTeX (`.bib`) or RIS (`.ris`) export.
   PDFs come from the file paths in it when they are on this computer, otherwise they are
   fetched by DOI or arXiv id. Keywords become tags. Papers already in the library only gain
-  tags.
+  tags. Imported papers are marked **Not read yet**: Claude reads one when you press
+  *Read with Claude* on it, or all of them with *Read all* in the sidebar's "Not read yet"
+  view. An import never spends Claude time on its own.
 - **Reading mode.** Press F (or the expand button) to show the open paper alone, full screen;
   Esc brings back the sidebar and list.
 
@@ -55,7 +57,7 @@ cargo run --release -p papyrus-cli -- add 10.1186/s13059-014-0550-8 arXiv:1303.3
 
 The CLI (`papyrus-cli help`) also has `list`, `show <key>`, `ask`, `bib`, `reread <key> [model] [effort]`,
 `mark <key> to-read|reading|read`, `refs <key>`, `compare <k1> <k2>… [-- focus]`,
-`import <folder>`, `import <file.papyrus|file.bib|file.ris>`,
+`import <folder>`, `import <file.papyrus|file.bib|file.ris>`, `read [key…]`,
 `export <file.papyrus> [keys…] [--papers-only]` and `feed add <words>|check|list`.
 
 Requires [Claude Code](https://claude.com/claude-code) (`claude`) logged in. Papyrus runs it

@@ -8,6 +8,8 @@
 //! papyrus-cli ask <question>                ask the library
 //! papyrus-cli tags                          tags by use
 //! papyrus-cli retry <key>                   process a paper again
+//! papyrus-cli read [key…]                   have Claude read imported papers (all unread ones
+//!                                           without keys)
 //! papyrus-cli notes                         rewrite every note
 //! papyrus-cli bib [key…]                    BibTeX for the given papers, or all
 //! papyrus-cli reread <key> [model] [effort] read again from the saved text
@@ -30,7 +32,7 @@ use anyhow::{Result, bail};
 use papyrus_core::{Library, Status, default_root};
 
 fn usage() -> ! {
-    eprintln!("usage: papyrus-cli <add|list|show|search|ask|tags|retry|notes|bib|reread|mark|refs|compare|import|export|feed> [args]\nlibrary: {}", default_root().display());
+    eprintln!("usage: papyrus-cli <add|list|show|search|ask|tags|retry|notes|bib|reread|mark|refs|compare|import|export|read|feed> [args]\nlibrary: {}", default_root().display());
     std::process::exit(2)
 }
 
@@ -146,7 +148,20 @@ fn main() -> Result<()> {
                 eprintln!("  skipped {e}");
             }
             println!("{}", r.line());
-            for id in r.to_read {
+            if !r.unread.is_empty() {
+                println!("Read them with `papyrus-cli read` (all) or `papyrus-cli read <key>…`.");
+            }
+        }
+        "read" => {
+            let ids = if rest.is_empty() {
+                lib.db.papers()?.into_iter().rev().filter(|p| p.status == Status::Unread).map(|p| p.id).collect()
+            } else {
+                rest.iter().map(|k| by_key(&lib, k).map(|p| p.id)).collect::<Result<Vec<_>>>()?
+            };
+            if ids.is_empty() {
+                println!("Every paper has been read.");
+            }
+            for id in ids {
                 process(&lib, id)?;
             }
         }

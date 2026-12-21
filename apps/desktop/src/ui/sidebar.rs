@@ -32,6 +32,7 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
     let count = |f: &dyn Fn(&papyrus_core::Paper) -> bool| papers.iter().filter(|p| f(p)).count();
     let busy = count(&|p| p.status.busy() || p.status == Status::Failed);
     let needs = count(&|p| p.status == Status::NeedsPdf);
+    let unread = count(&|p| p.status == Status::Unread);
     let starred = count(&|p| p.starred);
 
     let mut sb = Sidebar::new()
@@ -72,6 +73,9 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
     }
     if needs > 0 || s.filter == Filter::NeedsPdf {
         sb = sb.header(nav("Needs PDF", g::PDF, Some(needs), lib && s.filter == Filter::NeedsPdf, k).on_select(|s: &mut App, _| s.set_filter(Filter::NeedsPdf)).build(k).key("nav-needs"));
+    }
+    if unread > 0 || s.filter == Filter::Unread {
+        sb = sb.header(nav("Not read yet", g::SQUARE_O, Some(unread), lib && s.filter == Filter::Unread, k).on_select(|s: &mut App, _| s.set_filter(Filter::Unread)).build(k).key("nav-unread"));
     }
 
     // Your reading pile.

@@ -62,7 +62,7 @@ fn drop_veil(s: &App, k: &Kit) -> Option<El> {
     if !s.drop_hover {
         return None;
     }
-    let attach = s.selected_paper().is_some_and(|p| matches!(p.status, Status::NeedsPdf | Status::Failed));
+    let attach = s.selected_paper().is_some_and(|p| matches!(p.status, Status::NeedsPdf | Status::Failed) || p.status == Status::Unread && p.pdf.is_none());
     let msg = if attach { "Drop the PDF to attach it to this paper" } else { "Drop PDFs, a Papyrus export, or a BibTeX or RIS file" };
     Some(
         col()
@@ -125,7 +125,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let mut root = root
         .on_drop_files(|s: &mut App, paths: &[std::path::PathBuf], _: &mut Tx| {
             s.drop_hover = false;
-            let target = s.selected_paper().filter(|p| matches!(p.status, Status::NeedsPdf | Status::Failed)).map(|p| p.id);
+            let target = s.selected_paper().filter(|p| matches!(p.status, Status::NeedsPdf | Status::Failed) || p.status == Status::Unread && p.pdf.is_none()).map(|p| p.id);
             match (target, paths) {
                 (Some(id), [one]) if one.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) => s.send(Cmd::AttachPdf(id, one.clone())),
                 _ => s.add_files(paths),

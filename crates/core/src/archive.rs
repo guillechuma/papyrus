@@ -119,8 +119,9 @@ pub struct ImportReport {
     pub added: Vec<i64>,
     /// Papers already in it that the import added to.
     pub merged: Vec<i64>,
-    /// Papers that still need Claude to read them (they came without a reading).
-    pub to_read: Vec<i64>,
+    /// Papers that came without a reading: they wait, unread, until the person asks Claude to
+    /// read them. An import never starts a reading itself.
+    pub unread: Vec<i64>,
     /// Records that could not be imported, with why.
     pub errors: Vec<String>,
 }
@@ -133,8 +134,8 @@ impl ImportReport {
         if !self.merged.is_empty() {
             s.push_str(&format!(", merged {} already here", n(self.merged.len())));
         }
-        if !self.to_read.is_empty() {
-            s.push_str(&format!("; {} to read", self.to_read.len()));
+        if !self.unread.is_empty() {
+            s.push_str(&format!("; {} not read yet", self.unread.len()));
         }
         if !self.errors.is_empty() {
             s.push_str(&format!("; {} could not be imported", self.errors.len()));
@@ -320,11 +321,11 @@ impl Library {
                 }
             })();
             match res {
-                Ok((id, new, queued)) => {
+                Ok((id, new, unread)) => {
                     placed.insert(r.key.clone(), id);
                     if new { report.added.push(id) } else { report.merged.push(id) }
-                    if queued {
-                        report.to_read.push(id);
+                    if unread {
+                        report.unread.push(id);
                     }
                 }
                 Err(e) => report.errors.push(format!("{} ({}): {e:#}", r.title, r.key)),
@@ -372,10 +373,10 @@ impl Library {
         Ok(self.db.papers()?.into_iter().find(|p| p.year == r.year && norm_title(p.display_title()) == title && (p.doi.is_none() || r.doi.is_none())).map(|p| p.id))
     }
 
-    /// A paper new to this library. Returns its id and whether it still needs reading.
+    /// A paper new to this library. Returns its id and whether it waits to be read.
     fn add_record(&self, key: &str, r: &Record, pdf: Option<&[u8]>, text: Option<&[u8]>) -> Result<(i64, bool)> {
         let key = key.to_string();
-        let queued = r.summary.is_none();
+        let unread = r.summary.is_none();
         let rel = pdf.map(|_| format!("pdfs/{key}.pdf"));
         if let (Some(rel), Some(bytes)) = (&rel, pdf) {
             std::fs::write(self.root.join(rel), bytes)?;
@@ -391,7 +392,7 @@ impl Library {
             url: r.url.clone(),
             pdf: rel.clone(),
             source: r.source.clone(),
-            status: if queued { Status::Queued } else { Status::Ready },
+            status: if unread { Status::Unread } else { Status::Ready },
             summary: r.summary.clone(),
             user_notes: r.notes.clone(),
             starred: r.starred,
@@ -424,15 +425,15 @@ impl Library {
         if let Some(t) = text {
             std::fs::write(self.text_path(&key), t)?;
         }
-        Ok((id, queued))
+        Ok((id, unread))
     }
 
-    /// Add what a record brings to a paper already here. Returns whether it now needs reading.
+    /// Add what a record brings to a paper already here. Returns whether it now waits to be read.
     fn merge_record(&self, id: i64, r: &Record, pdf: Option<&[u8]>, text: Option<&[u8]>) -> Result<bool> {
         let mut p = self.db.paper(id)?;
         let marks: Vec<(usize, String)> = self.db.highlights_of(id)?.into_iter().map(|h| (h.page, h.quote)).collect();
         let versions: Vec<Summary> = self.db.summary_versions(id)?.into_iter().map(|v| v.summary).collect();
-        let mut queued = false;
+        let mut unread = false;
         let mut wrote_pdf = None;
         if self.pdf_path(&p).is_none()
             && let Some(bytes) = pdf
@@ -456,8 +457,9 @@ impl Library {
                 _ => {}
             }
             if p.summary.is_none() && wrote_pdf.is_some() && matches!(p.status, Status::NeedsPdf | Status::Failed) {
-                p.status = Status::Queued;
-                queued = true;
+                p.status = Status::Unread;
+                p.status_detail = None;
+                unread = true;
             }
             if changed {
                 self.db.update(&p)?;
@@ -493,7 +495,7 @@ impl Library {
                 std::fs::write(path, t)?;
             }
         }
-        Ok(queued)
+        Ok(unread)
     }
 
     /// Tags, collections, highlights and earlier readings a record adds, skipping the
@@ -676,7 +678,7 @@ mod tests {
         let b = lib("b");
         paper(&b, "anders2010differential", "10.1000/other", "Some other paper entirely", None);
         let r = b.import_archive(&out).unwrap();
-        assert_eq!((r.added.len(), r.merged.len(), r.to_read.len(), r.errors.len()), (2, 0, 0, 0), "{:?}", r.errors);
+        assert_eq!((r.added.len(), r.merged.len(), r.unread.len(), r.errors.len()), (2, 0, 0, 0), "{:?}", r.errors);
         let l2 = b.db.find_by_doi("10.1186/s13059-014-0550-8").unwrap().unwrap();
         let a2 = b.db.find_by_doi("10.1186/gb-2010-11-10-r106").unwrap().unwrap();
         assert_ne!(a2.key, "anders2010differential", "the taken key is not reused");

@@ -5,6 +5,9 @@
 //! to one on this computer (Zotero's and Mendeley's `file` field, RIS `L1`), otherwise by its
 //! arXiv id, DOI or link. Keywords become tags. An entry with none of those is kept with its
 //! details, waiting for its PDF.
+//!
+//! Nothing is read: imported papers are marked "not read yet", and Claude reads one only when
+//! the person asks (a large Zotero library would otherwise cost hours of reading at once).
 
 use crate::archive::ImportReport;
 use crate::fetch::{find_arxiv, find_doi};
@@ -389,7 +392,8 @@ fn local_pdf(files: &[String], base: &Path) -> Option<PathBuf> {
 }
 
 impl Library {
-    /// Import a BibTeX or RIS file. New papers are queued to be fetched and read.
+    /// Import a BibTeX or RIS file. New papers wait, unread, until the person asks for them to
+    /// be read.
     pub fn import_references(&self, path: &Path) -> Result<ImportReport> {
         let src = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let src = String::from_utf8_lossy(&src);
@@ -423,7 +427,8 @@ impl Library {
             self.tag(p.id, e)?;
             if let Some(pdf) = pdf.filter(|_| matches!(p.status, Status::NeedsPdf | Status::Failed)) {
                 self.attach_pdf(p.id, &pdf)?;
-                report.to_read.push(p.id);
+                self.db.set_status(p.id, Status::Unread, None)?;
+                report.unread.push(p.id);
             }
             report.merged.push(p.id);
             return Ok(());
@@ -483,9 +488,12 @@ impl Library {
         p.venue = p.venue.or_else(|| e.venue.clone());
         p.abstract_ = p.abstract_.or_else(|| e.abstract_.clone());
         p.url = p.url.or_else(|| e.url.clone());
+        p.status = Status::Unread;
         self.db.update(&p)?;
+        // Its real citation key now, not when it is read.
+        self.rekey(&mut p)?;
         report.added.push(id);
-        report.to_read.push(id);
+        report.unread.push(id);
         Ok(())
     }
 
@@ -603,12 +611,14 @@ mod tests {
         )
         .unwrap();
         let r = lib.import_file(&export.join("My Library.bib")).unwrap();
-        assert_eq!((r.added.len(), r.merged.len(), r.to_read.len(), r.errors.len()), (2, 1, 1, 1), "{:?}", r.errors);
+        assert_eq!((r.added.len(), r.merged.len(), r.unread.len(), r.errors.len()), (2, 1, 1, 1), "{:?}", r.errors);
         assert_eq!(r.merged, vec![have]);
         assert!(lib.db.tags_of(have).unwrap().contains(&"favourite".to_string()));
-        let local = lib.db.paper(r.to_read[0]).unwrap();
+        let local = lib.db.paper(r.unread[0]).unwrap();
+        assert_eq!(local.status, Status::Unread, "imports never start a reading");
         assert_eq!((local.title.as_str(), local.doi.as_deref(), local.year), ("A paper with a local PDF", Some("10.1234/local"), Some(2021)));
         assert_eq!(local.authors, vec!["Jane Doe"]);
+        assert_eq!(local.key, "doe2021paper");
         assert!(lib.pdf_path(&local).is_some());
         let book = lib.db.find_by_key("roe1950old").unwrap().unwrap();
         assert_eq!(book.status, Status::NeedsPdf);

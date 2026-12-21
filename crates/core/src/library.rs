@@ -325,7 +325,7 @@ impl Library {
 
     /// Give a paper its real citation key once its authors, year and title are known, moving
     /// its files along.
-    fn rekey(&self, p: &mut Paper) -> Result<()> {
+    pub(crate) fn rekey(&self, p: &mut Paper) -> Result<()> {
         if !p.key.starts_with("new") || p.title.is_empty() {
             return Ok(());
         }

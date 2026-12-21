@@ -173,6 +173,28 @@ pub fn list(s: &App, k: &Kit) -> El {
         let help = format!("Export the {} paper{} shown", ids.len(), if ids.len() == 1 { "" } else { "s" });
         heading.child(gbtn(g::SHARE, &help, k).on_press(move |s: &mut App, tx: &mut Tx| s.export(Some(ids.clone()), &name, tx)).key("export-shown"))
     };
+    // Imported papers wait for the person: read them all in one go from here.
+    let heading = if s.filter == crate::state::Filter::Unread && !papers.is_empty() {
+        let ids: Vec<i64> = papers.iter().map(|p| p.id).collect();
+        let n = ids.len();
+        col().w_full().gap(8.0).child(heading).child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(text(format!("Claude reads them one after another{}.", if n > 10 { ", which takes a while" } else { "" })).font(k.ty.small).color(c.text_muted).wrap().shrink().grow(1.0))
+                .child(
+                    Button::new(format!("Read all {n}"))
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut App| s.send(crate::worker::Cmd::Read(ids.clone())))
+                        .build(k)
+                        .key("read-all"),
+                ),
+        )
+    } else {
+        heading
+    };
     let rows: El = if papers.is_empty() { empty(s, k) } else { papers.iter().fold(col().w_full().gap(2.0), |acc, p| acc.child(paper_row(s, p, k))) };
     let mut pane = col()
         .key("list-pane")

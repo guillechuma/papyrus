@@ -14,6 +14,8 @@ pub enum Status {
     /// The record has metadata but no open-access full text was found.
     NeedsPdf,
     Failed,
+    /// Imported, waiting for the person to have Claude read it.
+    Unread,
 }
 
 impl Status {
@@ -26,6 +28,7 @@ impl Status {
             Status::Ready => "ready",
             Status::NeedsPdf => "needs-pdf",
             Status::Failed => "failed",
+            Status::Unread => "unread",
         }
     }
 
@@ -37,6 +40,7 @@ impl Status {
             "summarizing" => Status::Summarizing,
             "ready" => Status::Ready,
             "needs-pdf" => Status::NeedsPdf,
+            "unread" => Status::Unread,
             _ => Status::Failed,
         }
     }
@@ -50,6 +54,7 @@ impl Status {
             Status::Ready => "Ready",
             Status::NeedsPdf => "Needs PDF",
             Status::Failed => "Failed",
+            Status::Unread => "Not read yet",
         }
     }
 

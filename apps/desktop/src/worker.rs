@@ -100,10 +100,12 @@ pub enum Cmd {
     AddFromFeed(i64, String),
     DismissFeedItem(i64),
     MarkFeedsSeen,
+    /// Have Claude read papers that are waiting, unread.
+    Read(Vec<i64>),
     /// Write these papers (None: all) to a `.papyrus` file; `true` includes notes, highlights,
     /// stars and reading status.
     Export(Option<Vec<i64>>, PathBuf, bool),
-    /// Merge a `.papyrus` export, or add the papers of a BibTeX or RIS file.
+    /// Merge a `.papyrus` export, or add the papers of a BibTeX or RIS file. Nothing is read.
     Import(PathBuf),
 }
 
@@ -311,6 +313,13 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                                 send(Ev::Added(out));
                                 true
                             }
+                            Cmd::Read(ids) => {
+                                for id in ids {
+                                    lib.db.set_status(id, Status::Queued, None)?;
+                                    let _ = job_tx.send(Job::Process(id));
+                                }
+                                true
+                            }
                             Cmd::Retry(id) => {
                                 lib.db.set_status(id, Status::Queued, None)?;
                                 let _ = job_tx.send(Job::Process(id));
@@ -480,14 +489,11 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                                 let root = lib.root.clone();
                                 let ev = ev_tx.clone();
                                 let wake = wake.clone();
-                                let job_tx = job_tx.clone();
                                 let store = cmd_tx2.clone();
                                 std::thread::spawn(move || {
                                     match Library::open(&root).and_then(|l| l.import_file(&path)) {
                                         Ok(r) => {
-                                            for id in &r.to_read {
-                                                let _ = job_tx.send(Job::Process(*id));
-                                            }
+                                            // Nothing is read here: unread papers wait for the person.
                                             for e in &r.errors {
                                                 let _ = ev.send(Ev::Error(format!("Import: {e}")));
                                             }
