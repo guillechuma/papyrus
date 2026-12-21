@@ -30,7 +30,9 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
     let lib = s.page == Page::Library;
     let papers = &s.snap.papers;
     let count = |f: &dyn Fn(&papyrus_core::Paper) -> bool| papers.iter().filter(|p| f(p)).count();
-    let busy = count(&|p| p.status.busy() || p.status == Status::Failed);
+    let q = s.queue();
+    let failed = count(&|p| p.status == Status::Failed);
+    let busy = (q.waiting.len() + usize::from(q.running.is_some())).max(count(&|p| p.status.busy())) + failed;
     let needs = count(&|p| p.status == Status::NeedsPdf);
     let unread = count(&|p| p.status == Status::Unread);
     let starred = count(&|p| p.starred);
@@ -63,10 +65,10 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         });
 
     // Papers that need you show up only while there are some.
-    if busy > 0 || s.filter == Filter::InProgress {
+    if busy > 0 || s.page == Page::Queue {
         sb = sb.header(
-            nav("In progress", g::REFRESH, Some(busy), lib && s.filter == Filter::InProgress, k)
-                .on_select(|s: &mut App, _| s.set_filter(Filter::InProgress))
+            nav("Reading queue", g::QUEUE, Some(busy), s.page == Page::Queue, k)
+                .on_select(|s: &mut App, _| s.page = Page::Queue)
                 .build(k)
                 .key("nav-progress"),
         );

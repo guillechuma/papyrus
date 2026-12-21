@@ -38,6 +38,11 @@ Around the reading:
   tags. Imported papers are marked **Not read yet**: Claude reads one when you press
   *Read with Claude* on it, or all of them with *Read all* in the sidebar's "Not read yet"
   view. An import never spends Claude time on its own.
+- **Reading queue.** Claude reads one paper at a time. The Reading queue page (in the
+  sidebar, or click the status bar) shows the paper being read, how long it has taken and with
+  which model, and the papers waiting. Pause the queue, stop a reading, read a paper next, or
+  take papers out (they go back to Not read yet). Papers that couldn't be read are listed with
+  Try again, and the readings finished this session with their times.
 - **Page references.** Claude cites the PDF page for each finding, number and claim, as
   (p. 5). Click one to open the PDF at that page; in the Obsidian note it links into the PDF.
   Pages are checked against the PDF, so a page it doesn't have is dropped. Readings made

@@ -537,3 +537,152 @@ fn short_date(d: &str) -> String {
     let this_year = 1970 + papyrus_core::db::now() / 31_556_952;
     if y.parse::<i64>().ok() == Some(this_year) { format!("{day} {month}") } else { format!("{day} {month} {y}") }
 }
+
+/// The reading queue: the paper being read, those waiting, those that failed, and what was
+/// read this session.
+pub fn queue(s: &App, k: &Kit) -> El {
+    use crate::queue::{Outcome, duration};
+    let c = &k.c;
+    let q = s.queue();
+    let title = |id: i64| s.paper(id).map(|p| p.display_title().to_owned()).unwrap_or_else(|| "A removed paper".into());
+    // A paper's title, opening it.
+    let link = |id: i64, font| {
+        text(title(id)).font(font).color(c.text_base).truncate().shrink().min_w(0.0).cursor(rune::Cursor::Pointer).on_press(move |s: &mut App| {
+            s.set_filter(Filter::All);
+            s.select(id);
+        })
+    };
+    let heading = |label: String| text(label).font(k.ty.small_medium).color(c.text_faint);
+    let small = |label: String, variant: ButtonVariant| Button::new(label).variant(variant).control_size(ControlSize::Small);
+    let card = || col().w_full().gap(8.0).px(16.0).py(14.0).radius(k.radius.lg).fill(c.layer_01).border(1.0, c.border_weak);
+    let failed: Vec<&papyrus_core::Paper> = s.snap.papers.iter().filter(|p| p.status == papyrus_core::Status::Failed).collect();
+    let mut body = col().w_full().gap(22.0);
+
+    // Pause or go on.
+    let pending = q.waiting.len() + usize::from(q.running.is_some());
+    if pending > 0 || q.paused {
+        let what = match (q.running.is_some(), q.waiting.len()) {
+            (true, 0) => "Reading one paper.".to_string(),
+            (true, n) => format!("Reading one paper, {n} waiting."),
+            (false, n) => format!("{n} waiting."),
+        };
+        let line = if q.paused { format!("Paused. {what} The paper being read finishes; the rest wait until you resume.") } else { what };
+        let toggle = if q.paused {
+            small(format!("{}  Resume", g::PLAY), ButtonVariant::Contrast).on_press(|s: &mut App| s.send(Cmd::Pause(false))).build(k).key("queue-resume")
+        } else {
+            small(format!("{}  Pause", g::PAUSE), ButtonVariant::Outline).on_press(|s: &mut App| s.send(Cmd::Pause(true))).build(k).key("queue-pause")
+        };
+        body = body.child(row().w_full().gap(12.0).items_center().child(text(line).font(k.ty.ui).color(c.text_muted).wrap().shrink().grow(1.0)).child(toggle));
+    }
+
+    // Being read.
+    if let Some(r) = &q.running {
+        let id = r.id;
+        let status = s.paper(id).map(|p| p.status);
+        let msg = s.progress.get(&id).cloned().or_else(|| status.map(|st| st.label().to_string())).unwrap_or_default();
+        body = body.child(
+            col().w_full().gap(8.0).child(heading("Reading now".into())).child(
+                card().child(
+                    row()
+                        .w_full()
+                        .gap(10.0)
+                        .items_center()
+                        .child(Spinner::new().build(k))
+                        .child(
+                            col()
+                                .gap(3.0)
+                                .shrink()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(link(id, k.ty.ui_medium))
+                                .child(text(msg).font(k.ty.small).color(c.text_muted).wrap())
+                                .child(text(format!("{} · {}, {} effort", duration(r.started.elapsed()), r.model, r.effort)).font(k.ty.small).color(c.text_faint)),
+                        )
+                        .child(small(format!("{}  Stop", g::STOP), ButtonVariant::Outline).on_press(move |s: &mut App| s.send(Cmd::Stop(id))).build(k).key("queue-stop")),
+                ),
+            ),
+        );
+    }
+
+    // Waiting, in order.
+    if !q.waiting.is_empty() {
+        let mut rows = col().w_full().gap(2.0);
+        for (i, &id) in q.waiting.iter().enumerate() {
+            let mut r = row()
+                .w_full()
+                .h(34.0)
+                .gap(10.0)
+                .px(10.0)
+                .items_center()
+                .radius(k.radius.md)
+                .hover_fill(c.layer_01)
+                .child(text(format!("{}", i + 1)).font(k.ty.small).color(c.text_faint).w(22.0))
+                .child(link(id, k.ty.ui).grow(1.0));
+            if i > 0 {
+                r = r.child(gbtn(g::ARROW_UP, "Read next", k).on_press(move |s: &mut App| s.send(Cmd::ReadNext(id))));
+            }
+            rows = rows.child(r.child(gbtn(g::TIMES, "Don't read it", k).on_press(move |s: &mut App| s.send(Cmd::Unqueue(vec![id])))).key(format!("wait-{id}")));
+        }
+        let all = q.waiting.clone();
+        body = body.child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(row().w_full().items_center().child(heading(format!("Waiting  {}", q.waiting.len()))).child(el_spacer()).child(
+                    small("Don't read any of them".into(), ButtonVariant::Ghost).on_press(move |s: &mut App| s.send(Cmd::Unqueue(all.clone()))).build(k).key("queue-clear"),
+                ))
+                .child(rows)
+                .child(text("They go back to Not read yet, to read whenever you like.").font(k.ty.small).color(c.text_faint)),
+        );
+    }
+
+    // Couldn't be read.
+    if !failed.is_empty() {
+        let mut rows = col().w_full().gap(6.0);
+        for p in &failed {
+            let id = p.id;
+            let why = p.status_detail.clone().unwrap_or_default();
+            rows = rows.child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .items_center()
+                    .child(icon(g::WARN, 11.0, c.danger.icon, k))
+                    .child(col().gap(2.0).shrink().grow(1.0).min_w(0.0).child(link(id, k.ty.ui)).child(text(why.lines().next().unwrap_or("").to_owned()).font(k.ty.small).color(c.text_muted).truncate()))
+                    .child(small(format!("{}  Try again", g::REFRESH), ButtonVariant::Outline).on_press(move |s: &mut App| s.send(Cmd::Retry(id))).build(k).key(format!("retry-{id}"))),
+            );
+        }
+        body = body.child(col().w_full().gap(8.0).child(heading(format!("Couldn't read  {}", failed.len()))).child(rows));
+    }
+
+    // Done this session.
+    if !q.done.is_empty() {
+        let mut rows = col().w_full().gap(2.0);
+        for d in &q.done {
+            let (glyph, color, what) = match d.outcome {
+                Outcome::Read => (g::CHECK, c.success.icon, "Read"),
+                Outcome::Failed => (g::WARN, c.danger.icon, "Failed"),
+                Outcome::Stopped => (g::STOP, c.text_faint, "Stopped"),
+            };
+            rows = rows.child(
+                row()
+                    .w_full()
+                    .h(30.0)
+                    .gap(10.0)
+                    .px(10.0)
+                    .items_center()
+                    .child(icon(glyph, 10.0, color, k))
+                    .child(link(d.id, k.ty.ui).grow(1.0))
+                    .child(text(format!("{what} in {} · {}, {}", duration(d.took), d.model, d.effort)).font(k.ty.small).color(c.text_faint)),
+            );
+        }
+        body = body.child(col().w_full().gap(8.0).child(heading("Earlier this session".into())).child(rows));
+    }
+
+    if pending == 0 && failed.is_empty() && q.done.is_empty() {
+        body = body.child(text("Nothing to read. Papers you add or ask Claude to read wait here, and are read one at a time.").font(k.ty.ui).color(c.text_muted).wrap());
+    }
+    page("Reading queue", &format!("Claude reads one paper at a time with {} at {} effort; change that in Settings.", s.snap.config.model, s.snap.config.effort), body, k)
+}

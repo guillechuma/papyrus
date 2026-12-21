@@ -105,6 +105,11 @@ pub mod g {
     pub const CHECK_SQUARE: &str = "\u{f14a}";
     pub const SCROLL: &str = "\u{f15c}";
     pub const SPIN: &str = "\u{f110}";
+    pub const PAUSE: &str = "\u{f04c}";
+    pub const PLAY: &str = "\u{f04b}";
+    pub const STOP: &str = "\u{f04d}";
+    pub const ARROW_UP: &str = "\u{f062}";
+    pub const QUEUE: &str = "\u{f0cb}";
     pub const ELLIPSIS: &str = "\u{f141}";
     pub const EXPAND: &str = "\u{f065}";
     pub const COMPRESS: &str = "\u{f066}";

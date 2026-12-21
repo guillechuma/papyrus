@@ -12,6 +12,7 @@
 
 use papyrus_core::{Collection, Config, Feed, FeedItem, Highlight, Library, LinkView, Paper, ReadState, Reference, Status, SummaryVersion, TagCount};
 use std::sync::Arc;
+use crate::queue::{Job, Outcome, Queue};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -102,6 +103,14 @@ pub enum Cmd {
     MarkFeedsSeen,
     /// Have Claude read papers that are waiting, unread.
     Read(Vec<i64>),
+    /// Stop reading this paper (it goes back to how it was).
+    Stop(i64),
+    /// Take these papers out of the queue.
+    Unqueue(Vec<i64>),
+    /// Read this waiting paper next.
+    ReadNext(i64),
+    /// Hold the queue (the paper being read finishes), or go on.
+    Pause(bool),
     /// Write these papers (None: all) to a `.papyrus` file; `true` includes notes, highlights,
     /// stars and reading status.
     Export(Option<Vec<i64>>, PathBuf, bool),
@@ -109,10 +118,6 @@ pub enum Cmd {
     Import(PathBuf),
 }
 
-enum Job {
-    Process(i64),
-    Reread(i64, String, String),
-}
 
 pub enum Ev {
     Snapshot(Snapshot),
@@ -145,14 +150,14 @@ fn err(e: anyhow::Error) -> String {
 }
 
 /// Start the threads. `wake` is called after every event so the window polls.
-pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> Worker {
+pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + Clone + 'static) -> Worker {
     let (cmd_tx, cmd_rx) = channel::<Cmd>();
     let (ev_tx, ev_rx) = channel::<Ev>();
-    let (job_tx, job_rx) = channel::<Job>();
     let checking_feeds = Arc::new(AtomicBool::new(false));
 
     // Pipeline.
     {
+        let queue = queue.clone();
         let root = root.clone();
         let ev = ev_tx.clone();
         let wake = wake.clone();
@@ -160,14 +165,21 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
         std::thread::Builder::new()
             .name("papyrus-pipeline".into())
             .spawn(move || {
-                while let Ok(job) = job_rx.recv() {
-                    let id = match &job {
-                        Job::Process(id) | Job::Reread(id, ..) => *id,
-                    };
-                    // Opened per paper, so changed settings apply to the next one.
+                papyrus_core::agent::stop_with(queue.stop_flag());
+                loop {
+                    let job = queue.take(|job| match job {
+                        Job::Reread(_, m, e) => (m.clone(), e.clone()),
+                        // Settings are read per paper, so changes apply to the next one.
+                        Job::Process(_) => {
+                            let c = Config::load();
+                            (c.model, c.effort)
+                        },
+                    });
+                    let id = job.id();
                     let lib = match Library::open(&root) {
                         Ok(l) => l,
                         Err(e) => {
+                            queue.finish(Outcome::Failed);
                             let _ = ev.send(Ev::Error(err(e)));
                             wake();
                             continue;
@@ -192,6 +204,18 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                         let _ = lib.db.set_status(id, Status::Failed, Some(msg));
                         let _ = ev.send(Ev::Progress(id, Status::Failed, msg.into()));
                     }
+                    let status = lib.db.paper(id).map(|p| p.status).unwrap_or(Status::Failed);
+                    let outcome = if queue.stopping() && status != Status::Ready {
+                        // Put it back as it was before the reading started.
+                        let back = settle(&lib, id);
+                        let _ = ev.send(Ev::Progress(id, back, papyrus_core::agent::STOPPED.into()));
+                        Outcome::Stopped
+                    } else if status == Status::Ready {
+                        Outcome::Read
+                    } else {
+                        Outcome::Failed
+                    };
+                    queue.finish(outcome);
                     let _ = store.send(Cmd::Refresh);
                     wake();
                 }
@@ -205,7 +229,7 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
         let wake = wake.clone();
         let store = cmd_tx.clone();
         let root = root.clone();
-        let job_tx = job_tx.clone();
+        let queue = queue.clone();
         std::thread::Builder::new()
             .name("papyrus-watch".into())
             .spawn(move || {
@@ -228,7 +252,7 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                                 if !ids.is_empty() {
                                     let n = ids.len();
                                     for id in ids {
-                                        let _ = job_tx.send(Job::Process(id));
+                                        queue.push(Job::Process(id));
                                     }
                                     let _ = ev.send(Ev::Info(format!("Added {n} new PDF{} from {name}", if n == 1 { "" } else { "s" })));
                                     let _ = store.send(Cmd::Refresh);
@@ -252,6 +276,7 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
 
     // Store.
     {
+        let queue = queue.clone();
         let cmd_tx2 = cmd_tx.clone();
         std::thread::Builder::new()
             .name("papyrus-store".into())
@@ -275,7 +300,7 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                 // Papers left mid-way by an earlier run start again.
                 if let Ok(papers) = lib.db.papers() {
                     for p in papers.iter().rev().filter(|p| p.status.busy()) {
-                        let _ = job_tx.send(Job::Process(p.id));
+                        queue.push(Job::Process(p.id));
                     }
                 }
                 snapshot(&lib);
@@ -306,7 +331,7 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                                 for i in inputs {
                                     let r = lib.add(&i);
                                     if let Ok((id, false)) = &r {
-                                        let _ = job_tx.send(Job::Process(*id));
+                                        queue.push(Job::Process(*id));
                                     }
                                     out.push((i, r.map_err(err)));
                                 }
@@ -316,18 +341,39 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                             Cmd::Read(ids) => {
                                 for id in ids {
                                     lib.db.set_status(id, Status::Queued, None)?;
-                                    let _ = job_tx.send(Job::Process(id));
+                                    queue.push(Job::Process(id));
                                 }
+                                true
+                            }
+                            Cmd::Stop(id) => {
+                                if !queue.stop(id) {
+                                    queue.remove(&[id]);
+                                    settle(&lib, id);
+                                }
+                                true
+                            }
+                            Cmd::Unqueue(ids) => {
+                                for id in queue.remove(&ids) {
+                                    settle(&lib, id);
+                                }
+                                true
+                            }
+                            Cmd::ReadNext(id) => {
+                                queue.next(id);
+                                true
+                            }
+                            Cmd::Pause(on) => {
+                                queue.set_paused(on);
                                 true
                             }
                             Cmd::Retry(id) => {
                                 lib.db.set_status(id, Status::Queued, None)?;
-                                let _ = job_tx.send(Job::Process(id));
+                                queue.push(Job::Process(id));
                                 true
                             }
                             Cmd::AttachPdf(id, path) => {
                                 lib.attach_pdf(id, &path)?;
-                                let _ = job_tx.send(Job::Process(id));
+                                queue.push(Job::Process(id));
                                 true
                             }
                             Cmd::Delete(id) => {
@@ -409,7 +455,7 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                             }
                             Cmd::Reread(id, model, effort) => {
                                 lib.db.set_status(id, Status::Queued, Some("Waiting to be read again"))?;
-                                let _ = job_tx.send(Job::Reread(id, model, effort));
+                                queue.push(Job::Reread(id, model, effort));
                                 true
                             }
                             Cmd::RestoreSummary(version, paper) => {
@@ -524,7 +570,7 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
                             Cmd::AddFromFeed(item, ident) => {
                                 let r = lib.add(&ident);
                                 if let Ok((id, false)) = &r {
-                                    let _ = job_tx.send(Job::Process(*id));
+                                    queue.push(Job::Process(*id));
                                 }
                                 lib.db.dismiss_feed_item(item)?;
                                 send(Ev::Added(vec![(ident, r.map_err(err))]));
@@ -579,4 +625,15 @@ fn spawn_feed_check(root: &std::path::Path, only: Option<i64>, busy: &Arc<Atomic
 fn sentence_case(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+/// Put a paper that won't be read now back as it was: its reading if it has one, else waiting
+/// to be read.
+fn settle(lib: &Library, id: i64) -> Status {
+    let status = match lib.db.paper(id) {
+        Ok(p) if p.summary.is_some() => Status::Ready,
+        _ => Status::Unread,
+    };
+    let _ = lib.db.set_status(id, status, None);
+    status
 }

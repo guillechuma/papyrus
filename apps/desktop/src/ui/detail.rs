@@ -543,7 +543,21 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
         }
         st => {
             let (color, glyph) = status_look(st, k);
-            let msg = s.progress.get(&p.id).cloned().or(p.status_detail.clone()).unwrap_or_else(|| st.label().into());
+            let q = s.queue();
+            let place = q.place(id);
+            let mut msg = s.progress.get(&p.id).cloned().or(p.status_detail.clone()).unwrap_or_else(|| st.label().into());
+            if let Some(n) = place.filter(|n| *n > 0) {
+                msg = if q.paused { format!("Waiting, {} in line. The queue is paused.", ordinal(n)) } else { format!("Waiting, {} in line.", ordinal(n)) };
+            }
+            let small = |label: String, key: &str, cmd: fn(i64) -> Cmd| Button::new(label).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut App| s.send(cmd(id))).build(k).key(key.to_owned());
+            let mut actions = row().gap(6.0).items_center();
+            if place.is_some_and(|n| n > 1) {
+                actions = actions.child(small(format!("{}  Read next", g::ARROW_UP), "read-next", Cmd::ReadNext));
+            }
+            if place.is_some() {
+                let label = if place == Some(0) { "Stop" } else { "Don't read" };
+                actions = actions.child(small(format!("{}  {label}", if place == Some(0) { g::STOP } else { g::TIMES }), "stop-reading", Cmd::Stop));
+            }
             Some(
                 row()
                     .w_full()
@@ -554,13 +568,26 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                     .radius(k.radius.lg)
                     .fill(c.layer_01)
                     .border(1.0, c.border_weak)
-                    .child(Spinner::new().build(k))
+                    .child(if st == Status::Queued { row().w(16.0) } else { Spinner::new().build(k) })
                     .child(icon(glyph, 12.0, color, k))
-                    .child(col().gap(2.0).shrink().child(text(st.label()).font(k.ty.ui_medium).color(c.text_base)).child(text(msg).font(k.ty.small).color(c.text_muted).wrap()))
+                    .child(col().gap(2.0).shrink().grow(1.0).child(text(st.label()).font(k.ty.ui_medium).color(c.text_base)).child(text(msg).font(k.ty.small).color(c.text_muted).wrap()))
+                    .child(actions)
                     .key("progress-card"),
             )
         }
     }
+}
+
+/// 2 → "2nd".
+pub fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
 }
 
 /// "methods / resource" → "Methods / resource".

@@ -3,6 +3,7 @@
 //! `cargo run -p papyrus` opens the window on `~/Papyrus` (or `$PAPYRUS_HOME`).
 //! Headless: `-- --snap out.png [--scene NAME]`, `-- --tree tree.json`, `-- --list-scenes`.
 
+mod queue;
 mod state;
 mod theme;
 mod ui;
@@ -25,7 +26,7 @@ fn setup(s: &mut App, waker: Waker) {
     s.pdf.setup(waker.clone());
     s.math.set_waker(waker.clone());
     let w = waker.clone();
-    s.worker = Some(worker::start(s.root.clone(), move || w()));
+    s.worker = Some(worker::start(s.root.clone(), s.reading_queue.clone(), move || w()));
     s.load_notes();
 }
 
@@ -147,6 +148,29 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         if let Some(id) = s.visible().first().map(|p| p.id) {
             s.select(id);
         }
+    }),
+    ("queue", |s| {
+        // A made-up queue, held paused so nothing is read.
+        use queue::{Done, Outcome, Running};
+        s.reading_queue.set_paused(true);
+        let ids: Vec<i64> = s.snap.papers.iter().map(|p| p.id).collect();
+        let mut q = s.reading_queue.state();
+        if let Some((first, rest)) = ids.split_first() {
+            let started = std::time::Instant::now() - std::time::Duration::from_secs(134);
+            q.running = Some(Running { id: *first, started, model: "opus".into(), effort: "medium".into() });
+            q.waiting.extend(rest.iter().map(|id| queue::Job::Process(*id)));
+            q.done.push_back(Done { id: *first, took: std::time::Duration::from_secs(192), model: "opus".into(), effort: "medium".into(), outcome: Outcome::Read });
+            q.done.push_back(Done { id: *first, took: std::time::Duration::from_secs(41), model: "sonnet".into(), effort: "low".into(), outcome: Outcome::Stopped });
+        }
+        drop(q);
+        s.page = Page::Queue;
+    }),
+    ("queue-paper", |s| {
+        // A paper waiting second in line, seen in the library.
+        (SCENES.iter().find(|(n, _)| *n == "queue").unwrap().1)(s);
+        let Some(id) = s.reading_queue.view().waiting.get(1).copied() else { return };
+        s.set_filter(Filter::All);
+        s.select(id);
     }),
     ("reading-pdf", |s| { ready(s); s.tab = Tab::Pdf; s.reading = true; }),
     ("ask", |s| s.page = Page::Ask),

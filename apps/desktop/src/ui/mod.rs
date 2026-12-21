@@ -21,11 +21,25 @@ fn status_bar(s: &App, k: &Kit) -> El {
         let color = if *error { c.danger.icon } else { c.success.icon };
         left = left.child(icon(if *error { g::WARN } else { g::CHECK }, 10.0, color, k)).child(text(msg.clone()).font(k.ty.small).color(c.text_base).truncate().shrink());
     } else if let Some(p) = busy.iter().find(|p| p.status != Status::Queued).or(busy.first()) {
+        let q = s.queue();
         let msg = s.progress.get(&p.id).cloned().unwrap_or_else(|| p.status.label().into());
-        let more = if busy.len() > 1 { format!("  (+{} queued)", busy.len() - 1) } else { String::new() };
+        let waiting = q.waiting.len().max(busy.len().saturating_sub(1));
+        let more = if q.paused {
+            format!("  (queue paused, {waiting} waiting)")
+        } else if waiting > 0 {
+            format!("  (+{waiting} queued)")
+        } else {
+            String::new()
+        };
+        let (glyph, line) = if q.paused && q.running.is_none() { (g::PAUSE, format!("Reading queue paused: {waiting} waiting")) } else { (g::SPIN, format!("{} — {msg}{more}", p.display_title())) };
+        // Click to see and arrange the queue.
         left = left
-            .child(icon(g::SPIN, 10.0, c.text_accent, k))
-            .child(text(format!("{} — {msg}{more}", p.display_title())).font(k.ty.small).color(c.text_muted).truncate().shrink());
+            .child(icon(glyph, 10.0, c.text_accent, k))
+            .child(text(line).font(k.ty.small).color(c.text_muted).truncate().shrink())
+            .hover_fill(c.layer_01)
+            .radius(4.0)
+            .px(4.0)
+            .on_press(|s: &mut App| s.page = crate::state::Page::Queue);
     } else {
         let ready = s.snap.papers.iter().filter(|p| p.status == Status::Ready).count();
         let links: usize = s.snap.links.values().map(Vec::len).sum::<usize>() / 2;
@@ -101,6 +115,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Settings => pages::settings(s, &k),
         Page::Feed => pages::feed(s, &k),
         Page::Compare => pages::compare(s, &k),
+        Page::Queue => pages::queue(s, &k),
     };
     let title = match s.page {
         Page::Library => s.selected_paper().map(|p| p.display_title().to_owned()).unwrap_or_else(|| "Papyrus".into()),
@@ -109,6 +124,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Settings => "Settings".into(),
         Page::Feed => "New papers".into(),
         Page::Compare => "Compare".into(),
+        Page::Queue => "Reading queue".into(),
     };
     let toolbar = Toolbar::new().title(title);
     let split = SplitView::new(main).toolbar(toolbar).titlebar_inset(cx.titlebar_inset()).reduced_motion(cx.is_reduced_motion());

@@ -12,7 +12,6 @@ use std::path::PathBuf;
 pub enum Filter {
     All,
     Starred,
-    InProgress,
     NeedsPdf,
     Unread,
     Collection(i64),
@@ -28,6 +27,7 @@ pub enum Page {
     Settings,
     Feed,
     Compare,
+    Queue,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +82,8 @@ pub struct App {
     pub root: PathBuf,
     pub snap: Snapshot,
     pub worker: Option<Worker>,
+    /// Papers waiting for Claude, shared with the worker.
+    pub reading_queue: std::sync::Arc<crate::queue::Queue>,
     pub sidebar: PaneState,
     pub page: Page,
     pub filter: Filter,
@@ -160,6 +162,7 @@ impl App {
             root,
             snap,
             worker: None,
+            reading_queue: crate::queue::Queue::new(),
             sidebar: PaneState::new(248.0).range(200.0, 360.0),
             page: Page::Library,
             filter: Filter::All,
@@ -222,6 +225,11 @@ impl App {
         }
     }
 
+    /// The reading queue as it stands.
+    pub fn queue(&self) -> crate::queue::View {
+        self.reading_queue.view()
+    }
+
     pub fn send(&self, c: Cmd) {
         if let Some(w) = &self.worker {
             w.send(c);
@@ -250,7 +258,6 @@ impl App {
         let keep = |p: &&Paper| match &self.filter {
             Filter::All => true,
             Filter::Starred => p.starred,
-            Filter::InProgress => p.status.busy() || p.status == Status::Failed,
             Filter::NeedsPdf => p.status == Status::NeedsPdf,
             Filter::Unread => p.status == Status::Unread,
             Filter::Collection(c) => self.snap.collections.iter().find(|x| x.id == *c).is_some_and(|c| p.collections.contains(&c.name)),
@@ -273,7 +280,6 @@ impl App {
         match &self.filter {
             Filter::All => "All papers".into(),
             Filter::Starred => "Starred".into(),
-            Filter::InProgress => "In progress".into(),
             Filter::NeedsPdf => "Needs PDF".into(),
             Filter::Unread => "Not read yet".into(),
             Filter::Collection(c) => self.snap.collections.iter().find(|x| x.id == *c).map(|c| c.name.clone()).unwrap_or_default(),
@@ -705,6 +711,11 @@ impl App {
         }
         self.sync_pdf();
         self.sync_refs();
+        // The queue page counts the running reading's time.
+        if self.page == Page::Queue && self.queue().running.is_some() {
+            tx.wake_at(now + 1.0);
+            changed = true;
+        }
         changed
     }
 

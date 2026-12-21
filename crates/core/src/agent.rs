@@ -223,6 +223,23 @@ fn undouble(s: &str) -> Option<String> {
     Some(out)
 }
 
+thread_local! {
+    static STOP: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Let `flag` stop the `claude` runs this thread makes: once it is set, the run in progress is
+/// ended and fails with [`STOPPED`].
+pub fn stop_with(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    STOP.with(|s| *s.borrow_mut() = Some(flag));
+}
+
+fn stop_requested() -> bool {
+    STOP.with(|s| s.borrow().as_ref().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
+/// The error of a run stopped by [`stop_with`]'s flag.
+pub const STOPPED: &str = "Stopped before Claude finished reading";
+
 /// How long one `claude` run may take (a long paper at max effort takes a while).
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
@@ -267,6 +284,11 @@ impl Agent {
         let status = loop {
             if let Some(st) = child.try_wait()? {
                 break st;
+            }
+            if stop_requested() {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("{STOPPED}");
             }
             if std::time::Instant::now() > deadline {
                 let _ = child.kill();
@@ -423,6 +445,33 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_ends_the_claude_run() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = std::env::temp_dir().join(format!("papyrus-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A `claude` that takes a minute.
+        let fake = dir.join("claude");
+        std::fs::write(&fake, "#!/bin/sh\nsleep 60\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agent = super::Agent { claude: fake, model: "opus".into(), effort: "low".into() };
+        let flag = Arc::new(AtomicBool::new(false));
+        super::stop_with(flag.clone());
+        let f = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            f.store(true, Ordering::Relaxed);
+        });
+        let t = std::time::Instant::now();
+        let e = agent.run(agent.command(&dir), "hello").unwrap_err();
+        assert_eq!(e.to_string(), super::STOPPED);
+        assert!(t.elapsed() < std::time::Duration::from_secs(5), "stopped promptly");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn doubled_latex_backslashes_are_undone() {
