@@ -12,7 +12,7 @@
 //!   comparisons/*.md          side-by-side comparisons of papers
 //! ```
 
-use crate::agent::{Agent, LibraryContext, find_claude};
+use crate::agent::{Agent, Harness, LibraryContext, find_harness};
 use crate::db::{Db, now};
 use crate::fetch::{FullText, Input, Meta, parse_input};
 use crate::model::{Link, Paper, Reference, Status, Summary};
@@ -26,12 +26,18 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     /// The library folder; empty means ~/Papyrus.
     pub library: String,
+    /// What reads papers and answers questions: `claude` (Claude Code, also when empty) or `pi`.
+    pub harness: String,
     /// Claude model alias or id for reading papers and answering questions.
     pub model: String,
-    /// Claude's thinking effort: low, medium, high, xhigh or max.
+    /// Thinking effort, for either harness: low, medium, high, xhigh or max.
     pub effort: String,
     /// Path to the `claude` executable; empty finds it on PATH.
     pub claude_path: String,
+    /// pi's model, as pi names it (`provider/id`, or a pattern); empty uses pi's own default.
+    pub pi_model: String,
+    /// Path to the `pi` executable; empty finds it on PATH.
+    pub pi_path: String,
     /// Sent to Unpaywall, which asks API users for a contact address. Empty skips Unpaywall.
     pub contact_email: String,
     /// PDFs saved here (or in its subfolders) are added automatically; empty turns it off.
@@ -53,11 +59,50 @@ impl Config {
         let url = format!("https://doi.org/{doi}");
         Some(if proxy.contains("{url}") { proxy.replace("{url}", &url) } else { format!("{proxy}{url}") })
     }
+
+    /// The harness that reads papers.
+    pub fn harness(&self) -> Harness {
+        Harness::parse(&self.harness)
+    }
+
+    /// The model the harness reads with: Claude's (opus when unset), or pi's (empty for its default).
+    pub fn reading_model(&self) -> String {
+        match self.harness() {
+            Harness::Claude => or(&self.model, "opus"),
+            Harness::Pi => self.pi_model.trim().to_string(),
+        }
+    }
+
+    /// The reader as people see it: "Claude (opus, medium effort)".
+    pub fn describe_reader(&self) -> String {
+        crate::agent::describe(self.harness(), &self.reading_model(), &self.reading_effort())
+    }
+
+    /// The thinking effort (medium when unset).
+    pub fn reading_effort(&self) -> String {
+        or(&self.effort, "medium")
+    }
+}
+
+fn or(v: &str, default: &str) -> String {
+    if v.trim().is_empty() { default.to_string() } else { v.trim().to_string() }
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { library: String::new(), model: "opus".into(), effort: "medium".into(), claude_path: String::new(), contact_email: String::new(), watch_folder: String::new(), show_figures: false, library_proxy: String::new() }
+        Config {
+            library: String::new(),
+            harness: Harness::Claude.as_str().into(),
+            model: "opus".into(),
+            effort: "medium".into(),
+            claude_path: String::new(),
+            pi_model: String::new(),
+            pi_path: String::new(),
+            contact_email: String::new(),
+            watch_folder: String::new(),
+            show_figures: false,
+            library_proxy: String::new(),
+        }
     }
 }
 
@@ -226,9 +271,16 @@ impl Library {
     }
 
     pub fn agent(&self) -> Result<Agent> {
-        let claude = find_claude(Some(&self.config.claude_path)).ok_or_else(|| anyhow!("Couldn't find the `claude` command. Install Claude Code or set its path in Settings."))?;
-        let or = |v: &str, d: &str| if v.trim().is_empty() { d.to_string() } else { v.trim().to_string() };
-        Ok(Agent { claude, model: or(&self.config.model, "opus"), effort: or(&self.config.effort, "medium") })
+        let harness = self.config.harness();
+        let configured = match harness {
+            Harness::Claude => &self.config.claude_path,
+            Harness::Pi => &self.config.pi_path,
+        };
+        let exe = find_harness(harness, Some(configured)).ok_or_else(|| match harness {
+            Harness::Claude => anyhow!("Couldn't find the `claude` command. Install Claude Code or set its path in Settings."),
+            Harness::Pi => anyhow!("Couldn't find the `pi` command. Install pi or set its path in Settings."),
+        })?;
+        Ok(Agent { harness, exe, model: self.config.reading_model(), effort: self.config.reading_effort() })
     }
 
     pub(crate) fn unique_key(&self, base: &str, current: Option<&str>) -> Result<String> {
@@ -535,7 +587,7 @@ impl Library {
         } else {
             Vec::new()
         };
-        self.step(p, Status::Summarizing, &format!("Claude ({}, {} effort) is reading the paper…", agent.model, agent.effort), progress)?;
+        self.step(p, Status::Summarizing, &format!("{} is reading the paper…", agent.describe()), progress)?;
         let ctx = LibraryContext { tags: self.db.tag_counts()?.into_iter().map(|t| (t.tag, t.count)).collect(), catalog: self.catalog(Some(p.id))? };
         let mut hints = String::new();
         if !p.title.is_empty() && p.source.as_deref() != Some("local") || p.doi.is_some() {

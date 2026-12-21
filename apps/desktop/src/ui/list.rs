@@ -193,7 +193,7 @@ pub fn list(s: &App, k: &Kit) -> El {
                 .w_full()
                 .gap(8.0)
                 .items_center()
-                .child(text(format!("Claude reads them one after another{}.", if n > 10 { ", which takes a while" } else { "" })).font(k.ty.small).color(c.text_muted).wrap().shrink().grow(1.0))
+                .child(text(format!("{} reads them one after another{}.", s.reader(), if n > 10 { ", which takes a while" } else { "" })).font(k.ty.small).color(c.text_muted).wrap().shrink().grow(1.0))
                 .child(
                     Button::new(format!("Read all {n}"))
                         .variant(ButtonVariant::Outline)

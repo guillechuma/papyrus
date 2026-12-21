@@ -1,8 +1,12 @@
-//! The reading queue: papers waiting for Claude, the one being read, and those finished this
-//! session. Shared by the pipeline thread, which takes papers from it, and the window, which
-//! shows it and can pause it, reorder it, or stop a reading.
+//! The reading queue: papers waiting to be read, the one being read, and those finished this
+//! session. Shared by the pipeline ([`run`], on a thread of its own), which takes papers from
+//! it, and whoever shows it (the window, a server) and can pause it, reorder it, or stop a
+//! reading.
 
+use crate::library::{Config, Library};
+use crate::model::Status;
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -25,7 +29,7 @@ impl Job {
     }
 }
 
-/// The paper Claude is reading now.
+/// The paper being read now.
 #[derive(Clone, Debug)]
 pub struct Running {
     pub id: i64,
@@ -196,6 +200,84 @@ impl Queue {
     }
 }
 
+/// What the pipeline reports as it reads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// A paper's status changed, with a line on what is happening.
+    Progress(i64, Status, String),
+    /// A paper's reading ended.
+    Finished(i64, Outcome),
+    /// Something went wrong outside any one paper (the library didn't open).
+    Error(String),
+}
+
+/// Put a paper whose reading was stopped, or that was taken out of the queue, back as it was:
+/// read if it has a reading, otherwise not read yet.
+pub fn settle(lib: &Library, id: i64) -> Status {
+    let status = match lib.db.paper(id) {
+        Ok(p) if p.summary.is_some() => Status::Ready,
+        _ => Status::Unread,
+    };
+    let _ = lib.db.set_status(id, status, None);
+    status
+}
+
+/// The model and effort a job is read with, as the queue shows them. Settings are read per
+/// paper, so a change applies to the next one.
+fn reading_with(job: &Job) -> (String, String) {
+    let c = Config::load();
+    let pick = |chosen: &str, setting: String| if chosen.trim().is_empty() { setting } else { chosen.trim().to_string() };
+    match job {
+        Job::Reread(_, m, e) => (pick(m, c.reading_model()), pick(e, c.reading_effort())),
+        Job::Process(_) => (c.reading_model(), c.reading_effort()),
+    }
+}
+
+/// Read papers from `queue` one at a time, for ever: call it on a thread of its own. Each
+/// reading opens the library at `root` afresh, so settings and edits made meanwhile apply.
+pub fn run(root: &Path, queue: &Queue, on: &mut dyn FnMut(Event)) -> ! {
+    crate::agent::stop_with(queue.stop_flag());
+    loop {
+        let job = queue.take(reading_with);
+        let id = job.id();
+        let lib = match Library::open(root) {
+            Ok(l) => l,
+            Err(e) => {
+                queue.finish(Outcome::Failed);
+                on(Event::Error(format!("{e:#}")));
+                on(Event::Finished(id, Outcome::Failed));
+                continue;
+            }
+        };
+        // A malformed PDF must not take the queue down with it.
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut progress = |status: Status, msg: &str| on(Event::Progress(id, status, msg.to_string()));
+            match &job {
+                Job::Process(_) => lib.process(id, &mut progress),
+                Job::Reread(_, model, effort) => lib.reread(id, Some(model), Some(effort), &mut progress),
+            }
+        }));
+        if r.is_err() {
+            let msg = "Papyrus crashed while reading this paper (the PDF may be malformed). Try another copy of the PDF.";
+            let _ = lib.db.set_status(id, Status::Failed, Some(msg));
+            on(Event::Progress(id, Status::Failed, msg.into()));
+        }
+        let status = lib.db.paper(id).map(|p| p.status).unwrap_or(Status::Failed);
+        let outcome = if queue.stopping() && status != Status::Ready {
+            // Put it back as it was before the reading started.
+            let back = settle(&lib, id);
+            on(Event::Progress(id, back, crate::agent::STOPPED.into()));
+            Outcome::Stopped
+        } else if status == Status::Ready {
+            Outcome::Read
+        } else {
+            Outcome::Failed
+        };
+        queue.finish(outcome);
+        on(Event::Finished(id, outcome));
+    }
+}
+
 /// "45 s", "3 min 12 s", "1 h 4 min".
 pub fn duration(d: Duration) -> String {
     let s = d.as_secs();
@@ -212,6 +294,22 @@ mod tests {
 
     fn model(_: &Job) -> (String, String) {
         ("opus".into(), "medium".into())
+    }
+
+    #[test]
+    fn the_pipeline_reports_a_reading_that_fails_and_goes_on() {
+        let root = std::env::temp_dir().join(format!("papyrus-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let q = Queue::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (q2, r2) = (q.clone(), root.clone());
+        std::thread::spawn(move || run(&r2, &q2, &mut |e| tx.send(e).unwrap()));
+        q.push(Job::Process(999));
+        q.push(Job::Process(998));
+        let finished: Vec<Event> = rx.iter().filter(|e| matches!(e, Event::Finished(..))).take(2).collect();
+        assert_eq!(finished, vec![Event::Finished(999, Outcome::Failed), Event::Finished(998, Outcome::Failed)], "no such papers: both fail, in order");
+        assert!(q.view().running.is_none() && q.view().done.len() == 2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

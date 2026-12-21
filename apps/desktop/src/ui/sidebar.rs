@@ -67,7 +67,7 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
     // Papers that need you show up only while there are some.
     if busy > 0 || s.page == Page::Queue {
         sb = sb.header(
-            nav("Claude's queue", g::QUEUE, Some(busy), s.page == Page::Queue, k)
+            nav("Reading queue", g::QUEUE, Some(busy), s.page == Page::Queue, k)
                 .on_select(|s: &mut App, _| s.page = Page::Queue)
                 .build(k)
                 .key("nav-progress"),

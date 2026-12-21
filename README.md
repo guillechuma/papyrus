@@ -84,9 +84,16 @@ The CLI (`papyrus-cli help`) also has `list`, `show <key>`, `ask`, `bib`, `rerea
 `import <folder>`, `import <file.papyrus|file.bib|file.ris>`, `read [key…]`,
 `export <file.papyrus> [keys…] [--papers-only]` and `feed add <words>|check|list`.
 
-Requires [Claude Code](https://claude.com/claude-code) (`claude`) logged in. Papyrus runs it
-headless (`claude -p`) with your own login. Choose the model (default Opus) and thinking
-level (default medium) in Settings.
+Papyrus reads papers with a coding agent you are already logged in to, run headless with
+your own login. Choose it under Reader in Settings:
+
+- **[Claude Code](https://claude.com/claude-code)** (`claude`, the default), run as `claude -p`.
+  Choose the model (default Opus).
+- **[pi](https://pi.dev)** (`pi`), run as `pi --mode json` with read-only tools. It reads with
+  pi's default model, or the one you name as pi names it (`pi --list-models` lists yours).
+
+Choose the thinking level (default medium) in Settings too. In `config.json` these are
+`harness` (`claude` or `pi`), `model`, `pi_model`, `effort`, `claude_path` and `pi_path`.
 
 ## Library on disk
 

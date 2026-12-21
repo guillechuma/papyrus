@@ -51,7 +51,7 @@ fn status_bar(s: &App, k: &Kit) -> El {
         } else {
             String::new()
         };
-        let (glyph, line) = if q.paused && q.running.is_none() { (g::PAUSE, format!("Claude's queue paused: {waiting} waiting")) } else { (g::SPIN, format!("{} — {msg}{more}", p.display_title())) };
+        let (glyph, line) = if q.paused && q.running.is_none() { (g::PAUSE, format!("Reading queue paused: {waiting} waiting")) } else { (g::SPIN, format!("{} — {msg}{more}", p.display_title())) };
         // Click to see and arrange the queue.
         left = left
             .child(icon(glyph, 10.0, c.text_accent, k))
@@ -85,7 +85,7 @@ fn library_line(papers: usize, ready: usize, links: usize) -> String {
     let n = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let mut parts = vec![n(papers, "paper", "papers")];
     if ready > 0 && ready < papers {
-        parts.push(format!("{ready} read by Claude"));
+        parts.push(format!("{ready} read"));
     }
     if links > 0 {
         parts.push(n(links, "connection", "connections"));
@@ -149,7 +149,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Settings => "Settings".into(),
         Page::Feed => "New papers".into(),
         Page::Compare => "Compare".into(),
-        Page::Queue => "Claude's queue".into(),
+        Page::Queue => "Reading queue".into(),
     };
     let toolbar = Toolbar::new().title(title);
     let split = SplitView::new(main).toolbar(toolbar).titlebar_inset(cx.titlebar_inset()).reduced_motion(cx.is_reduced_motion());

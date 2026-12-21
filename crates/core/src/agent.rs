@@ -1,6 +1,7 @@
-//! The reading agent: Claude Code run headless (`claude -p`), with the person's own login.
-//! Summaries come back as JSON matching [`summary_schema`]; questions about the library are
-//! answered by an agent that may read (only read) the library's notes.
+//! The reading agent: a coding-agent harness run headless with the person's own login, either
+//! Claude Code (`claude -p`) or pi (`pi --mode json`). Summaries come back as JSON matching
+//! [`summary_schema`]; questions about the library are answered by an agent that may read (only
+//! read) the library's notes.
 
 use crate::model::Summary;
 use anyhow::{Context, Result, anyhow, bail};
@@ -9,22 +10,96 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Find the `claude` executable: the configured path, then `PATH`, then usual install places.
-pub fn find_claude(configured: Option<&str>) -> Option<PathBuf> {
-    if let Some(p) = configured.filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(p));
+/// The program that reads papers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Harness {
+    /// Claude Code, `claude -p`.
+    #[default]
+    Claude,
+    /// pi, `pi --mode json`: any provider pi is signed in to.
+    Pi,
+}
+
+impl Harness {
+    pub const ALL: [Harness; 2] = [Harness::Claude, Harness::Pi];
+
+    /// From the settings' `harness` value; anything unknown is Claude Code.
+    pub fn parse(s: &str) -> Harness {
+        match s.trim() {
+            "pi" => Harness::Pi,
+            _ => Harness::Claude,
+        }
     }
-    let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
+
+    /// The settings' value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Harness::Claude => "claude",
+            Harness::Pi => "pi",
+        }
+    }
+
+    /// The reader's name, as people see it: "Claude is reading…", "pi is reading…".
+    pub fn name(self) -> &'static str {
+        match self {
+            Harness::Claude => "Claude",
+            Harness::Pi => "pi",
+        }
+    }
+
+    /// The program's name, as people see it in Settings.
+    pub fn program(self) -> &'static str {
+        match self {
+            Harness::Claude => "Claude Code",
+            Harness::Pi => "pi",
+        }
+    }
+
+    fn exe(self) -> &'static str {
+        match self {
+            Harness::Claude => "claude",
+            Harness::Pi => "pi",
+        }
+    }
+
+    /// Where installers put it, under the home folder.
+    fn usual_places(self) -> &'static [&'static str] {
+        match self {
+            Harness::Claude => &[".local/bin/claude", ".claude/local/claude", ".npm-global/bin/claude", ".bun/bin/claude"],
+            Harness::Pi => &[".local/bin/pi", ".pi/agent/bin/pi", ".local/share/mise/shims/pi", ".npm-global/bin/pi", ".bun/bin/pi"],
+        }
+    }
+}
+
+/// A reader as people see it: "Claude (opus, medium effort)", "pi (its default model, high thinking)".
+pub fn describe(harness: Harness, model: &str, effort: &str) -> String {
+    let model = if model.trim().is_empty() { "its default model" } else { model.trim() };
+    match harness {
+        Harness::Claude => format!("Claude ({model}, {effort} effort)"),
+        Harness::Pi => format!("pi ({model}, {effort} thinking)"),
+    }
+}
+
+/// Find a harness's executable: the configured path, then `PATH`, then usual install places.
+pub fn find_harness(harness: Harness, configured: Option<&str>) -> Option<PathBuf> {
+    if let Some(p) = configured.map(str::trim).filter(|p| !p.is_empty()) {
+        return Some(crate::expand(p));
+    }
+    let names: &[String] = &if cfg!(windows) { vec![format!("{}.exe", harness.exe()), format!("{}.cmd", harness.exe())] } else { vec![harness.exe().to_string()] };
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
-            let p = dir.join(exe);
-            if p.is_file() {
+            if let Some(p) = names.iter().map(|n| dir.join(n)).find(|p| p.is_file()) {
                 return Some(p);
             }
         }
     }
     let home = PathBuf::from(std::env::var_os("HOME")?);
-    [".local/bin/claude", ".claude/local/claude", ".npm-global/bin/claude", ".bun/bin/claude"].iter().map(|p| home.join(p)).find(|p| p.is_file())
+    harness.usual_places().iter().map(|p| home.join(p)).find(|p| p.is_file())
+}
+
+/// Find the `claude` executable: the configured path, then `PATH`, then usual install places.
+pub fn find_claude(configured: Option<&str>) -> Option<PathBuf> {
+    find_harness(Harness::Claude, configured)
 }
 
 fn str_list(desc: &str) -> Value {
@@ -125,10 +200,65 @@ pub struct LibraryContext {
 }
 
 pub struct Agent {
-    pub claude: PathBuf,
+    pub harness: Harness,
+    /// The harness's executable.
+    pub exe: PathBuf,
+    /// Model alias or id; empty lets the harness choose (pi's own default model).
     pub model: String,
     /// Thinking effort: low, medium, high, xhigh, max.
     pub effort: String,
+}
+
+/// The tools a run may use. Every set only reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tools {
+    None,
+    /// Read files: the figures.
+    Read,
+    /// Read, search and list the library's files.
+    Library,
+}
+
+/// The system prompt: in place of the harness's own, or added to it.
+#[derive(Clone, Copy)]
+enum System<'a> {
+    Replace(&'a str),
+    Append(&'a str),
+}
+
+/// One headless run of the harness.
+#[derive(Clone, Copy)]
+struct Request<'a> {
+    cwd: &'a Path,
+    system: System<'a>,
+    tools: Tools,
+    /// A JSON schema the reply must match, for a harness that enforces one (Claude Code).
+    schema: Option<&'a str>,
+}
+
+/// What a run produced.
+#[derive(Debug)]
+struct Reply {
+    /// The final answer's text.
+    text: String,
+    /// The reply already parsed against the request's schema, when the harness did that.
+    structured: Option<Value>,
+    /// The model that wrote the answer, when the harness says.
+    model: Option<String>,
+}
+
+/// The tail of a prompt that asks for one JSON object following `schema`, for a harness with no
+/// structured output, or after Claude Code's gave up.
+fn json_instructions(schema: &str) -> String {
+    format!(
+        "\n\n## Output\nReply with one JSON object only (no prose, no code fence) that follows this JSON schema. \
+         It is JSON, so each backslash in a string is escaped once: LaTeX \\frac{{a}}{{b}} is written \"\\\\frac{{a}}{{b}}\" inside it.\n{schema}"
+    )
+}
+
+/// Whether a parsed reply is a summary at all (a model may answer with some other JSON).
+fn looks_like_summary(v: &Value) -> bool {
+    v.get("tldr").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty())
 }
 
 /// Parse a JSON object from model text: strips a code fence, and when that fails, doubles
@@ -140,11 +270,15 @@ pub fn parse_json_lenient(text: &str) -> Option<Value> {
         (Some(a), Some(b)) if b > a => &t[a..=b],
         _ => t,
     };
-    if let Ok(v) = serde_json::from_str::<Value>(t) {
+    // Repair first: `\frac` or `\beta` left single parses as JSON too (a form feed, a
+    // backspace), so a parse that succeeds is no sign the LaTeX survived.
+    let fixed = repair_latex_escapes(t);
+    if fixed != t
+        && let Ok(v) = serde_json::from_str::<Value>(&fixed)
+    {
         return v.is_object().then_some(v);
     }
-    let fixed = repair_latex_escapes(t);
-    serde_json::from_str::<Value>(&fixed).ok().filter(Value::is_object)
+    serde_json::from_str::<Value>(t).ok().filter(Value::is_object)
 }
 
 /// Double a backslash when what follows can't be a JSON escape, or is a LaTeX command that
@@ -227,7 +361,7 @@ thread_local! {
     static STOP: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Let `flag` stop the `claude` runs this thread makes: once it is set, the run in progress is
+/// Let `flag` stop the harness runs this thread makes: once it is set, the run in progress is
 /// ended and fails with [`STOPPED`].
 pub fn stop_with(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     STOP.with(|s| *s.borrow_mut() = Some(flag));
@@ -238,9 +372,9 @@ fn stop_requested() -> bool {
 }
 
 /// The error of a run stopped by [`stop_with`]'s flag.
-pub const STOPPED: &str = "Stopped before Claude finished reading";
+pub const STOPPED: &str = "Stopped before the reading finished";
 
-/// How long one `claude` run may take (a long paper at max effort takes a while).
+/// How long one harness run may take (a long paper at max effort takes a while).
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// The longest paper text sent; beyond it the middle is cut (references usually).
@@ -255,16 +389,120 @@ fn clip(text: &str) -> String {
     format!("{head}\n\n[… {} characters omitted …]\n\n{tail}", text.len() - MAX_CHARS)
 }
 
+/// The first few hundred characters of what a failed run said: stderr, else stdout.
+fn failure_text(out: &std::process::Output) -> String {
+    let err = String::from_utf8_lossy(&out.stderr);
+    let text = if err.trim().is_empty() { String::from_utf8_lossy(&out.stdout) } else { err };
+    text.trim().chars().take(400).collect()
+}
+
+/// Claude Code's `--output-format json`: one object with `result`, `structured_output` and
+/// `modelUsage`, or `is_error`.
+fn claude_reply(out: &std::process::Output) -> Result<Reply> {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let v: Value = serde_json::from_str(stdout.trim()).map_err(|_| anyhow!("claude failed ({}): {}", out.status, failure_text(out)))?;
+    if v["is_error"] == Value::Bool(true) {
+        let why = v["result"].as_str().filter(|r| !r.trim().is_empty()).map(str::to_string).unwrap_or_else(|| {
+            let mut o = v.clone();
+            if let Some(m) = o.as_object_mut() {
+                m.retain(|k, _| matches!(k.as_str(), "subtype" | "errors" | "num_turns" | "stop_reason" | "terminal_reason"));
+            }
+            o.to_string()
+        });
+        bail!("claude: {}", why.chars().take(600).collect::<String>());
+    }
+    // The model that wrote the most, not a helper model that ran alongside it.
+    let model = v["modelUsage"].as_object().and_then(|m| m.iter().max_by_key(|(_, u)| u["outputTokens"].as_u64().unwrap_or(0)).map(|(k, _)| k.clone()));
+    Ok(Reply {
+        text: v["result"].as_str().unwrap_or_default().to_string(),
+        structured: v.get("structured_output").cloned().filter(Value::is_object),
+        model,
+    })
+}
+
+/// pi's `--mode json`: one JSON event per line. The answer is the last assistant message to
+/// end; its `stopReason` says whether it finished.
+fn pi_reply(out: &std::process::Output) -> Result<Reply> {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let last = stdout
+        .rsplit('\n')
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim_end_matches('\r')).ok())
+        .find(|e| e["type"] == "message_end" && e["message"]["role"] == "assistant")
+        .map(|e| e["message"].clone());
+    let Some(m) = last else {
+        bail!("pi failed ({}): {}", out.status, failure_text(out));
+    };
+    match m["stopReason"].as_str().unwrap_or_default() {
+        "error" | "aborted" => {
+            let why = m["errorMessage"].as_str().map(str::to_string).filter(|w| !w.trim().is_empty()).unwrap_or_else(|| failure_text(out));
+            bail!("pi: {}", why.chars().take(600).collect::<String>());
+        }
+        "length" => bail!("pi: the reply was cut off at the model's output limit"),
+        _ => {}
+    }
+    let text = m["content"].as_array().map(|blocks| blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<String>()).unwrap_or_default();
+    let model = m["responseModel"].as_str().or(m["model"].as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+    Ok(Reply { text, structured: None, model })
+}
+
 impl Agent {
-    fn command(&self, cwd: &Path) -> Command {
-        let mut c = Command::new(&self.claude);
-        c.current_dir(cwd).arg("-p").arg("--output-format").arg("json").arg("--no-session-persistence").arg("--model").arg(&self.model).arg("--effort").arg(&self.effort);
+    /// The reader as people see it: "Claude (opus, medium effort)", "pi (its default model, high thinking)".
+    pub fn describe(&self) -> String {
+        describe(self.harness, &self.model, &self.effort)
+    }
+
+    fn command(&self, req: &Request) -> Command {
+        let mut c = Command::new(&self.exe);
+        c.current_dir(req.cwd);
+        match self.harness {
+            Harness::Claude => {
+                c.arg("-p").arg("--output-format").arg("json").arg("--no-session-persistence").arg("--model").arg(&self.model).arg("--effort").arg(&self.effort);
+                match req.tools {
+                    Tools::None => {
+                        c.arg("--tools").arg("");
+                    }
+                    Tools::Read => {
+                        c.arg("--tools").arg("Read").arg("--allowed-tools").arg("Read");
+                    }
+                    Tools::Library => {
+                        c.arg("--tools").arg("Read,Grep,Glob").arg("--allowed-tools").arg("Read Grep Glob");
+                    }
+                }
+                match req.system {
+                    System::Replace(s) => c.arg("--system-prompt").arg(s),
+                    System::Append(s) => c.arg("--append-system-prompt").arg(s),
+                };
+                if let Some(schema) = req.schema {
+                    c.arg("--json-schema").arg(schema);
+                }
+            }
+            Harness::Pi => {
+                // One clean run: no session kept, nothing picked up from the folder it runs in
+                // (context files, skills, templates) and no MCP servers.
+                c.arg("--mode").arg("json").arg("--no-session").arg("--no-context-files").arg("--no-skills").arg("--no-prompt-templates").arg("--no-mcp");
+                if !self.model.trim().is_empty() {
+                    c.arg("--model").arg(self.model.trim());
+                }
+                c.arg("--thinking").arg(&self.effort);
+                match req.tools {
+                    Tools::None => c.arg("--no-tools"),
+                    Tools::Read => c.arg("--tools").arg("read"),
+                    Tools::Library => c.arg("--tools").arg("read,grep,find,ls"),
+                };
+                match req.system {
+                    System::Replace(s) => c.arg("--system-prompt").arg(s),
+                    System::Append(s) => c.arg("--append-system-prompt").arg(s),
+                };
+            }
+        }
+        // The prompt goes on stdin: a paper is longer than a command line may be.
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     }
 
-    fn run(&self, mut cmd: Command, input: &str) -> Result<Value> {
-        let mut child = cmd.spawn().with_context(|| format!("starting {}", self.claude.display()))?;
+    fn run(&self, req: &Request, input: &str) -> Result<Reply> {
+        let name = self.harness.exe();
+        let mut child = self.command(req).spawn().with_context(|| format!("starting {}", self.exe.display()))?;
         let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
         let input = input.to_owned();
         let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
@@ -279,7 +517,7 @@ impl Agent {
         };
         let out_t = drain(child.stdout.take().map(|o| Box::new(o) as Box<dyn std::io::Read + Send>));
         let err_t = drain(child.stderr.take().map(|e| Box::new(e) as Box<dyn std::io::Read + Send>));
-        // A hung `claude` (a login prompt, a stalled network) must not block the queue forever.
+        // A hung harness (a login prompt, a stalled network) must not block the queue forever.
         let deadline = std::time::Instant::now() + TIMEOUT;
         let status = loop {
             if let Some(st) = child.try_wait()? {
@@ -293,42 +531,26 @@ impl Agent {
             if std::time::Instant::now() > deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!("claude took longer than {} minutes and was stopped", TIMEOUT.as_secs() / 60);
+                bail!("{name} took longer than {} minutes and was stopped", TIMEOUT.as_secs() / 60);
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         };
         let _ = writer.join();
         let out = std::process::Output { status, stdout: out_t.join().unwrap_or_default(), stderr: err_t.join().unwrap_or_default() };
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let v: Value = serde_json::from_str(stdout.trim()).map_err(|_| {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let msg = if err.trim().is_empty() { stdout.chars().take(400).collect::<String>() } else { err.chars().take(400).collect() };
-            anyhow!("claude failed ({}): {}", out.status, msg.trim())
-        })?;
-        if v["is_error"] == Value::Bool(true) {
-            let why = v["result"].as_str().filter(|r| !r.trim().is_empty()).map(str::to_string).unwrap_or_else(|| {
-                let mut o = v.clone();
-                if let Some(m) = o.as_object_mut() {
-                    m.retain(|k, _| matches!(k.as_str(), "subtype" | "errors" | "num_turns" | "stop_reason" | "terminal_reason"));
-                }
-                o.to_string()
-            });
-            bail!("claude: {}", why.chars().take(600).collect::<String>());
+        match self.harness {
+            Harness::Claude => claude_reply(&out),
+            Harness::Pi => pi_reply(&out),
         }
-        Ok(v)
     }
 
     /// Read a paper and write its structured summary.
-    /// `figures` lists image files (relative to `cwd`) Claude may look at, with their captions.
+    /// `figures` lists image files (relative to `cwd`) the reader may look at, with their captions.
     pub fn summarize(&self, paper_text: &str, hints: &str, ctx: &LibraryContext, figures: &[String], cwd: &Path) -> Result<Summary> {
         let schema = summary_schema().to_string();
-        let mut cmd = self.command(cwd);
-        // Only the Read tool, and only for the figures.
-        let tools = if figures.is_empty() { "" } else { "Read" };
-        cmd.arg("--tools").arg(tools).arg("--system-prompt").arg(SUMMARY_SYSTEM).arg("--json-schema").arg(&schema);
-        if !figures.is_empty() {
-            cmd.arg("--allowed-tools").arg("Read");
-        }
+        // Only reading files, and only for the figures.
+        let tools = if figures.is_empty() { Tools::None } else { Tools::Read };
+        let req = Request { cwd, system: System::Replace(SUMMARY_SYSTEM), tools, schema: Some(&schema) };
+        let plain = Request { schema: None, ..req };
 
         let mut prompt = String::new();
         prompt.push_str("Read the paper below and fill in the structured summary.\n\n");
@@ -364,7 +586,7 @@ impl Agent {
         }
         if !figures.is_empty() {
             prompt.push_str(
-                "\n## Figures\nThe text below lost the paper's figures. They are images you can open with the Read tool. Before \
+                "\n## Figures\nThe text below lost the paper's figures. They are images you can open with your file-reading tool. Before \
                  writing the results and key numbers, look at the figures that carry the main results, and use what they show \
                  (trends, effect sizes, which method wins) alongside the text. Say only what the figure or the text supports.\n",
             );
@@ -377,37 +599,41 @@ impl Agent {
         prompt.push_str("\n## The paper (extracted from its PDF; `<!-- page N -->` marks pages)\n\n");
         prompt.push_str(&clip(paper_text));
 
-        let (v, out) = match self.run(cmd, &prompt) {
-            Ok(v) => {
-                let out = v.get("structured_output").cloned().filter(|o| o.is_object()).or_else(|| v["result"].as_str().and_then(parse_json_lenient));
-                (v, out)
-            }
-            // Structured output can give up on LaTeX-heavy papers (backslashes the model forgot to
-            // double). Ask once more for plain JSON text and repair it here.
-            Err(e) if format!("{e:#}").contains("structured output") => {
-                let mut cmd = self.command(cwd);
-                cmd.arg("--tools").arg(tools).arg("--system-prompt").arg(SUMMARY_SYSTEM);
-                if !figures.is_empty() {
-                    cmd.arg("--allowed-tools").arg("Read");
+        // Without structured output the schema goes in the prompt and the reply is repaired here.
+        let as_json = format!("{prompt}{}", json_instructions(&schema));
+        let parse = |r: &Reply| r.structured.clone().or_else(|| parse_json_lenient(&r.text));
+        let (reply, out) = match self.harness {
+            Harness::Claude => match self.run(&req, &prompt) {
+                Ok(r) => {
+                    let out = parse(&r);
+                    (r, out)
                 }
-                let mut p2 = prompt.clone();
-                p2.push_str("\n\n## Output\nReply with one JSON object only (no prose, no code fence) that follows this JSON schema. \
-                    It is JSON, so each backslash in a string is escaped once: LaTeX \\frac{a}{b} is written \"\\\\frac{a}{b}\" inside it.\n");
-                p2.push_str(&schema);
-                let v = self.run(cmd, &p2)?;
-                let out = v["result"].as_str().and_then(parse_json_lenient);
-                (v, out)
+                // Structured output can give up on LaTeX-heavy papers (backslashes the model forgot
+                // to double). Ask once more for plain JSON text and repair it here.
+                Err(e) if format!("{e:#}").contains("structured output") => {
+                    let r = self.run(&plain, &as_json)?;
+                    let out = parse(&r);
+                    (r, out)
+                }
+                Err(e) => return Err(e),
+            },
+            Harness::Pi => {
+                let r = self.run(&plain, &as_json)?;
+                match parse(&r).filter(looks_like_summary) {
+                    Some(out) => (r, Some(out)),
+                    // Nothing checks pi's reply against the schema: one more try when it wasn't one.
+                    None => {
+                        let r = self.run(&plain, &as_json)?;
+                        let out = parse(&r);
+                        (r, out)
+                    }
+                }
             }
-            Err(e) => return Err(e),
         };
-        let mut out = out.ok_or_else(|| anyhow!("claude returned no structured summary"))?;
+        let mut out = out.ok_or_else(|| anyhow!("{} returned no structured summary", self.harness.exe()))?;
         fix_latex_backslashes(&mut out);
         let mut s: Summary = serde_json::from_value(out).context("reading the summary")?;
-        // The model that wrote the most, not a helper model that ran alongside it.
-        s.model = v["modelUsage"]
-            .as_object()
-            .and_then(|m| m.iter().max_by_key(|(_, u)| u["outputTokens"].as_u64().unwrap_or(0)).map(|(k, _)| k.clone()))
-            .unwrap_or_else(|| self.model.clone());
+        s.model = reply.model.unwrap_or_else(|| if self.model.trim().is_empty() { self.harness.exe().to_string() } else { self.model.clone() });
         s.effort = self.effort.clone();
         s.generated_at = crate::db::now();
         Ok(s)
@@ -416,13 +642,17 @@ impl Agent {
     /// Answer a question from the library's notes. The agent can read, search and list files
     /// under `root` and nothing else; it cites papers as `[[key]]`.
     pub fn ask(&self, question: &str, catalog: &[String], root: &Path) -> Result<String> {
-        let mut cmd = self.command(root);
-        cmd.arg("--tools").arg("Read,Grep,Glob").arg("--allowed-tools").arg("Read Grep Glob").arg("--append-system-prompt").arg(
-            "You answer questions about a personal library of scientific papers. Each paper has a Markdown note in notes/<key>.md \
-             (summary, findings, methods, tags, links) and its full text in text/<key>.md. Search and read them to answer. \
-             Ground every claim in the library and cite papers inline as [[key]]. If the library does not contain the answer, say so \
-             plainly. Answer in well-structured Markdown, concise but complete; write math as LaTeX in $...$ or $$...$$. Do not modify any files.",
-        );
+        let req = Request {
+            cwd: root,
+            system: System::Append(
+                "You answer questions about a personal library of scientific papers. Each paper has a Markdown note in notes/<key>.md \
+                 (summary, findings, methods, tags, links) and its full text in text/<key>.md. Search and read them to answer. \
+                 Ground every claim in the library and cite papers inline as [[key]]. If the library does not contain the answer, say so \
+                 plainly. Answer in well-structured Markdown, concise but complete; write math as LaTeX in $...$ or $$...$$. Do not modify any files.",
+            ),
+            tools: Tools::Library,
+            schema: None,
+        };
         let mut prompt = String::from("Library catalog (key | year | title | tags | tldr):\n");
         for line in catalog.iter().take(600) {
             prompt.push_str(line);
@@ -430,20 +660,23 @@ impl Agent {
         }
         prompt.push_str("\nQuestion: ");
         prompt.push_str(question);
-        let v = self.run(cmd, &prompt)?;
-        Ok(v["result"].as_str().unwrap_or_default().trim().to_string())
+        Ok(self.run(&req, &prompt)?.text.trim().to_string())
     }
 
     /// Compare papers side by side. `papers` are `(key, title)`; their notes and full texts are
     /// read from the library at `root`.
     pub fn compare(&self, papers: &[(String, String)], focus: &str, root: &Path) -> Result<String> {
-        let mut cmd = self.command(root);
-        cmd.arg("--tools").arg("Read,Grep,Glob").arg("--allowed-tools").arg("Read Grep Glob").arg("--append-system-prompt").arg(
-            "You compare scientific papers for a researcher. Each paper has a structured note in notes/<key>.md and its full text \
-             in text/<key>.md; read the notes first and the full texts where you need detail. Be specific and accurate: report \
-             designs, sample sizes, data, methods, numbers and statistics as the papers give them, and say when something is not \
-             reported. Cite papers as [[key]]. Write Markdown; write math as LaTeX in $...$ or $$...$$. Do not modify any files.",
-        );
+        let req = Request {
+            cwd: root,
+            system: System::Append(
+                "You compare scientific papers for a researcher. Each paper has a structured note in notes/<key>.md and its full text \
+                 in text/<key>.md; read the notes first and the full texts where you need detail. Be specific and accurate: report \
+                 designs, sample sizes, data, methods, numbers and statistics as the papers give them, and say when something is not \
+                 reported. Cite papers as [[key]]. Write Markdown; write math as LaTeX in $...$ or $$...$$. Do not modify any files.",
+            ),
+            tools: Tools::Library,
+            schema: None,
+        };
         let mut prompt = String::from("Compare these papers:\n");
         for (key, title) in papers {
             prompt.push_str(&format!("- [[{key}]] {title}\n"));
@@ -459,8 +692,7 @@ impl Agent {
              3. **Where they agree**, 4. **Where they disagree or differ** (and possible reasons: data, design, definitions), \
              5. **Which to trust for what**, 6. **Open questions** they leave together.\n",
         );
-        let v = self.run(cmd, &prompt)?;
-        Ok(v["result"].as_str().unwrap_or_default().trim().to_string())
+        Ok(self.run(&req, &prompt)?.text.trim().to_string())
     }
 }
 
@@ -479,7 +711,7 @@ mod tests {
         let fake = dir.join("claude");
         std::fs::write(&fake, "#!/bin/sh\nsleep 60\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let agent = super::Agent { claude: fake, model: "opus".into(), effort: "low".into() };
+        let agent = super::Agent { harness: super::Harness::Claude, exe: fake, model: "opus".into(), effort: "low".into() };
         let flag = Arc::new(AtomicBool::new(false));
         super::stop_with(flag.clone());
         let f = flag.clone();
@@ -488,10 +720,104 @@ mod tests {
             f.store(true, Ordering::Relaxed);
         });
         let t = std::time::Instant::now();
-        let e = agent.run(agent.command(&dir), "hello").unwrap_err();
+        let req = super::Request { cwd: &dir, system: super::System::Append(""), tools: super::Tools::None, schema: None };
+        let e = agent.run(&req, "hello").unwrap_err();
         assert_eq!(e.to_string(), super::STOPPED);
         assert!(t.elapsed() < std::time::Duration::from_secs(5), "stopped promptly");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fake `pi` in a folder of its own: it saves its arguments and stdin next to itself and
+    /// prints `events` (JSONL) as pi's `--mode json` would.
+    #[cfg(unix)]
+    fn fake_pi(name: &str, events: &str) -> (std::path::PathBuf, super::Agent) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("papyrus-pi-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("events.jsonl"), events).unwrap();
+        let exe = dir.join("pi");
+        let script = format!(
+            "#!/bin/sh\nd='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$d/args\"\ncat > \"$d/stdin\"\ncat \"$d/events.jsonl\"\n",
+            dir.display()
+        );
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agent = super::Agent { harness: super::Harness::Pi, exe, model: String::new(), effort: "high".into() };
+        (dir, agent)
+    }
+
+    /// pi's events for one assistant message with this text and stop reason.
+    fn pi_events(text: &str, stop: &str, error: Option<&str>) -> String {
+        let msg = serde_json::json!({
+            "role": "assistant", "content": [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": text}],
+            "provider": "openai-codex", "model": "gpt-test", "stopReason": stop, "errorMessage": error,
+        });
+        [
+            serde_json::json!({"type": "session", "version": 3, "id": "x", "cwd": "/tmp"}),
+            serde_json::json!({"type": "agent_start"}),
+            serde_json::json!({"type": "message_end", "message": {"role": "user", "content": "q"}}),
+            serde_json::json!({"type": "message_end", "message": msg}),
+            serde_json::json!({"type": "agent_settled", "aborted": false}),
+        ]
+        .iter()
+        .map(|v| v.to_string() + "\n")
+        .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pi_answers_a_question_with_read_only_tools() {
+        let (dir, agent) = fake_pi("ask", &pi_events("They agree [[a2020]].", "stop", None));
+        let answer = agent.ask("Do they agree?", &["a2020 | 2020 | A | x | y".into()], &dir).unwrap();
+        assert_eq!(answer, "They agree [[a2020]].");
+        let args: Vec<String> = std::fs::read_to_string(dir.join("args")).unwrap().lines().map(str::to_string).collect();
+        let has = |a: &str, b: &str| args.windows(2).any(|w| w[0] == a && w[1] == b);
+        assert!(has("--mode", "json") && has("--tools", "read,grep,find,ls") && has("--thinking", "high"), "{args:?}");
+        for flag in ["--no-session", "--no-context-files", "--no-mcp", "--append-system-prompt"] {
+            assert!(args.iter().any(|a| a == flag), "{flag} missing: {args:?}");
+        }
+        assert!(!args.iter().any(|a| a == "--model"), "an empty model leaves pi's default");
+        assert!(std::fs::read_to_string(dir.join("stdin")).unwrap().ends_with("Question: Do they agree?"), "the prompt goes on stdin");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pi_writes_a_summary_from_json_in_its_reply() {
+        let reply = r#"Here it is: {"title": "A paper", "tldr": "It works.", "tags": ["x"], "equations": [{"latex": "\frac{a}{b}", "meaning": "m"}]}"#;
+        let (dir, agent) = fake_pi("summary", &pi_events(reply, "stop", None));
+        let ctx = super::LibraryContext { tags: vec![], catalog: vec![] };
+        let s = agent.summarize("Some text", "", &ctx, &[], &dir).unwrap();
+        assert_eq!((s.title.as_str(), s.tldr.as_str(), s.model.as_str(), s.effort.as_str()), ("A paper", "It works.", "gpt-test", "high"));
+        assert_eq!(s.equations[0].latex, r"\frac{a}{b}");
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert!(args.lines().any(|a| a == "--no-tools") && args.lines().any(|a| a == "--system-prompt"), "{args}");
+        assert!(std::fs::read_to_string(dir.join("stdin")).unwrap().contains("## Output"), "the schema is in the prompt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pi_errors_and_cut_off_replies_fail() {
+        let (dir, agent) = fake_pi("error", &pi_events("", "error", Some("No API key found for amazon-bedrock.")));
+        let e = agent.ask("q", &[], &dir).unwrap_err().to_string();
+        assert!(e.contains("No API key found"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (dir, agent) = fake_pi("length", &pi_events("half an ans", "length", None));
+        assert!(agent.ask("q", &[], &dir).unwrap_err().to_string().contains("cut off"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (dir, agent) = fake_pi("silent", "");
+        assert!(agent.ask("q", &[], &dir).unwrap_err().to_string().starts_with("pi failed"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn harness_names_round_trip() {
+        for h in super::Harness::ALL {
+            assert_eq!(super::Harness::parse(h.as_str()), h);
+        }
+        assert_eq!(super::Harness::parse(""), super::Harness::Claude, "old settings mean Claude Code");
     }
 
     #[test]

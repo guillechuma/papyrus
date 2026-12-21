@@ -12,7 +12,7 @@
 
 use papyrus_core::{Collection, Config, Feed, FeedItem, Highlight, Library, LinkView, Paper, ReadState, Reference, Status, SummaryVersion, TagCount};
 use std::sync::Arc;
-use crate::queue::{Job, Outcome, Queue};
+use crate::queue::{Event as PipelineEvent, Job, Queue, settle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -171,60 +171,23 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
         std::thread::Builder::new()
             .name("papyrus-pipeline".into())
             .spawn(move || {
-                papyrus_core::agent::stop_with(queue.stop_flag());
-                loop {
-                    let job = queue.take(|job| match job {
-                        Job::Reread(_, m, e) => (m.clone(), e.clone()),
-                        // Settings are read per paper, so changes apply to the next one.
-                        Job::Process(_) => {
-                            let c = Config::load();
-                            (c.model, c.effort)
-                        },
-                    });
-                    let id = job.id();
-                    let lib = match Library::open(&root) {
-                        Ok(l) => l,
-                        Err(e) => {
-                            queue.finish(Outcome::Failed);
-                            let _ = ev.send(Ev::Error(err(e)));
-                            wake();
-                            continue;
-                        }
-                    };
-                    // A malformed PDF must not take the queue down with it.
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let mut progress = |status: Status, msg: &str| {
-                            let _ = ev.send(Ev::Progress(id, status, msg.to_string()));
-                            wake();
+                papyrus_core::queue::run(&root, &queue, &mut |e| {
+                    match e {
+                        PipelineEvent::Progress(id, status, msg) => {
+                            let _ = ev.send(Ev::Progress(id, status, msg));
                             if matches!(status, Status::Summarizing | Status::Ready) {
                                 let _ = store.send(Cmd::Refresh);
                             }
-                        };
-                        match &job {
-                            Job::Process(_) => lib.process(id, &mut progress),
-                            Job::Reread(_, model, effort) => lib.reread(id, Some(model), Some(effort), &mut progress),
                         }
-                    }));
-                    if r.is_err() {
-                        let msg = "Papyrus crashed while reading this paper (the PDF may be malformed). Try another copy of the PDF.";
-                        let _ = lib.db.set_status(id, Status::Failed, Some(msg));
-                        let _ = ev.send(Ev::Progress(id, Status::Failed, msg.into()));
+                        PipelineEvent::Error(msg) => {
+                            let _ = ev.send(Ev::Error(msg));
+                        }
+                        PipelineEvent::Finished(..) => {
+                            let _ = store.send(Cmd::Refresh);
+                        }
                     }
-                    let status = lib.db.paper(id).map(|p| p.status).unwrap_or(Status::Failed);
-                    let outcome = if queue.stopping() && status != Status::Ready {
-                        // Put it back as it was before the reading started.
-                        let back = settle(&lib, id);
-                        let _ = ev.send(Ev::Progress(id, back, papyrus_core::agent::STOPPED.into()));
-                        Outcome::Stopped
-                    } else if status == Status::Ready {
-                        Outcome::Read
-                    } else {
-                        Outcome::Failed
-                    };
-                    queue.finish(outcome);
-                    let _ = store.send(Cmd::Refresh);
                     wake();
-                }
+                })
             })
             .expect("pipeline thread");
     }
@@ -656,16 +619,6 @@ fn sentence_case(s: &str) -> String {
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
-/// Put a paper that won't be read now back as it was: its reading if it has one, else waiting
-/// to be read.
-fn settle(lib: &Library, id: i64) -> Status {
-    let status = match lib.db.paper(id) {
-        Ok(p) if p.summary.is_some() => Status::Ready,
-        _ => Status::Unread,
-    };
-    let _ = lib.db.set_status(id, status, None);
-    status
-}
 
 /// A figure ready to show: its image decoded.
 pub struct Shown {

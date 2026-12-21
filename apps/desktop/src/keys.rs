@@ -64,7 +64,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("g a", "All papers"),
             ("g s", "Starred"),
             ("g n", "New papers"),
-            ("g q", "Claude's queue"),
+            ("g q", "Reading queue"),
             ("g u", "Not read yet"),
             ("g p", "Needs PDF"),
             ("g t", "To read"),
@@ -103,7 +103,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         "New papers",
         &[("j k or ↓ ↑", "Next or previous paper"), ("a or Enter", "Add it to the library"), ("x", "Dismiss it"), ("o", "Open it in the browser")],
     ),
-    ("Claude's queue", &[("p", "Pause or resume")]),
+    ("Reading queue", &[("p", "Pause or resume")]),
 ];
 
 /// The key a shortcut table entry gives for an action, to print beside it.
@@ -173,7 +173,7 @@ fn everything(s: &App) -> Vec<Item> {
         item("All papers", "Go to", Act::Filter(Filter::All)),
         item("Starred", "Go to", Act::Filter(Filter::Starred)),
         item("New papers", "Go to", Act::Page(Page::Feed)),
-        item("Claude's queue", "Go to", Act::Page(Page::Queue)),
+        item("Reading queue", "Go to", Act::Page(Page::Queue)),
         item("Not read yet", "Go to", Act::Filter(Filter::Unread)),
         item("Needs PDF", "Go to", Act::Filter(Filter::NeedsPdf)),
         item("To read", "Go to", Act::Filter(Filter::Reading(ReadState::ToRead))),
@@ -217,7 +217,7 @@ fn everything(s: &App) -> Vec<Item> {
         }
     }
     let paused = s.queue().paused;
-    v.push(item(if paused { "Resume Claude" } else { "Pause Claude" }, "Claude's queue", Act::Pause(!paused)));
+    v.push(item(if paused { "Resume reading" } else { "Pause reading" }, "Reading queue", Act::Pause(!paused)));
     v.push(item("Show or hide the sidebar", "Window", Act::Sidebar));
     v.push(item("Keyboard shortcuts", "Help", Act::Help));
     for c in &s.snap.collections {
@@ -282,7 +282,7 @@ pub fn palette_items(s: &App, query: &str) -> Vec<Item> {
         .collect();
     scored.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
     let mut v: Vec<Item> = scored.into_iter().map(|(_, i)| i).take(60).collect();
-    v.push(Item { title: format!("Ask the library: “{q}”"), detail: "Claude answers from your papers".into(), keys: String::new(), act: Act::Ask(q.to_string()), words: String::new() });
+    v.push(Item { title: format!("Ask the library: “{q}”"), detail: format!("{} answers from your papers", s.reader()), keys: String::new(), act: Act::Ask(q.to_string()), words: String::new() });
     v
 }
 
@@ -416,7 +416,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
         Act::FeedsSeen => s.send(Cmd::MarkFeedsSeen),
         Act::Pause(on) => {
             s.send(Cmd::Pause(on));
-            s.notify(if on { "Claude paused: the paper it is on finishes" } else { "Claude resumed" }, false);
+            s.notify(if on { "Reading paused: the paper being read finishes" } else { "Reading resumed" }, false);
         }
         Act::Sidebar => s.sidebar.toggle(),
         Act::Help => {
@@ -680,8 +680,8 @@ mod tests {
     fn scores_prefer_whole_words_at_the_start() {
         assert!(score("Moderated estimation of fold change", "fold").unwrap() > score("Moderated estimation of fold change", "old").unwrap());
         assert!(score("Attention is all you need", "att").unwrap() > score("Moderated estimation", "est").unwrap());
-        assert!(score("Claude's queue", "cq").is_some());
-        assert!(score("Claude's queue", "qc").is_none());
+        assert!(score("Reading queue", "rq").is_some());
+        assert!(score("Reading queue", "qr").is_none());
         assert!(score("DESeq2 love2014moderated", "love 2014").is_some());
         assert!(score("Settings", "xyz").is_none());
     }

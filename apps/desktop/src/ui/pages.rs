@@ -6,7 +6,7 @@ use crate::ui::detail::{markdown, wikilinks, wikilinks_short};
 use crate::ui::list::el_spacer;
 use crate::worker::Cmd;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
-use papyrus_core::{EFFORTS, MODELS};
+use papyrus_core::{EFFORTS, Harness, MODELS};
 use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Kit, SegmentedControl, Spinner, TextArea, TextInput};
 
 fn page(title: &str, subtitle: &str, body: El, k: &Kit) -> El {
@@ -62,7 +62,7 @@ pub fn ask(s: &App, k: &Kit) -> El {
     }
     for qa in s.qa.iter().rev() {
         let answer: El = match &qa.answer {
-            None => row().gap(10.0).items_center().child(Spinner::new().build(k)).child(text("Claude is reading your notes…").font(k.ty.ui).color(c.text_muted)),
+            None => row().gap(10.0).items_center().child(Spinner::new().build(k)).child(text(format!("{} is reading your notes…", s.reader())).font(k.ty.ui).color(c.text_muted)),
             Some(Ok(a)) => markdown(&wikilinks(a, s), k),
             Some(Err(e)) => Callout::danger().title("Couldn't answer").description(e.clone()).build(k),
         };
@@ -98,7 +98,8 @@ pub fn ask(s: &App, k: &Kit) -> El {
         )
         .child(Button::new("Ask").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).disabled(ready == 0).on_press(|s: &mut App| s.ask()).build(k).key("ask-btn"));
     let subtitle = format!(
-        "Claude searches the notes and full texts of your {ready} summarized paper{} and answers with citations you can click. Return sends, Shift+Return adds a line.",
+        "{} searches the notes and full texts of your {ready} summarized paper{} and answers with citations you can click. Return sends, Shift+Return adds a line.",
+        s.reader(),
         if ready == 1 { "" } else { "s" }
     );
     page("Ask the library", &subtitle, col().w_full().gap(18.0).child(composer).child(thread), k)
@@ -108,7 +109,7 @@ pub fn tags(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let mut list = col().w_full().gap(2.0);
     if s.snap.tags.is_empty() {
-        list = list.child(text("No tags yet. Claude tags each paper it reads, reusing your existing tags.").font(k.ty.ui).color(c.text_muted));
+        list = list.child(text(format!("No tags yet. {} tags each paper it reads, reusing your existing tags.", s.reader())).font(k.ty.ui).color(c.text_muted));
     }
     for t in &s.snap.tags {
         let tag = t.tag.clone();
@@ -161,11 +162,19 @@ pub fn tags(s: &App, k: &Kit) -> El {
 pub fn settings(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let field = |label: &str, hint: &str, input: El| col().w_full().gap(6.0).child(text(label.to_owned()).font(k.ty.ui_medium).color(c.text_base)).child(input).child(text(hint.to_owned()).font(k.ty.small).color(c.text_muted).wrap());
-    let claude = papyrus_core::agent::find_claude(Some(&s.settings_claude.text));
-    let body = col()
-        .w_full()
-        .gap(20.0)
-        .child(field(
+    let harness = s.snap.config.harness();
+    let reader = harness.name();
+    let mut body = col().w_full().gap(20.0).child(field(
+        "Reader",
+        "The program that reads your papers and answers questions, using your own login in it. Claude Code reads with Claude; pi reads with whichever model pi is signed in to.",
+        SegmentedControl::new(&["Claude Code", "pi"], Harness::ALL.iter().position(|h| *h == harness))
+            .fit()
+            .on_pick(|s: &mut App, i, _: &mut Tx| s.pick_harness(Harness::ALL[i.min(1)]))
+            .build(k)
+            .key("set-harness"),
+    ));
+    body = match harness {
+        Harness::Claude => body.child(field(
             "Model",
             "Opus reads most thoroughly; Sonnet is faster; Haiku is quickest. You can also type a full model id.",
             col()
@@ -178,10 +187,17 @@ pub fn settings(s: &App, k: &Kit) -> El {
                         .key("set-model-pick"),
                 )
                 .child(TextInput::new(&s.settings_model).placeholder("opus").on_edit(|s: &mut App| &mut s.settings_model).build(k).key("set-model")),
-        ))
+        )),
+        Harness::Pi => body.child(field(
+            "Model",
+            "As pi names it: provider/model, or a pattern pi matches (`pi --list-models` lists yours). Leave empty to use the default model set in pi.",
+            TextInput::new(&s.settings_pi_model).placeholder("pi's default model").on_edit(|s: &mut App| &mut s.settings_pi_model).on_submit(|s: &mut App, _: &mut Tx| s.save_settings()).build(k).key("set-pi-model"),
+        )),
+    };
+    body = body
         .child(field(
             "Thinking",
-            "How hard Claude thinks before writing. Medium is a good balance; high and above read more carefully, take longer, and use more of your plan.",
+            &format!("How hard {reader} thinks before writing. Medium is a good balance; high and above read more carefully, take longer, and use more of your plan."),
             SegmentedControl::new(&["Low", "Medium", "High", "XHigh", "Max"], EFFORTS.iter().position(|e| *e == s.settings_effort))
                 .fit()
                 .on_pick(|s: &mut App, i, _: &mut Tx| s.pick_effort(EFFORTS[i.min(4)]))
@@ -190,23 +206,40 @@ pub fn settings(s: &App, k: &Kit) -> El {
         ))
         .child(
             rune_kit::Checkbox::new(s.snap.config.show_figures)
-                .label("Let Claude look at the figures")
-                .description("Claude sees the figures as images while it reads, not only their captions, so results shown in plots make it into the digest. Takes longer and uses more of your plan.")
+                .label(format!("Let {reader} look at the figures"))
+                .description(format!("{reader} sees the figures as images while it reads, not only their captions, so results shown in plots make it into the digest. Takes longer and uses more of your plan."))
                 .on_toggle(|s: &mut App| {
                     s.snap.config.show_figures = !s.snap.config.show_figures;
                     s.save_settings();
                 })
                 .build(k)
                 .key("set-show-figures"),
-        )
-        .child(field(
-            "Claude Code executable",
-            &match &claude {
-                Some(p) => format!("Using {}. Leave empty to find `claude` on your PATH.", p.display()),
-                None => "Not found. Install Claude Code, or enter the path to the `claude` executable.".into(),
-            },
-            TextInput::new(&s.settings_claude).placeholder("found on PATH").on_edit(|s: &mut App| &mut s.settings_claude).build(k).key("set-claude"),
-        ))
+        );
+    body = match harness {
+        Harness::Claude => {
+            let found = papyrus_core::agent::find_harness(Harness::Claude, Some(&s.settings_claude.text));
+            body.child(field(
+                "Claude Code executable",
+                &match &found {
+                    Some(p) => format!("Using {}. Leave empty to find `claude` on your PATH.", p.display()),
+                    None => "Not found. Install Claude Code, or enter the path to the `claude` executable.".into(),
+                },
+                TextInput::new(&s.settings_claude).placeholder("found on PATH").on_edit(|s: &mut App| &mut s.settings_claude).build(k).key("set-claude"),
+            ))
+        }
+        Harness::Pi => {
+            let found = papyrus_core::agent::find_harness(Harness::Pi, Some(&s.settings_pi_path.text));
+            body.child(field(
+                "pi executable",
+                &match &found {
+                    Some(p) => format!("Using {}. Leave empty to find `pi` on your PATH.", p.display()),
+                    None => "Not found. Install pi, or enter the path to the `pi` executable.".into(),
+                },
+                TextInput::new(&s.settings_pi_path).placeholder("found on PATH").on_edit(|s: &mut App| &mut s.settings_pi_path).build(k).key("set-pi-path"),
+            ))
+        }
+    };
+    let body = body
         .child(field(
             "Contact e-mail for Unpaywall",
             "Unpaywall, the largest index of open-access PDFs, asks API users for an e-mail address. It is sent only to Unpaywall. Leave empty to skip it; arXiv, bioRxiv, OpenAlex, Semantic Scholar, the publisher and Europe PMC are still tried.",
@@ -290,7 +323,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
     let n = s.snap.papers.len();
     let body = body.child(rune::el().w_full().h(1.0).fill(c.border_weak)).child(field(
         "Export and import",
-        "An export is one .papyrus file with your papers, Claude's readings, tags, collections, links, PDFs and extracted text. Importing one (or dropping it on the window) merges it into this library: papers already here gain what the file adds and nothing is overwritten; new papers arrive already read. To export some papers only, use the button above the paper list or a paper's ⋯ menu.\n\nComing from Zotero, Mendeley or EndNote? Export your library there as BibTeX or RIS, with files, and import it here. PDFs are taken from the paths in the file, and papers without one are fetched by DOI. Claude then reads each new paper, which takes a while for a large library.",
+        "An export is one .papyrus file with your papers, their readings, tags, collections, links, PDFs and extracted text. Importing one (or dropping it on the window) merges it into this library: papers already here gain what the file adds and nothing is overwritten; new papers arrive already read. To export some papers only, use the button above the paper list or a paper's ⋯ menu.\n\nComing from Zotero, Mendeley or EndNote? Export your library there as BibTeX or RIS, with files, and import it here. PDFs are taken from the paths in the file, and papers without one are fetched by DOI. Each new paper is then read, which takes a while for a large library.",
         col()
             .w_full()
             .gap(10.0)
@@ -326,7 +359,11 @@ pub fn settings(s: &App, k: &Kit) -> El {
                     .child(text(format!("{n} paper{}", if n == 1 { "" } else { "s" })).font(k.ty.small).color(c.text_faint)),
             ),
     ));
-    page("Settings", "Papyrus reads papers with Claude Code, using your own Claude login.", body, k)
+    let intro = match harness {
+        Harness::Claude => "Papyrus reads papers with Claude Code, using your own Claude login.",
+        Harness::Pi => "Papyrus reads papers with pi, using the models you have signed in to in pi.",
+    };
+    page("Settings", intro, body, k)
 }
 
 const SOURCES: [(&str, &str); 3] = [("arXiv", "arxiv"), ("bioRxiv / medRxiv", "preprints"), ("PubMed", "pubmed")];
@@ -464,7 +501,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     // Papers found.
     let items = s.feed_visible();
     if s.snap.feeds.is_empty() {
-        body = body.child(Callout::info().title("Follow the topics you work on").description("Papyrus looks for new papers on arXiv, bioRxiv and medRxiv, and in PubMed if you tick it, every six hours while it runs. Follow words, or everything new in a bioRxiv subject such as Genomics. Add the ones you want with one click and Claude reads them.").build(k));
+        body = body.child(Callout::info().title("Follow the topics you work on").description("Papyrus looks for new papers on arXiv, bioRxiv and medRxiv, and in PubMed if you tick it, every six hours while it runs. Follow words, or everything new in a bioRxiv subject such as Genomics. Add the ones you want with one click and they are read for you.").build(k));
     } else if items.is_empty() {
         body = body.child(text("Nothing new. Papers already in your library are left out.").font(k.ty.ui).color(c.text_muted));
     }
@@ -496,7 +533,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     Button::new(format!("{} Add to library", g::PLUS))
                         .variant(ButtonVariant::Contrast)
                         .control_size(ControlSize::Small)
-                        .help("Claude reads it once the PDF is fetched")
+                        .help("It is read once the PDF is fetched")
                         .on_press(move |s: &mut App| s.send(Cmd::AddFromFeed(iid, ident.clone())))
                         .build(k)
                         .key(format!("feed-add-{iid}")),
@@ -552,7 +589,7 @@ pub fn compare(s: &App, k: &Kit) -> El {
                     .radius(k.radius.md)
                     .fill(c.layer_01)
                     .child(Spinner::new().build(k))
-                    .child(text(format!("Claude is reading the {} papers and comparing them. This takes a minute or two.", run.ids.len())).font(k.ty.ui).color(c.text_muted).wrap().shrink()),
+                    .child(text(format!("{} is reading the {} papers and comparing them. This takes a minute or two.", s.reader(), run.ids.len())).font(k.ty.ui).color(c.text_muted).wrap().shrink()),
             );
         }
         Some(Err(e)) => body = body.child(Callout::danger().title("Couldn't compare").description(e.clone()).build(k)),
@@ -735,7 +772,7 @@ pub fn queue(s: &App, k: &Kit) -> El {
     }
 
     if pending == 0 && failed.is_empty() && q.done.is_empty() {
-        body = body.child(text("Nothing to read. Papers you add or ask Claude to read wait here, and are read one at a time.").font(k.ty.ui).color(c.text_muted).wrap());
+        body = body.child(text("Nothing to read. Papers you add or ask to have read wait here, and are read one at a time.").font(k.ty.ui).color(c.text_muted).wrap());
     }
-    page("Claude's queue", &format!("Claude reads one paper at a time with {} at {} effort; change that in Settings.", s.snap.config.model, s.snap.config.effort), body, k)
+    page("Reading queue", &format!("Papers are read one at a time by {}; change that in Settings.", s.snap.config.describe_reader()), body, k)
 }

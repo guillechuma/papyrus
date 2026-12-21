@@ -4,7 +4,7 @@
 //! Headless: `-- --snap out.png [--scene NAME]`, `-- --tree tree.json`, `-- --list-scenes`.
 
 mod keys;
-mod queue;
+pub(crate) use papyrus_core::queue;
 mod state;
 mod theme;
 mod alerts;

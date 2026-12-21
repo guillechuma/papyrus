@@ -6,7 +6,7 @@ use crate::ui::list::el_spacer;
 use crate::undo::Undoable;
 use crate::worker::Cmd;
 use papyrus_core::model::relation_label;
-use papyrus_core::{EFFORTS, MODELS, Paper, ReadState, Status, note};
+use papyrus_core::{EFFORTS, Harness, MODELS, Paper, ReadState, Status, note};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, SegmentedControl, Spinner, TextArea, TextInput};
 
@@ -281,15 +281,13 @@ fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
         .child(row().gap(8.0).items_center().child(icon(g::REFRESH, 12.0, c.text_accent, k)).child(text("Read it again").font(k.ty.ui_medium).color(c.text_base)))
         .child(text(current.unwrap_or_else(|| "Not read yet".into())).font(k.ty.small).color(c.text_muted));
     let model_at = MODELS.iter().position(|m| *m == s.reread_model);
+    // pi's models are whatever pi is signed in to: it reads with the one in Settings.
+    let model_pick = match s.snap.config.harness() {
+        Harness::Claude => SegmentedControl::new(&["Opus", "Sonnet", "Haiku"], model_at).fit().on_pick(|s: &mut App, i, _: &mut Tx| s.reread_model = MODELS[i.min(2)].into()).build(k).key("reread-model"),
+        Harness::Pi => text(format!("pi, {} (set in Settings)", if s.reread_model.is_empty() { "its default model" } else { s.reread_model.as_str() })).font(k.ty.small).color(c.text_base).key("reread-model"),
+    };
     panel = panel
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .items_center()
-                .child(text("Model").font(k.ty.small).color(c.text_muted).w(60.0))
-                .child(SegmentedControl::new(&["Opus", "Sonnet", "Haiku"], model_at).fit().on_pick(|s: &mut App, i, _: &mut Tx| s.reread_model = MODELS[i.min(2)].into()).build(k).key("reread-model")),
-        )
+        .child(row().w_full().gap(10.0).items_center().child(text("Model").font(k.ty.small).color(c.text_muted).w(60.0)).child(model_pick))
         .child(
             row()
                 .w_full()
@@ -501,7 +499,7 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                 "It has no PDF yet: drop one on this window, or choose it."
             };
             let mut buttons = row().w_full().gap(8.0).flex_wrap().items_center().child(
-                Button::new(format!("{}  Read with Claude", g::BULB))
+                Button::new(format!("{}  Read with {}", g::BULB, s.reader()))
                     .variant(ButtonVariant::Contrast)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut App| s.send(Cmd::Read(vec![id])))
@@ -521,7 +519,7 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                     .fill(c.layer_01)
                     .border(1.0, c.border_weak)
                     .child(row().gap(8.0).items_center().child(icon(g::SQUARE_O, 13.0, c.text_muted, k)).child(text("Not read yet").font(k.ty.ui_medium).color(c.text_strong)))
-                    .child(text(format!("Imported with its details only. Claude reads it when you ask. {source}")).font(k.ty.ui).color(c.text_muted).wrap())
+                    .child(text(format!("Imported with its details only. {} reads it when you ask. {source}", s.reader())).font(k.ty.ui).color(c.text_muted).wrap())
                     .child(buttons)
                     .key("unread"),
             )
@@ -561,7 +559,7 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                 .fill(c.layer_01)
                 .border(1.0, c.border_weak)
                 .child(row().gap(8.0).items_center().child(icon(g::PDF, 13.0, c.warning.icon, k)).child(text("Papyrus needs the PDF").font(k.ty.ui_medium).color(c.text_strong)))
-                .child(text("No open-access copy was found. Download the PDF from the publisher (or through your library), then drop it anywhere on this window, choose it, or save it to the inbox: it finds its paper by DOI and Claude reads it right away.").font(k.ty.ui).color(c.text_muted).wrap())
+                .child(text(format!("No open-access copy was found. Download the PDF from the publisher (or through your library), then drop it anywhere on this window, choose it, or save it to the inbox: it finds its paper by DOI and {} reads it right away.", s.reader())).font(k.ty.ui).color(c.text_muted).wrap())
                 .child(buttons);
             if !tried.is_empty() {
                 let line = tried.iter().map(|(src, why)| format!("{src}: {why}")).collect::<Vec<_>>().join("   ");
@@ -739,9 +737,9 @@ fn connections(s: &App, p: &Paper, k: &Kit) -> El {
     let c = &k.c;
     let mut out = col().w_full().gap(10.0);
     let links = s.snap.links.get(&p.id).cloned().unwrap_or_default();
-    out = out.child(text("Linked by Claude").font(k.ty.ui_medium).color(c.text_base));
+    out = out.child(text("Linked papers").font(k.ty.ui_medium).color(c.text_base));
     if links.is_empty() {
-        out = out.child(text("No links yet. As more papers are read, Claude links this one to related work in your library.").font(k.ty.small).color(c.text_muted).wrap());
+        out = out.child(text(format!("No links yet. As more papers are read, {} links this one to related work in your library.", s.reader())).font(k.ty.small).color(c.text_muted).wrap());
     }
     for l in &links {
         let key = l.other_key.clone();
@@ -894,7 +892,7 @@ fn references(s: &App, p: &Paper, k: &Kit) -> El {
                             Button::new(format!("{} Add", g::PLUS))
                                 .variant(ButtonVariant::Outline)
                                 .control_size(ControlSize::Small)
-                                .help("Add it to the library and have Claude read it")
+                                .help(format!("Add it to the library and have {} read it", s.reader()))
                                 .on_press(move |s: &mut App| s.send(Cmd::Add(vec![doi.clone()])))
                                 .build(k),
                         );
@@ -1094,7 +1092,7 @@ fn body(s: &App, p: &Paper, k: &Kit) -> El {
             md.push_str(&format!("## Abstract\n\n{a}\n"));
         }
         if md.is_empty() {
-            return text(if p.status.busy() { "Claude is reading. The digest appears here when it's done." } else { "The digest appears here once Claude has read the paper." }).font(k.ty.ui).color(k.c.text_faint).wrap();
+            return text(if p.status.busy() { format!("{} is reading. The digest appears here when it's done.", s.reader()) } else { format!("The digest appears here once {} has read the paper.", s.reader()) }).font(k.ty.ui).color(k.c.text_faint).wrap();
         }
         markdown(&md, k)
     };
@@ -1250,7 +1248,7 @@ fn welcome(s: &App, k: &Kit) -> El {
     let (fill, ink) = marker(k);
     body = body
         .child(text("Start your library").font(style(k.ty.body_medium, 22.0, 680.0)).color(c.text_strong))
-        .child(text("Give Papyrus a paper and Claude reads it for you: the question, how it was done, what was found, how far to trust it. Everything is filed as notes you keep.").font(k.ty.ui).color(c.text_muted).wrap())
+        .child(text(format!("Give Papyrus a paper and {} reads it for you: the question, how it was done, what was found, how far to trust it. Everything is filed as notes you keep.", s.reader())).font(k.ty.ui).color(c.text_muted).wrap())
         .child(
             col()
                 .w_full()

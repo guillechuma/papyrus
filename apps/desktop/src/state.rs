@@ -116,6 +116,8 @@ pub struct App {
     pub rename_tag: Option<(String, TextEdit)>,
     pub settings_model: TextEdit,
     pub settings_claude: TextEdit,
+    pub settings_pi_model: TextEdit,
+    pub settings_pi_path: TextEdit,
     pub settings_email: TextEdit,
     pub settings_effort: String,
     pub settings_library: TextEdit,
@@ -234,6 +236,8 @@ impl App {
             rename_tag: None,
             settings_model: TextEdit::new(c.model),
             settings_claude: TextEdit::new(c.claude_path),
+            settings_pi_model: TextEdit::new(c.pi_model),
+            settings_pi_path: TextEdit::new(c.pi_path),
             settings_email: TextEdit::new(c.contact_email),
             settings_effort: if c.effort.is_empty() { "medium".into() } else { c.effort },
             settings_library: TextEdit::new(c.library),
@@ -520,6 +524,8 @@ impl App {
         let mut c = self.snap.config.clone();
         c.model = self.settings_model.text.trim().to_string();
         c.claude_path = self.settings_claude.text.trim().to_string();
+        c.pi_model = self.settings_pi_model.text.trim().to_string();
+        c.pi_path = self.settings_pi_path.text.trim().to_string();
         c.contact_email = self.settings_email.text.trim().to_string();
         c.effort = self.settings_effort.clone();
         let moved = c.library.trim() != self.settings_library.text.trim();
@@ -537,6 +543,17 @@ impl App {
         self.save_settings();
     }
 
+    /// The reader picked in Settings: saved right away.
+    pub fn pick_harness(&mut self, h: papyrus_core::Harness) {
+        self.snap.config.harness = h.as_str().to_string();
+        self.save_settings();
+    }
+
+    /// Who reads papers, as people see it in a sentence: "Claude", "pi".
+    pub fn reader(&self) -> &'static str {
+        self.snap.config.harness().name()
+    }
+
     pub fn pick_effort(&mut self, e: &str) {
         self.settings_effort = e.to_string();
         self.save_settings();
@@ -546,8 +563,8 @@ impl App {
     pub fn open_reread(&mut self) {
         self.reread_open = !self.reread_open;
         if self.reread_open {
-            self.reread_model = self.snap.config.model.clone();
-            self.reread_effort = if self.snap.config.effort.is_empty() { "medium".into() } else { self.snap.config.effort.clone() };
+            self.reread_model = self.snap.config.reading_model();
+            self.reread_effort = self.snap.config.reading_effort();
             if let Some(id) = self.selected {
                 self.send(crate::worker::Cmd::LoadHistory(id));
             }
@@ -710,7 +727,7 @@ impl App {
                         }
                         // Away from the app, the system says so instead.
                         let heading = match status {
-                            Status::Ready => Some("Claude finished reading"),
+                            Status::Ready => Some("Finished reading"),
                             Status::NeedsPdf => Some("Needs its PDF"),
                             Status::Failed => Some("Couldn't read it"),
                             _ => None,
@@ -739,7 +756,7 @@ impl App {
                         }
                     }
                     if added > 0 {
-                        self.notify(if added == 1 { "Added — Claude will read it next".to_string() } else { format!("Added {added} papers") }, false);
+                        self.notify(if added == 1 { format!("Added — {} will read it next", self.reader()) } else { format!("Added {added} papers") }, false);
                     }
                 }
                 Ev::SearchHits(generation, ids) => {

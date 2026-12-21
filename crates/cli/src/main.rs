@@ -8,7 +8,7 @@
 //! papyrus-cli ask <question>                ask the library
 //! papyrus-cli tags                          tags by use
 //! papyrus-cli retry <key>                   process a paper again
-//! papyrus-cli read [key…]                   have Claude read imported papers (all unread ones
+//! papyrus-cli read [key…]                   read imported papers (all unread ones
 //!                                           without keys)
 //! papyrus-cli notes                         rewrite every note
 //! papyrus-cli bib [key…]                    BibTeX for the given papers, or all
