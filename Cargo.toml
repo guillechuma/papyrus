@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "apps/desktop"]
+members = ["crates/core", "crates/server", "crates/cli", "apps/desktop"]
 
 [workspace.package]
 edition = "2024"
@@ -9,6 +9,7 @@ license = "MIT"
 
 [workspace.dependencies]
 papyrus-core = { path = "crates/core" }
+papyrus-server = { path = "crates/server" }
 # Rune is pinned to the exact rev Darkline's viewer is built against: one Rune in the graph.
 rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea" }

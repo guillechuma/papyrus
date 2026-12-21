@@ -47,6 +47,9 @@ pub struct Config {
     /// The library's proxy link, the paper's address added to its end (EZproxy's
     /// `https://login.ezproxy.example.edu/login?url=`), or with `{url}` where it goes.
     pub library_proxy: String,
+    /// The home base this device syncs with (its Tailscale name, `name:port` or a URL);
+    /// empty when the library stands alone.
+    pub home_base: String,
 }
 
 impl Config {
@@ -102,6 +105,7 @@ impl Default for Config {
             watch_folder: String::new(),
             show_figures: false,
             library_proxy: String::new(),
+            home_base: String::new(),
         }
     }
 }

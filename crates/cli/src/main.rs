@@ -27,14 +27,24 @@
 //!                                           and reading status
 //! papyrus-cli feed add <words> | feed check | feed list
 //! papyrus-cli feed subject <bioRxiv subject> [-- words]   everything new in a bioRxiv subject
+//! papyrus-cli sync [--home-base NAME]       sync with the home base: send this library's edits,
+//!                                           take in the home base's changes and files
+//! papyrus-cli serve [--port N] [--address IP]
+//!                                           be this library's home base: read papers and
+//!                                           answer its devices, on this machine's Tailscale
+//!                                           address (or 127.0.0.1 to try it locally)
 //! ```
-//! The library is `$PAPYRUS_HOME` or `~/Papyrus`.
+//! The library is `$PAPYRUS_HOME` or `~/Papyrus`. With a home base set (`home_base` in the
+//! settings), `add`, `read`, `retry`, `reread`, `mark`, `ask` and `compare` go to the home base,
+//! which does the reading; edits wait in the outbox when it can't be reached.
 
 use anyhow::{Result, bail};
+use papyrus_core::homebase::HomeBase;
+use papyrus_core::sync::Op;
 use papyrus_core::{Library, Status, default_root};
 
 fn usage() -> ! {
-    eprintln!("usage: papyrus-cli <add|list|show|search|ask|tags|retry|notes|bib|reread|mark|refs|compare|import|export|read|feed> [args]\nlibrary: {}", default_root().display());
+    eprintln!("usage: papyrus-cli <add|list|show|search|ask|tags|retry|notes|bib|reread|mark|refs|compare|import|export|read|feed|sync|serve> [args]\nlibrary: {}", default_root().display());
     std::process::exit(2)
 }
 
@@ -60,7 +70,16 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else { usage() };
     let rest = &args[1..];
+    if cmd == "serve" {
+        return serve(rest);
+    }
     let lib = Library::open(default_root())?;
+    if cmd == "sync" {
+        return sync(&lib, rest);
+    }
+    if lib.has_home_base() && via_home_base(&lib, cmd, rest)? {
+        return Ok(());
+    }
     match cmd.as_str() {
         "add" => {
             for input in rest {
@@ -241,4 +260,121 @@ fn main() -> Result<()> {
         _ => usage(),
     }
     Ok(())
+}
+
+/// `serve [--port N] [--address IP]`: run until stopped.
+fn serve(args: &[String]) -> Result<()> {
+    let mut port = papyrus_server::DEFAULT_PORT;
+    let mut address = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--port" => port = it.next().and_then(|p| p.parse().ok()).ok_or_else(|| anyhow::anyhow!("--port needs a number"))?,
+            "--address" => address = Some(it.next().and_then(|a| a.parse().ok()).ok_or_else(|| anyhow::anyhow!("--address needs an IP address"))?),
+            _ => usage(),
+        }
+    }
+    let root = default_root();
+    let config = papyrus_core::Config::load();
+    let server = papyrus_server::Server::start(papyrus_server::Options { root: root.clone(), address, port, upkeep: true })?;
+    eprintln!("Papyrus home base for {}", root.display());
+    eprintln!("Reading with {}", config.describe_reader());
+    eprintln!("Listening on http://{}", server.addr());
+    server.wait();
+    Ok(())
+}
+
+fn home_base(lib: &Library, args: &[String]) -> Result<HomeBase> {
+    let setting = match args.iter().position(|a| a == "--home-base") {
+        Some(i) => args.get(i + 1).cloned().ok_or_else(|| anyhow::anyhow!("--home-base needs the home base's name"))?,
+        None => lib.config.home_base.clone(),
+    };
+    if setting.trim().is_empty() {
+        bail!("No home base is set: put its Tailscale name in Settings (home_base), or pass --home-base NAME");
+    }
+    HomeBase::new(&setting)
+}
+
+/// `sync [--home-base NAME]`.
+fn sync(lib: &Library, args: &[String]) -> Result<()> {
+    let home = home_base(lib, args)?;
+    let waiting = lib.outbox()?.len();
+    match lib.sync(&home) {
+        Ok(r) => {
+            println!("{} with {}", r.line(), home.url());
+            for e in &r.rejected {
+                eprintln!("  not applied: {e}");
+            }
+            for e in &r.errors {
+                eprintln!("  {e}");
+            }
+            if !r.only_here.is_empty() {
+                eprintln!("  {} papers are only in this library, not on the home base: {}", r.only_here.len(), r.only_here.join(", "));
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if waiting > 0 {
+                eprintln!("{waiting} edits wait to be sent.");
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Commands the home base carries out when there is one. Edits go in the outbox, then a sync
+/// sends them; if the home base can't be reached, they wait for the next sync. Returns false
+/// for the commands that stay on this device.
+fn via_home_base(lib: &Library, cmd: &str, rest: &[String]) -> Result<bool> {
+    let home = home_base(lib, &[])?;
+    let send_and_sync = |ops: Vec<Op>| -> Result<()> {
+        for op in ops {
+            lib.send(op)?;
+        }
+        match lib.sync(&home) {
+            Ok(r) => println!("{}", r.line()),
+            Err(e) => eprintln!("{e:#}\nSaved; it is sent at the next sync."),
+        }
+        Ok(())
+    };
+    match cmd {
+        "add" => {
+            for input in rest {
+                let path = papyrus_core::expand(input);
+                if path.is_file() {
+                    println!("sent {} as {}", path.display(), home.send_pdf(None, &path)?);
+                } else {
+                    lib.send(Op::AddPaper { input: input.clone() })?;
+                }
+            }
+            send_and_sync(Vec::new())?;
+        }
+        "read" | "retry" => {
+            let keys: Vec<String> = if rest.is_empty() {
+                lib.db.papers()?.into_iter().filter(|p| p.status == Status::Unread).map(|p| p.key).collect()
+            } else {
+                rest.iter().map(|k| by_key(lib, k).map(|p| p.key)).collect::<Result<_>>()?
+            };
+            send_and_sync(vec![Op::Read { keys }])?;
+        }
+        "reread" => {
+            let key = by_key(lib, rest.first().map(String::as_str).unwrap_or_else(|| usage()))?.key;
+            send_and_sync(vec![Op::Reread { key, model: rest.get(1).cloned().unwrap_or_default(), effort: rest.get(2).cloned().unwrap_or_default() }])?;
+        }
+        "mark" => {
+            let key = by_key(lib, rest.first().map(String::as_str).unwrap_or_else(|| usage()))?.key;
+            let state = papyrus_core::ReadState::parse(rest.get(1).map(String::as_str).unwrap_or_else(|| usage()));
+            send_and_sync(vec![Op::SetReadState { key, state }])?;
+        }
+        "ask" => println!("{}", home.ask(&rest.join(" "))?),
+        "compare" => {
+            let (keys, focus) = match rest.iter().position(|a| a == "--") {
+                Some(i) => (&rest[..i], rest[i + 1..].join(" ")),
+                None => (rest, String::new()),
+            };
+            println!("{}", home.compare(keys, &focus)?);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
 }

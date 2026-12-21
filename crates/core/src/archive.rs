@@ -35,75 +35,77 @@ struct Manifest {
     app: String,
 }
 
-/// One paper as an export holds it.
-#[derive(Default, Serialize, Deserialize)]
+/// One paper as an export holds it, and as the sync sends it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Record {
-    key: String,
-    doi: Option<String>,
-    title: String,
-    authors: Vec<String>,
-    year: Option<i32>,
-    venue: Option<String>,
+pub struct Record {
+    pub key: String,
+    pub doi: Option<String>,
+    pub title: String,
+    pub authors: Vec<String>,
+    pub year: Option<i32>,
+    pub venue: Option<String>,
     #[serde(rename = "abstract")]
-    abstract_: Option<String>,
-    url: Option<String>,
-    source: Option<String>,
-    added_at: i64,
-    summary: Option<Summary>,
-    earlier_readings: Vec<Earlier>,
-    tags: Vec<Tag>,
-    collections: Vec<String>,
+    pub abstract_: Option<String>,
+    pub url: Option<String>,
+    pub source: Option<String>,
+    pub added_at: i64,
+    pub summary: Option<Summary>,
+    pub earlier_readings: Vec<Earlier>,
+    pub tags: Vec<Tag>,
+    pub collections: Vec<String>,
     /// Links this paper makes to others, by key and DOI.
-    links: Vec<LinkTo>,
+    pub links: Vec<LinkTo>,
     /// The reference list, when it was fetched.
-    references: Option<Vec<Ref>>,
-    starred: bool,
-    read_state: ReadState,
-    notes: String,
-    highlights: Vec<Mark>,
+    pub references: Option<Vec<Ref>>,
+    pub starred: bool,
+    pub read_state: ReadState,
+    pub notes: String,
+    pub highlights: Vec<Mark>,
     /// Paths inside the export.
-    pdf: Option<String>,
-    text: Option<String>,
+    pub pdf: Option<String>,
+    pub text: Option<String>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Earlier {
-    created_at: i64,
-    summary: Summary,
+pub struct Earlier {
+    pub created_at: i64,
+    pub summary: Summary,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Tag {
-    tag: String,
-    by_claude: bool,
+pub struct Tag {
+    pub tag: String,
+    pub by_claude: bool,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct LinkTo {
-    key: String,
-    doi: Option<String>,
-    relation: String,
-    note: String,
+pub struct LinkTo {
+    pub key: String,
+    pub doi: Option<String>,
+    pub relation: String,
+    pub note: String,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Ref {
-    doi: Option<String>,
-    text: String,
+pub struct Ref {
+    pub doi: Option<String>,
+    pub text: String,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Mark {
-    page: usize,
-    quote: String,
-    comment: String,
-    created_at: i64,
+pub struct Mark {
+    /// The same on every device; empty in exports made before it existed.
+    pub id: String,
+    pub page: usize,
+    pub quote: String,
+    pub comment: String,
+    pub created_at: i64,
 }
 
 #[derive(Debug)]
@@ -210,7 +212,7 @@ impl Library {
         Ok(pdfs)
     }
 
-    fn record(&self, p: &Paper, by_id: &HashMap<i64, &Paper>, personal: bool) -> Result<Record> {
+    pub(crate) fn record(&self, p: &Paper, by_id: &HashMap<i64, &Paper>, personal: bool) -> Result<Record> {
         let links = self
             .db
             .links_of(p.id)?
@@ -242,7 +244,7 @@ impl Library {
             r.starred = p.starred;
             r.read_state = p.read_state;
             r.notes = p.user_notes.clone();
-            r.highlights = self.db.highlights_of(p.id)?.into_iter().map(|h| Mark { page: h.page, quote: h.quote, comment: h.comment, created_at: h.created_at }).collect();
+            r.highlights = self.db.highlights_of(p.id)?.into_iter().map(|h| Mark { id: h.uid, page: h.page, quote: h.quote, comment: h.comment, created_at: h.created_at }).collect();
         }
         Ok(r)
     }
@@ -510,7 +512,7 @@ impl Library {
         }
         for h in &r.highlights {
             if !marks.iter().any(|(page, quote)| *page == h.page && quote.trim() == h.quote.trim()) {
-                self.db.add_highlight_at(id, h.page, &h.quote, &h.comment, if h.created_at > 0 { h.created_at } else { now() })?;
+                self.db.put_highlight(id, Some(&h.id), h.page, &h.quote, &h.comment, if h.created_at > 0 { h.created_at } else { now() })?;
             }
         }
         // Oldest first, so the history keeps its order.

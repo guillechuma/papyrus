@@ -7,12 +7,14 @@ pub mod bibimport;
 pub mod db;
 pub mod extract;
 pub mod fetch;
+pub mod homebase;
 pub mod library;
 pub mod model;
 pub mod figures;
 pub mod note;
 pub mod pages;
 pub mod queue;
+pub mod sync;
 
 pub use agent::Harness;
 pub use archive::{ExportReport, ImportReport};

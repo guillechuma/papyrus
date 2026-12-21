@@ -351,6 +351,8 @@ pub struct Highlight {
     pub quote: String,
     pub comment: String,
     pub created_at: i64,
+    /// The highlight's id on every device (the local `id` differs between them).
+    pub uid: String,
 }
 
 /// An earlier reading of a paper, kept when it is read again.
@@ -363,7 +365,8 @@ pub struct SummaryVersion {
 }
 
 /// A saved search for new papers.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Feed {
     pub id: i64,
     pub query: String,
@@ -374,7 +377,8 @@ pub struct Feed {
 }
 
 /// A paper a feed found.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FeedItem {
     pub id: i64,
     pub feed_id: i64,
@@ -384,6 +388,7 @@ pub struct FeedItem {
     pub authors: String,
     pub date: String,
     pub source: String,
+    #[serde(rename = "abstract")]
     pub abstract_: String,
     pub url: String,
     pub seen: bool,

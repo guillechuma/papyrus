@@ -82,7 +82,7 @@ cargo run --release -p papyrus-cli -- add 10.1186/s13059-014-0550-8 arXiv:1303.3
 The CLI (`papyrus-cli help`) also has `list`, `show <key>`, `ask`, `bib`, `reread <key> [model] [effort]`,
 `mark <key> to-read|reading|read`, `refs <key>`, `compare <k1> <k2>… [-- focus]`,
 `import <folder>`, `import <file.papyrus|file.bib|file.ris>`, `read [key…]`,
-`export <file.papyrus> [keys…] [--papers-only]` and `feed add <words>|check|list`.
+`export <file.papyrus> [keys…] [--papers-only]`, `feed add <words>|check|list` and `serve`.
 
 Papyrus reads papers with a coding agent you are already logged in to, run headless with
 your own login. Choose it under Reader in Settings:
@@ -94,6 +94,35 @@ your own login. Choose it under Reader in Settings:
 
 Choose the thinking level (default medium) in Settings too. In `config.json` these are
 `harness` (`claude` or `pi`), `model`, `pi_model`, `effort`, `claude_path` and `pi_path`.
+
+## Home base (in progress)
+
+`papyrus-cli serve` makes a library a home base: one always-on machine holds the library and
+reads papers, and the other devices sync with it over [Tailscale](https://tailscale.com). It
+listens only on the machine's Tailscale address (found with `tailscale ip -4` when it starts;
+`--port` sets the port, 7420 by default) and answers only devices that belong to the same
+Tailscale user as the machine. `--address 127.0.0.1` runs it for this machine alone, to try it.
+Nothing about your tailnet is stored in Papyrus.
+
+```
+GET  /v1/status                   version, reader, queue
+GET  /v1/changes?since=N          records changed after N, as they are now (sync pull)
+POST /v1/ops                      {"ops": [...]}: a device's edits and requests (sync push)
+GET  /v1/files/<path>             a paper's PDF, text or figure (ETag: its content hash)
+PUT  /v1/pdfs/<key>               the PDF for a paper; POST /v1/pdfs?name=… adds a new one
+GET  /v1/queue                    what is being read and what waits
+POST /v1/ask, /v1/compare         start a question or comparison; GET /v1/jobs/<id> for it
+```
+
+On macOS the firewall asks whether `papyrus-cli` may accept incoming connections the first
+time it serves; allow it, or other devices can't reach it.
+
+A device syncs with the home base named by `home_base` in its settings (its Tailscale name,
+`name:port`, or a URL): `papyrus-cli sync` sends the device's edits, then takes in every change
+since its last sync and the files that changed. With a home base set, nothing is read on the
+device: `add`, `read`, `retry`, `reread`, `ask` and `compare` go to the home base, and edits
+(`mark`, tags, notes, highlights) apply at once and wait in the outbox until the home base can
+be reached. The last edit to reach the home base wins.
 
 ## Library on disk
 
@@ -109,7 +138,8 @@ inbox/                    drop PDFs here: they are added, then removed from the 
 text/<key>.md             the full text extracted from the PDF (what "Ask" searches)
 comparisons/<a>-vs-<b>.md saved comparisons
 .papyrus/library.db       SQLite: papers, tags, collections, links, citations, highlights,
-                          earlier readings, followed topics, full-text search
+                          earlier readings, followed topics, full-text search, and a log
+                          of changes that a home base's devices sync from
 .papyrus/ui.json          where you left off (paper, tab, scroll, PDF page)
 ```
 

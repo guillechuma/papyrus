@@ -10,6 +10,17 @@ pub struct Db {
     conn: Connection,
 }
 
+/// A record's latest entry in the change log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoggedChange {
+    pub seq: i64,
+    /// `paper`, `collection` or `feed`.
+    pub kind: String,
+    /// The paper's key, the collection's name, the feed's words.
+    pub ident: String,
+    pub deleted: bool,
+}
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS papers (
     id INTEGER PRIMARY KEY,
@@ -105,6 +116,15 @@ CREATE TABLE IF NOT EXISTS watch_seen (
     size INTEGER NOT NULL,
     mtime INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS outbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    op TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS papers_fts USING fts5(title, authors, body, tags, tokenize = 'porter unicode61');
 "#;
 
@@ -115,8 +135,94 @@ pub fn now() -> i64 {
 /// Columns added after the first release: (name, declaration).
 const ADDED_COLUMNS: &[(&str, &str)] = &[("read_state", "TEXT NOT NULL DEFAULT 'to-read'"), ("pdf_hash", "TEXT"), ("refs_at", "INTEGER")];
 
+/// The change log: every write to a record that syncs adds a row, in order. A record is a
+/// paper (by key, with all that hangs off it: tags, collections, highlights, links, readings),
+/// a collection (by name) or a followed topic (a feed, by its words). Triggers keep it, so
+/// writes from the app, the CLI and the server are all logged.
+const CHANGE_LOG: &str = r#"
+CREATE TABLE IF NOT EXISTS changes (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    ident TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS changes_record ON changes(kind, ident);
+CREATE TRIGGER IF NOT EXISTS log_paper_insert AFTER INSERT ON papers BEGIN
+    INSERT INTO changes (kind, ident, at) VALUES ('paper', NEW.key, strftime('%s', 'now'));
+END;
+CREATE TRIGGER IF NOT EXISTS log_paper_update AFTER UPDATE ON papers BEGIN
+    INSERT INTO changes (kind, ident, deleted, at) SELECT 'paper', OLD.key, 1, strftime('%s', 'now') WHERE OLD.key IS NOT NEW.key;
+    INSERT INTO changes (kind, ident, at) VALUES ('paper', NEW.key, strftime('%s', 'now'));
+END;
+CREATE TRIGGER IF NOT EXISTS log_paper_delete AFTER DELETE ON papers BEGIN
+    INSERT INTO changes (kind, ident, deleted, at) VALUES ('paper', OLD.key, 1, strftime('%s', 'now'));
+END;
+CREATE TRIGGER IF NOT EXISTS log_collection_insert AFTER INSERT ON collections BEGIN
+    INSERT INTO changes (kind, ident, at) VALUES ('collection', NEW.name, strftime('%s', 'now'));
+END;
+CREATE TRIGGER IF NOT EXISTS log_collection_update AFTER UPDATE ON collections BEGIN
+    INSERT INTO changes (kind, ident, deleted, at) SELECT 'collection', OLD.name, 1, strftime('%s', 'now') WHERE OLD.name IS NOT NEW.name;
+    INSERT INTO changes (kind, ident, at) VALUES ('collection', NEW.name, strftime('%s', 'now'));
+    INSERT INTO changes (kind, ident, at) SELECT 'paper', p.key, strftime('%s', 'now') FROM paper_collections pc JOIN papers p ON p.id = pc.paper_id WHERE pc.collection_id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS log_collection_delete AFTER DELETE ON collections BEGIN
+    INSERT INTO changes (kind, ident, deleted, at) VALUES ('collection', OLD.name, 1, strftime('%s', 'now'));
+END;
+CREATE TRIGGER IF NOT EXISTS log_feed_insert AFTER INSERT ON feeds BEGIN
+    INSERT INTO changes (kind, ident, at) VALUES ('feed', NEW.query, strftime('%s', 'now'));
+END;
+CREATE TRIGGER IF NOT EXISTS log_feed_update AFTER UPDATE ON feeds BEGIN
+    INSERT INTO changes (kind, ident, deleted, at) SELECT 'feed', OLD.query, 1, strftime('%s', 'now') WHERE OLD.query IS NOT NEW.query;
+    INSERT INTO changes (kind, ident, at) VALUES ('feed', NEW.query, strftime('%s', 'now'));
+END;
+CREATE TRIGGER IF NOT EXISTS log_feed_delete AFTER DELETE ON feeds BEGIN
+    INSERT INTO changes (kind, ident, deleted, at) VALUES ('feed', OLD.query, 1, strftime('%s', 'now'));
+END;
+"#;
+
+/// Rows that belong to a paper or a feed: `(table, the column naming its owner, the owner's
+/// kind, the owner's table, the owner's identifying column)`. A write to one is a change to
+/// its owner.
+const LOGGED_CHILDREN: &[(&str, &str, &str, &str, &str)] = &[
+    ("tags", "paper_id", "paper", "papers", "key"),
+    ("paper_collections", "paper_id", "paper", "papers", "key"),
+    ("refs", "paper_id", "paper", "papers", "key"),
+    ("highlights", "paper_id", "paper", "papers", "key"),
+    ("summary_history", "paper_id", "paper", "papers", "key"),
+    ("links", "src", "paper", "papers", "key"),
+    ("links", "dst", "paper", "papers", "key"),
+    ("feed_items", "feed_id", "feed", "feeds", "query"),
+];
+
+/// The triggers for [`LOGGED_CHILDREN`]. A row whose owner is gone (a paper's own delete,
+/// cascading) logs nothing: the owner's delete is logged already.
+fn child_triggers() -> String {
+    let mut sql = String::new();
+    for (table, col, kind, owners, ident) in LOGGED_CHILDREN {
+        let log = |row: &str| format!("INSERT INTO changes (kind, ident, at) SELECT '{kind}', {ident}, strftime('%s', 'now') FROM {owners} WHERE id = {row}.{col};");
+        for (op, rows) in [("INSERT", &["NEW"][..]), ("UPDATE", &["OLD", "NEW"][..]), ("DELETE", &["OLD"][..])] {
+            let body = rows.iter().map(|r| log(r)).collect::<Vec<_>>().join("\n    ");
+            sql.push_str(&format!("CREATE TRIGGER IF NOT EXISTS log_{table}_{col}_{} AFTER {op} ON {table} BEGIN\n    {body}\nEND;\n", op.to_lowercase()));
+        }
+    }
+    sql
+}
+
 fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
+    let new_log = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'changes'", [], |r| r.get::<_, i64>(0))? == 0;
+    conn.execute_batch(CHANGE_LOG)?;
+    conn.execute_batch(&child_triggers())?;
+    if new_log {
+        // A library from before the log: every record counts as changed once, so a device that
+        // syncs from the start gets all of it.
+        conn.execute_batch(
+            "INSERT INTO changes (kind, ident, at) SELECT 'paper', key, strftime('%s', 'now') FROM papers ORDER BY id;
+             INSERT INTO changes (kind, ident, at) SELECT 'collection', name, strftime('%s', 'now') FROM collections ORDER BY id;
+             INSERT INTO changes (kind, ident, at) SELECT 'feed', query, strftime('%s', 'now') FROM feeds ORDER BY id;",
+        )?;
+    }
     let have: Vec<String> = {
         let mut st = conn.prepare("PRAGMA table_info(papers)")?;
         st.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?
@@ -127,6 +233,15 @@ fn migrate(conn: &Connection) -> Result<()> {
         }
     }
     conn.execute_batch("CREATE INDEX IF NOT EXISTS papers_hash ON papers(pdf_hash)")?;
+    // Highlights gain an id that is the same on every device.
+    let has_uid = conn.prepare("SELECT 1 FROM pragma_table_info('highlights') WHERE name = 'uid'")?.exists([])?;
+    if !has_uid {
+        conn.execute_batch(
+            "ALTER TABLE highlights ADD COLUMN uid TEXT;
+             UPDATE highlights SET uid = lower(hex(randomblob(8))) WHERE uid IS NULL;",
+        )?;
+    }
+    conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS highlights_uid ON highlights(uid)")?;
     Ok(())
 }
 
@@ -214,6 +329,142 @@ impl Db {
     }
 
     /// The database's change counter: differs whenever any connection committed a write.
+    /// The latest change to each record changed after `since`, oldest first, at most `limit`
+    /// of them. A record changed many times comes once, at its last change.
+    pub fn changes_since(&self, since: i64, limit: usize) -> Result<Vec<LoggedChange>> {
+        // SQLite takes the bare columns of a MAX() group from the row with the max.
+        let mut st = self.conn.prepare(
+            "SELECT MAX(seq), kind, ident, deleted FROM changes WHERE seq > ?1 GROUP BY kind, ident ORDER BY MAX(seq) LIMIT ?2",
+        )?;
+        let v = st
+            .query_map(params![since, limit as i64], |r| Ok(LoggedChange { seq: r.get(0)?, kind: r.get(1)?, ident: r.get(2)?, deleted: r.get::<_, i64>(3)? != 0 }))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// The number of the last change, 0 for none.
+    pub fn latest_change(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM changes", [], |r| r.get(0))?)
+    }
+
+    /// Drop the log rows a later change to the same record supersedes: a pull only ever needs
+    /// each record's last one. Returns how many went.
+    pub fn compact_changes(&self) -> Result<usize> {
+        Ok(self.conn.execute("DELETE FROM changes WHERE seq NOT IN (SELECT MAX(seq) FROM changes GROUP BY kind, ident)", [])?)
+    }
+
+    // Syncing with a home base.
+
+    /// A device's edit waiting to be sent, as JSON.
+    pub fn outbox_push(&self, op: &str) -> Result<()> {
+        self.conn.execute("INSERT INTO outbox (op, at) VALUES (?1, ?2)", params![op, now()])?;
+        Ok(())
+    }
+
+    /// The edits waiting to be sent, oldest first: (number, JSON).
+    pub fn outbox(&self) -> Result<Vec<(i64, String)>> {
+        let mut st = self.conn.prepare("SELECT seq, op FROM outbox ORDER BY seq")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Forget the edits up to and including `seq`, once the home base has them.
+    pub fn outbox_sent(&self, seq: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM outbox WHERE seq <= ?1", [seq])?;
+        Ok(())
+    }
+
+    pub fn meta(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT value FROM sync_meta WHERE key=?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute("INSERT INTO sync_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, value])?;
+        Ok(())
+    }
+
+    /// This library's id, made the first time it is asked for: a home base gives it to its
+    /// devices, so a device can tell when it is pointed at a different library.
+    pub fn library_id(&self) -> Result<String> {
+        self.conn.execute("INSERT OR IGNORE INTO sync_meta (key, value) VALUES ('library_id', lower(hex(randomblob(12))))", [])?;
+        Ok(self.meta("library_id")?.unwrap_or_default())
+    }
+
+    /// Set a paper's tags to exactly these (tag, added by the reader).
+    pub fn set_tags_exactly(&self, id: i64, tags: &[(String, bool)]) -> Result<()> {
+        let have = self.tags_with_origin(id)?;
+        if have.len() == tags.len() && have.iter().all(|t| tags.contains(t)) {
+            return Ok(());
+        }
+        self.conn.execute("DELETE FROM tags WHERE paper_id=?1", [id])?;
+        for (tag, auto) in tags {
+            self.conn.execute("INSERT OR IGNORE INTO tags (paper_id, tag, auto) VALUES (?1, ?2, ?3)", params![id, tag, *auto as i64])?;
+        }
+        self.reindex(id)
+    }
+
+    /// Set a paper's earlier readings to exactly these (reading, when it was made).
+    pub fn set_summary_versions(&self, paper: i64, versions: &[(Summary, i64)]) -> Result<()> {
+        let have: Vec<(Summary, i64)> = self.summary_versions(paper)?.into_iter().map(|v| (v.summary, v.created_at)).collect();
+        if have.len() == versions.len() && have.iter().all(|v| versions.contains(v)) {
+            return Ok(());
+        }
+        self.conn.execute("DELETE FROM summary_history WHERE paper_id=?1", [paper])?;
+        for (s, at) in versions {
+            self.conn.execute("INSERT INTO summary_history (paper_id, summary, created_at) VALUES (?1, ?2, ?3)", params![paper, serde_json::to_string(s)?, at])?;
+        }
+        Ok(())
+    }
+
+    /// Set a followed topic's sources and when it was last looked at, making it if need be.
+    pub fn put_feed(&self, query: &str, sources: &[String], checked_at: Option<i64>) -> Result<i64> {
+        let id = self.add_feed(query, sources)?;
+        self.conn.execute("UPDATE feeds SET sources=?2, checked_at=?3 WHERE id=?1", params![id, sources.join(","), checked_at])?;
+        Ok(id)
+    }
+
+    /// A found paper as another device has it: added if new, its seen and dismissed marks set.
+    pub fn put_feed_item(&self, it: &FeedItem) -> Result<()> {
+        self.add_feed_item(it)?;
+        self.conn.execute(
+            "UPDATE feed_items SET seen=?3, dismissed=?4 WHERE feed_id=?1 AND ident=?2 AND (seen IS NOT ?3 OR dismissed IS NOT ?4)",
+            params![it.feed_id, it.ident, it.seen as i64, it.dismissed as i64],
+        )?;
+        Ok(())
+    }
+
+    /// A followed topic by its words.
+    pub fn feed_by_query(&self, query: &str) -> Result<Option<Feed>> {
+        Ok(self.feeds()?.into_iter().find(|f| f.query == query))
+    }
+
+    /// Everything a feed found, dismissed too, newest first.
+    pub fn items_of_feed(&self, feed_id: i64) -> Result<Vec<FeedItem>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, feed_id, ident, title, authors, date, source, abstract, url, seen, dismissed, found_at FROM feed_items
+             WHERE feed_id = ?1 ORDER BY date DESC, found_at DESC, id DESC",
+        )?;
+        let v = st
+            .query_map([feed_id], |r| {
+                Ok(FeedItem {
+                    id: r.get(0)?,
+                    feed_id: r.get(1)?,
+                    ident: r.get(2)?,
+                    title: r.get(3)?,
+                    authors: r.get(4)?,
+                    date: r.get(5)?,
+                    source: r.get(6)?,
+                    abstract_: r.get(7)?,
+                    url: r.get(8)?,
+                    seen: r.get::<_, i64>(9)? != 0,
+                    dismissed: r.get::<_, i64>(10)? != 0,
+                    found_at: r.get(11)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
     pub fn data_version(&self) -> i64 {
         self.conn.query_row("PRAGMA data_version", [], |r| r.get(0)).unwrap_or(0)
     }
@@ -659,13 +910,28 @@ impl Db {
 
     /// `add_highlight` keeping the time it was made (an imported highlight).
     pub fn add_highlight_at(&self, paper: i64, page: usize, quote: &str, comment: &str, created_at: i64) -> Result<i64> {
+        self.put_highlight(paper, None, page, quote, comment, created_at)
+    }
+
+    /// Add a highlight with the id it has on every device (`None`: a new one). A highlight
+    /// already here under that id is left as it is. Returns its local id.
+    pub fn put_highlight(&self, paper: i64, uid: Option<&str>, page: usize, quote: &str, comment: &str, created_at: i64) -> Result<i64> {
+        let uid = uid.map(str::trim).filter(|u| !u.is_empty());
+        if let Some(id) = uid.map(|u| self.highlight_id(u)).transpose()?.flatten() {
+            return Ok(id);
+        }
         self.conn.execute(
-            "INSERT INTO highlights (paper_id, page, quote, comment, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![paper, page as i64, quote.trim(), comment.trim(), created_at],
+            "INSERT INTO highlights (paper_id, uid, page, quote, comment, created_at) VALUES (?1, COALESCE(?2, lower(hex(randomblob(8)))), ?3, ?4, ?5, ?6)",
+            params![paper, uid, page as i64, quote.trim(), comment.trim(), created_at],
         )?;
         let id = self.conn.last_insert_rowid();
         self.reindex(paper)?;
         Ok(id)
+    }
+
+    /// The local id of the highlight with this device-independent id.
+    pub fn highlight_id(&self, uid: &str) -> Result<Option<i64>> {
+        Ok(self.conn.query_row("SELECT id FROM highlights WHERE uid=?1", [uid], |r| r.get(0)).optional()?)
     }
 
     /// Change a highlight's comment; returns its paper.
@@ -687,18 +953,18 @@ impl Db {
     }
 
     fn highlight_row(r: &Row) -> rusqlite::Result<Highlight> {
-        Ok(Highlight { id: r.get(0)?, paper_id: r.get(1)?, page: r.get::<_, i64>(2)? as usize, quote: r.get(3)?, comment: r.get(4)?, created_at: r.get(5)? })
+        Ok(Highlight { id: r.get(0)?, paper_id: r.get(1)?, page: r.get::<_, i64>(2)? as usize, quote: r.get(3)?, comment: r.get(4)?, created_at: r.get(5)?, uid: r.get::<_, Option<String>>(6)?.unwrap_or_default() })
     }
 
     /// A paper's highlights in page order.
     pub fn highlights_of(&self, paper: i64) -> Result<Vec<Highlight>> {
-        let mut st = self.conn.prepare("SELECT id, paper_id, page, quote, comment, created_at FROM highlights WHERE paper_id=?1 ORDER BY page, id")?;
+        let mut st = self.conn.prepare("SELECT id, paper_id, page, quote, comment, created_at, uid FROM highlights WHERE paper_id=?1 ORDER BY page, id")?;
         let v = st.query_map([paper], Self::highlight_row)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
 
     pub fn all_highlights(&self) -> Result<Vec<Highlight>> {
-        let mut st = self.conn.prepare("SELECT id, paper_id, page, quote, comment, created_at FROM highlights ORDER BY paper_id, page, id")?;
+        let mut st = self.conn.prepare("SELECT id, paper_id, page, quote, comment, created_at, uid FROM highlights ORDER BY paper_id, page, id")?;
         let v = st.query_map([], Self::highlight_row)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
@@ -842,6 +1108,39 @@ mod tests {
 
     fn paper(key: &str, title: &str) -> Paper {
         Paper { key: key.into(), title: title.into(), status: Status::Ready, ..Paper::default() }
+    }
+
+    /// The change log after `since`, as `kind:ident` with a `-` for a deletion.
+    fn log(db: &Db, since: i64) -> Vec<String> {
+        db.changes_since(since, 100).unwrap().into_iter().map(|c| format!("{}{}:{}", if c.deleted { "-" } else { "" }, c.kind, c.ident)).collect()
+    }
+
+    #[test]
+    fn every_write_is_logged_against_its_record() {
+        let db = Db::in_memory().unwrap();
+        let a = db.insert(&paper("a2020", "A")).unwrap();
+        let b = db.insert(&paper("b2021", "B")).unwrap();
+        assert_eq!(log(&db, 0), ["paper:a2020", "paper:b2021"]);
+
+        let mark = db.latest_change().unwrap();
+        db.add_tag(a, "genomics", false).unwrap();
+        db.add_highlight(a, 1, "a quote", "").unwrap();
+        assert_eq!(log(&db, mark), ["paper:a2020"], "a paper's rows are changes to the paper, once each");
+
+        let mark = db.latest_change().unwrap();
+        let c = db.create_collection("Thesis").unwrap();
+        db.set_in_collection(b, c, true).unwrap();
+        db.rename_collection(c, "Chapter 2").unwrap();
+        assert_eq!(log(&db, mark), ["-collection:Thesis", "collection:Chapter 2", "paper:b2021"], "a rename reaches the papers in it");
+
+        let mark = db.latest_change().unwrap();
+        db.delete(a).unwrap();
+        assert_eq!(log(&db, mark), ["-paper:a2020"], "a deletion, and nothing from its rows");
+
+        let before = db.changes_since(0, 100).unwrap();
+        assert!(db.compact_changes().unwrap() > 0);
+        assert_eq!(db.changes_since(0, 100).unwrap(), before, "compacting keeps what a pull sees");
+        assert_eq!(db.changes_since(0, 2).unwrap().len(), 2, "a pull can be paged");
     }
 
     #[test]

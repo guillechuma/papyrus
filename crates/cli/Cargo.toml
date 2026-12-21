@@ -10,5 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 papyrus-core = { workspace = true }
+papyrus-server = { workspace = true }
 anyhow = "1"
 serde_json = { workspace = true }
