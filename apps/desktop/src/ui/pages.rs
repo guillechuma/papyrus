@@ -462,17 +462,19 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     }
 
     // Papers found.
-    let items: Vec<&papyrus_core::FeedItem> = s.snap.feed_items.iter().filter(|i| s.feed_only.is_none_or(|f| f == i.feed_id)).collect();
+    let items = s.feed_visible();
     if s.snap.feeds.is_empty() {
         body = body.child(Callout::info().title("Follow the topics you work on").description("Papyrus looks for new papers on arXiv, bioRxiv and medRxiv, and in PubMed if you tick it, every six hours while it runs. Follow words, or everything new in a bioRxiv subject such as Genomics. Add the ones you want with one click and Claude reads them.").build(k));
     } else if items.is_empty() {
         body = body.child(text("Nothing new. Papers already in your library are left out.").font(k.ty.ui).color(c.text_muted));
     }
-    for it in items.into_iter().take(150) {
+    for it in items {
         let iid = it.id;
         let ident = it.ident.clone();
         let url = it.url.clone();
-        let mut card = col().w_full().gap(6.0).px(16.0).py(14.0).radius(k.radius.md).fill(c.layer_01).border(1.0, if it.seen { c.border_weak } else { c.border_base });
+        // The one the keys act on (j/k, a, x, o) is outlined.
+        let border = if s.feed_at == Some(iid) { (2.0, c.text_accent) } else if it.seen { (1.0, c.border_weak) } else { (1.0, c.border_base) };
+        let mut card = col().w_full().gap(6.0).px(16.0).py(14.0).radius(k.radius.md).fill(c.layer_01).border(border.0, border.1);
         let mut head = row().w_full().gap(8.0);
         if !it.seen {
             head = head.child(rune::el().w(7.0).h(7.0).radius(4.0).fill(c.text_accent).mt(6.0));

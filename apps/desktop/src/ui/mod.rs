@@ -3,6 +3,7 @@
 pub mod detail;
 pub mod list;
 pub mod pages;
+pub mod palette;
 pub mod sidebar;
 
 use crate::state::{App, Page};
@@ -56,7 +57,8 @@ fn status_bar(s: &App, k: &Kit) -> El {
         .fill(c.bg_base)
         .child(left)
         .child(list::el_spacer())
-        .child(text(format!("{} {}", g::BOOK, s.root.display())).font(k.ty.small).color(c.text_faint).truncate_head().max_w(360.0))
+        .child(palette::hint(s, k))
+        .child(text(format!("{} {}", g::BOOK, s.root.display())).font(k.ty.small).color(c.text_faint).truncate_head().max_w(300.0))
 }
 
 /// "5 papers, 4 read by Claude, 6 connections".
@@ -117,6 +119,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Compare => pages::compare(s, &k),
         Page::Queue => pages::queue(s, &k),
     };
+    palette::palette(s, &k, &mut layer);
+    palette::help(s, &k, &mut layer);
     let title = match s.page {
         Page::Library => s.selected_paper().map(|p| p.display_title().to_owned()).unwrap_or_else(|| "Papyrus".into()),
         Page::Ask => "Ask the library".into(),

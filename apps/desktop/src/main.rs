@@ -3,6 +3,7 @@
 //! `cargo run -p papyrus` opens the window on `~/Papyrus` (or `$PAPYRUS_HOME`).
 //! Headless: `-- --snap out.png [--scene NAME]`, `-- --tree tree.json`, `-- --list-scenes`.
 
+mod keys;
 mod queue;
 mod state;
 mod theme;
@@ -10,7 +11,7 @@ mod ui;
 mod worker;
 
 use papyrus_core::{Library, default_root};
-use rune::{AppSpec, KeyEvent, Tx, Waker};
+use rune::{AppSpec, Tx, Waker};
 use state::{App, Filter, Page, Tab};
 use worker::Snapshot;
 
@@ -33,96 +34,6 @@ fn setup(s: &mut App, waker: Waker) {
 fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let changed = s.tick(now, tx);
     s.pdf.poll(tx) | s.math.changed() | changed
-}
-
-fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if rune_kit::shell::is_sidebar_toggle(ev) {
-        s.sidebar.toggle();
-        return true;
-    }
-    if ev.is_command('n') || ev.is_command('l') {
-        s.page = Page::Library;
-        tx.focus("add-input", true);
-        return true;
-    }
-    if ev.is_command('f') {
-        s.page = Page::Library;
-        tx.focus("search-input", true);
-        return true;
-    }
-    if ev.is_command('k') {
-        s.page = Page::Ask;
-        tx.focus("ask-input", true);
-        return true;
-    }
-    if ev.is_command(',') {
-        s.page = Page::Settings;
-        return true;
-    }
-    if s.page == Page::Library && !tx.text_focused() {
-        // Up/down walk the list; 1-6 pick a tab.
-        let ids: Vec<i64> = s.visible().iter().map(|p| p.id).collect();
-        let at = s.selected.and_then(|id| ids.iter().position(|x| *x == id));
-        let step = |d: isize| at.map_or(0, |i| (i as isize + d).clamp(0, ids.len() as isize - 1) as usize);
-        let text = if let rune::Key::Text(t) = &ev.key { t.as_str() } else { "" };
-        let no_mods = !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl;
-        match (&ev.key, text) {
-            (rune::Key::Down, _) | (_, "j") if !ids.is_empty() && no_mods => {
-                s.save_notes();
-                s.select(ids[step(1)]);
-                return true;
-            }
-            (rune::Key::Up, _) | (_, "k") if !ids.is_empty() && no_mods => {
-                s.save_notes();
-                s.select(ids[step(-1)]);
-                return true;
-            }
-            (_, "h") if no_mods && s.tab == Tab::Pdf => {
-                if s.capture_highlight() {
-                    tx.focus("highlight-note", false);
-                }
-                return true;
-            }
-            (_, "f") if no_mods && s.selected.is_some() => {
-                let on = !s.reading;
-                s.set_reading(on);
-                return true;
-            }
-            (_, "/") if no_mods => {
-                tx.focus("search-input", true);
-                return true;
-            }
-            (_, "s") if no_mods && s.tab != Tab::Pdf => {
-                if let Some(p) = s.selected_paper() {
-                    let (id, on) = (p.id, !p.starred);
-                    s.send(worker::Cmd::Star(id, on));
-                }
-                return true;
-            }
-            (_, d @ ("1" | "2" | "3" | "4" | "5" | "6" | "7")) if no_mods => {
-                s.tab = Tab::ALL[d.parse::<usize>().unwrap_or(1) - 1];
-                return true;
-            }
-            _ => {}
-        }
-    }
-    if ev.key == rune::Key::Escape && s.compare_mode {
-        s.compare_mode = false;
-        return true;
-    }
-    if ev.key == rune::Key::Escape && s.highlight_draft.is_some() {
-        s.highlight_draft = None;
-        return true;
-    }
-    if ev.key == rune::Key::Escape && s.reading {
-        s.set_reading(false);
-        return true;
-    }
-    if ev.key == rune::Key::Escape && !s.search.text.is_empty() {
-        ui::list::clear_search(s);
-        return true;
-    }
-    false
 }
 
 /// Select the summarized paper with the most links (for scenes).
@@ -157,6 +68,10 @@ static SCENES: &[(&str, fn(&mut App))] = &[
             s.figures.insert(id, r);
         }
     }),
+    ("palette", |s| { ready(s); s.palette_open = true; }),
+    ("palette-query", |s| { ready(s); s.palette_open = true; s.palette_query = rune::TextEdit::new("deseq"); s.palette_at = 1; }),
+    ("help", |s| { ready(s); s.help_open = true; }),
+    ("go", |s| { ready(s); s.g_pending = true; }),
     ("needs-pdf", |s| {
         if let Some(id) = s.snap.papers.iter().find(|p| p.status == papyrus_core::Status::NeedsPdf).map(|p| p.id) {
             s.select(id);
@@ -255,7 +170,7 @@ fn main() {
         families: (theme::FAMILY, theme::FAMILY),
         setup: Some(setup),
         poll: Some(poll),
-        on_key: Some(on_key),
+        on_key: Some(keys::on_key),
         scenes: SCENES,
         min_size: Some((900.0, 560.0)),
         ..AppSpec::new("Papyrus", (1360.0, 860.0), init, ui::view)

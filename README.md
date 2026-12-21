@@ -107,19 +107,47 @@ get a "Through my library" button.
 
 ## Keys
 
-| Key | Action |
+Papyrus is meant to be used from the keyboard. Press **?** to see every key, and **⌘P** to go to
+anything: a paper (by title, author, year or citekey), a page, a tag, a collection or a command.
+The palette shows each command's key, and if nothing matches it asks the library your question.
+(On Linux and Windows, ⌘ is Ctrl.)
+
+| Anywhere | |
 |---|---|
-| Ctrl+N / Ctrl+L | Add a paper |
-| Ctrl+F or / | Search |
-| S | Star or unstar the open paper |
-| F | Reading mode: the open paper alone in the window (Esc to leave) |
-| Ctrl+K | Ask the library |
-| Ctrl+, | Settings |
-| ↑ / ↓ or j / k | Previous / next paper |
-| 1 – 7 | Overview, Methods, Results, Figures, PDF, Related, Notes |
+| ⌘P | Go to anything |
+| ? | All the keys |
+| ⌘K | Ask the library |
+| ⌘N or A | Add a paper |
+| ⌘F or / | Search the library |
+| ⌘, | Settings |
+| ⌘⇧B | Show or hide the sidebar |
+| Esc | Back out one step: a menu, a field, reading mode, a page |
+
+| Go to: G, then | |
+|---|---|
+| A / S | All papers / Starred |
+| N / Q | New papers / Reading queue |
+| U / P | Not read yet / Needs PDF |
+| T / R / D | To read / Reading / Read |
+| K / C / , | Ask / Compare / Settings |
+| G | The first paper in the list |
+
+| The paper | |
+|---|---|
+| J K or ↓ ↑ | Next or previous paper (⇧G: the last) |
+| Enter or F | Reading mode: the paper alone in the window |
+| [ ] and 1 – 7 | Previous or next tab; Overview, Methods, Results, Figures, PDF, Related, Notes |
+| Space / ⇧Space | Scroll the paper down / up a page |
+| S | Star or unstar |
+| R | Mark it to read, reading, read, or clear the mark |
+| T / C / N | Add a tag / Add to a collection / Write a note |
+| O | Open the PDF in another app |
+| Y / ⇧Y | Copy the note link [[key]] / Copy BibTeX |
+| . | More actions |
 | H | Highlight the selected PDF text (PDF tab) |
-| Esc | Leave compare mode, cancel a highlight, clear the search |
-| Ctrl+Shift+B | Toggle the sidebar |
+
+On **New papers**, J and K move through the list, A or Enter adds the paper, X dismisses it and
+O opens it in the browser. On the **Reading queue**, P pauses or resumes.
 
 ## Headless checks
 

@@ -138,6 +138,16 @@ pub struct App {
     pub compare_sel: Vec<i64>,
     /// Reading mode: the open paper alone in the window (F, Esc to leave).
     pub reading: bool,
+    /// "Go to anything" (⌘P): its query and the highlighted row.
+    pub palette_open: bool,
+    pub palette_query: TextEdit,
+    pub palette_at: usize,
+    /// The keyboard shortcuts sheet (?).
+    pub help_open: bool,
+    /// `g` was pressed; the next key says where to go.
+    pub g_pending: bool,
+    /// The New papers item the keys act on.
+    pub feed_at: Option<i64>,
     /// Exports include notes, highlights, stars and reading status.
     pub export_personal: bool,
     pub compare_focus: TextEdit,
@@ -217,6 +227,12 @@ impl App {
             compare_mode: false,
             compare_sel: Vec::new(),
             reading: false,
+            palette_open: false,
+            palette_query: TextEdit::new(""),
+            palette_at: 0,
+            help_open: false,
+            g_pending: false,
+            feed_at: None,
             export_personal: true,
             compare_focus: TextEdit::new(""),
             compare_gen: 0,
@@ -589,6 +605,11 @@ impl App {
         self.feeds_checking = true;
         self.feed_query = TextEdit::new("");
         self.notify(format!("Following “{q}”: looking for papers…"), false);
+    }
+
+    /// The New papers items shown, in order.
+    pub fn feed_visible(&self) -> Vec<&papyrus_core::FeedItem> {
+        self.snap.feed_items.iter().filter(|i| self.feed_only.is_none_or(|f| f == i.feed_id)).take(150).collect()
     }
 
     pub fn unseen_feed_items(&self) -> usize {
