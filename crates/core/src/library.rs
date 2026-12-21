@@ -485,7 +485,9 @@ impl Library {
                 p.doi.clone().unwrap_or_default()
             );
         }
-        let summary = agent.summarize(text, &hints, &ctx, &self.root)?;
+        let mut summary = agent.summarize(text, &hints, &ctx, &self.root)?;
+        // Page references must name pages the PDF has.
+        crate::pages::check_summary(&mut summary, crate::pages::count(text));
 
         // Fill gaps from the agent's reading.
         if p.title.is_empty() || p.source.as_deref() == Some("local") && p.authors.is_empty() {

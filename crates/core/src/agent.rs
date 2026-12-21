@@ -326,6 +326,14 @@ impl Agent {
                 prompt.push('\n');
             }
         }
+        if crate::pages::count(paper_text) > 0 {
+            prompt.push_str(
+                "\n## Cite pages\nThe reader checks your claims against the PDF, so say where each one is. End each key finding's \
+                 evidence, each key number's meaning, and each claim in the results and methods with the page it is on, as [p. 5], \
+                 [pp. 5–6] or [p. 5, 9]. Use the numbers of the `<!-- page N -->` markers in the text (the PDF's pages), never the \
+                 page numbers printed by the journal. Cite only a page you saw it on. No page references in the TL;DR.\n",
+            );
+        }
         prompt.push_str("\n## The paper (extracted from its PDF; `<!-- page N -->` marks pages)\n\n");
         prompt.push_str(&clip(paper_text));
 

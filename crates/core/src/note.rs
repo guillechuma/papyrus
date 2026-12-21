@@ -249,5 +249,7 @@ pub fn note(p: &Paper, cx: &NoteContext) -> String {
     if !p.user_notes.trim().is_empty() {
         writeln!(out, "\n# My notes\n\n{}", p.user_notes.trim()).ok();
     }
-    out
+    // `[p. 5]` opens the PDF at that page in Obsidian.
+    let pdf = p.pdf.as_deref().and_then(|rel| rel.rsplit('/').next());
+    crate::pages::obsidian(&out, pdf)
 }

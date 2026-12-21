@@ -504,6 +504,14 @@ impl App {
         }
     }
 
+    /// Open the PDF tab at a page (zero-based), as a `[p. N]` reference asks.
+    pub fn show_page(&mut self, page: usize) {
+        self.save_notes();
+        self.tab = Tab::Pdf;
+        self.sync_pdf();
+        self.pdf.go_to_page(page);
+    }
+
     /// Show a highlight in the PDF: its page, with the passage found.
     pub fn show_highlight(&mut self, page: usize, quote: &str) {
         self.tab = Tab::Pdf;

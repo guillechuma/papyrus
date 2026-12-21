@@ -48,8 +48,15 @@ fn wikilinks_with(md: &str, s: &App, label: impl Fn(&Paper, &str) -> String) -> 
     out
 }
 
+/// `[p. 5]` → a link that opens the PDF at page 5 (plain "(p. 5)" without a PDF).
+pub fn page_links(md: &str, has_pdf: bool) -> String {
+    papyrus_core::pages::map(md, |c| Some(if has_pdf { format!("([{}](page:{}))", c.short(), c.first()) } else { format!("({})", c.short()) }))
+}
+
 fn on_link(s: &mut App, url: &str, tx: &mut Tx) {
-    if let Some(key) = url.strip_prefix("paper:") {
+    if let Some(page) = url.strip_prefix("page:").and_then(|n| n.parse::<usize>().ok()) {
+        s.show_page(page.saturating_sub(1));
+    } else if let Some(key) = url.strip_prefix("paper:") {
         s.open_key(key);
     } else {
         let _ = tx.open_url(url);
@@ -935,6 +942,7 @@ fn notes_tab(s: &App, k: &Kit) -> El {
 }
 
 fn body(s: &App, p: &Paper, k: &Kit) -> El {
+    let has_pdf = p.pdf.is_some();
     let fallback = || {
         let mut md = String::new();
         if let Some(a) = &p.abstract_ {
@@ -949,10 +957,10 @@ fn body(s: &App, p: &Paper, k: &Kit) -> El {
         (Tab::Overview, Some(sm)) => {
             // The TL;DR already heads the page.
             let sm = papyrus_core::Summary { tldr: String::new(), ..sm.clone() };
-            markdown(&wikilinks(&note::overview(&sm), s), k)
+            markdown(&page_links(&wikilinks(&note::overview(&sm), s), has_pdf), k)
         }
-        (Tab::Methods, Some(sm)) => markdown(&note::methods(sm), k),
-        (Tab::Results, Some(sm)) => markdown(&note::results(sm), k),
+        (Tab::Methods, Some(sm)) => markdown(&page_links(&note::methods(sm), has_pdf), k),
+        (Tab::Results, Some(sm)) => markdown(&page_links(&note::results(sm), has_pdf), k),
         (Tab::Connections, _) => connections(s, p, k),
         (Tab::Notes, _) => notes_tab(s, k),
         _ => fallback(),

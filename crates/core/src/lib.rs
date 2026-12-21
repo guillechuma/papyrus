@@ -10,6 +10,7 @@ pub mod fetch;
 pub mod library;
 pub mod model;
 pub mod note;
+pub mod pages;
 
 pub use archive::{ExportReport, ImportReport};
 pub use library::{Config, EFFORTS, Library, MODELS, config_path, default_root, expand};
