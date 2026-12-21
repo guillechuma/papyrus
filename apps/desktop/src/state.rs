@@ -101,6 +101,8 @@ pub struct App {
     pub tag_adding: bool,
     /// Tags and collections show remove buttons only while editing.
     pub tags_editing: bool,
+    /// Every tag shows, not only the first few.
+    pub tags_all: bool,
     /// The paper's "more" menu.
     pub more_open: bool,
     pub collection_edit: TextEdit,
@@ -136,7 +138,7 @@ pub struct App {
     pub editing_highlight: Option<(i64, TextEdit)>,
     pub compare_mode: bool,
     pub compare_sel: Vec<i64>,
-    /// Reading mode: the open paper alone in the window (F, Esc to leave).
+    /// Focus mode: the open paper alone in the window (F, Esc to leave).
     pub reading: bool,
     /// "Go to anything" (⌘P): its query and the highlighted row.
     pub palette_open: bool,
@@ -148,6 +150,30 @@ pub struct App {
     pub g_pending: bool,
     /// The New papers item the keys act on.
     pub feed_at: Option<i64>,
+    /// How far down the paper's page is scrolled (set as it scrolls; see `place`).
+    /// The figure shown filling the window (its index on the Figures tab), and its zoom.
+    pub figure_open: Option<usize>,
+    pub zoom: rune_kit::ImageZoom,
+    pub detail_scroll: std::rc::Rc<std::cell::Cell<f32>>,
+    /// A scroll position to go back to once the page is laid out.
+    pub scroll_back: Option<f32>,
+    /// A PDF page to go back to once the viewer is ready, and when to give up on it.
+    pub pdf_back: Option<(usize, f64)>,
+    /// Whether to keep where you were (off in headless runs), what was last written, and when
+    /// the next write is due.
+    pub place_on: bool,
+    /// Whether this run may post system notifications (not headless ones).
+    pub alerts_on: bool,
+    /// Papers whose notification was clicked, by key, waiting to be opened.
+    pub alert_clicks: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    pub place_saved: Option<crate::place::Place>,
+    pub place_due: Option<f64>,
+    /// The link the pointer is on in a digest: its URL, where it is, and since when.
+    pub link_hover: Option<(String, [f32; 4], f64)>,
+    /// Pictures of PDF pages for `[p. N]` previews, by (paper, page); None while it renders.
+    pub page_previews: HashMap<(i64, usize), Option<rune::Pixels>>,
+    /// A removal waiting out its Undo.
+    pub undo: Option<crate::undo::Pending>,
     /// Exports include notes, highlights, stars and reading status.
     pub export_personal: bool,
     pub compare_focus: TextEdit,
@@ -158,7 +184,7 @@ pub struct App {
     pub feed_sources: [bool; 3],
     /// A bioRxiv subject to follow whole (an index in `BIORXIV_SUBJECTS`), and its menu.
     pub feed_subject: Option<usize>,
-    pub subject_open: bool,
+    pub subject_combo: rune_kit::ComboboxState,
     pub feeds_checking: bool,
     pub feed_only: Option<i64>,
     pub progress: HashMap<i64, String>,
@@ -195,6 +221,7 @@ impl App {
             tag_edit: TextEdit::new(""),
             tag_adding: false,
             tags_editing: false,
+            tags_all: false,
             more_open: false,
             collection_edit: TextEdit::new(""),
             collection_adding: false,
@@ -233,6 +260,19 @@ impl App {
             help_open: false,
             g_pending: false,
             feed_at: None,
+            undo: None,
+            link_hover: None,
+            detail_scroll: Default::default(),
+            figure_open: None,
+            zoom: rune_kit::ImageZoom::new(),
+            scroll_back: None,
+            pdf_back: None,
+            place_on: false,
+            alerts_on: false,
+            alert_clicks: Default::default(),
+            place_saved: None,
+            place_due: None,
+            page_previews: HashMap::new(),
             export_personal: true,
             compare_focus: TextEdit::new(""),
             compare_gen: 0,
@@ -240,7 +280,7 @@ impl App {
             feed_query: TextEdit::new(""),
             feed_sources: [true, true, false],
             feed_subject: None,
-            subject_open: false,
+            subject_combo: rune_kit::ComboboxState::default(),
             feeds_checking: false,
             feed_only: None,
             progress: HashMap::new(),
@@ -343,6 +383,8 @@ impl App {
             self.collection_menu = false;
             self.reread_open = false;
             self.refs_all = false;
+            self.tags_all = false;
+            self.figure_open = None;
             self.highlight_draft = None;
             self.editing_highlight = None;
             self.load_notes();
@@ -446,6 +488,11 @@ impl App {
     pub fn import_file(&mut self, path: PathBuf) {
         self.notify("Importing…", false);
         self.send(Cmd::Import(path));
+    }
+
+    /// The words of the search, while it shows results, to mark where they appear.
+    pub fn search_terms(&self) -> Vec<String> {
+        if self.hits.is_some() { crate::theme::terms(&self.search.text) } else { Vec::new() }
     }
 
     pub fn search_changed(&mut self) {
@@ -632,6 +679,7 @@ impl App {
                         self.refs.clear();
                     }
                     self.snap = s;
+                    self.hide_removed();
                     // Forget progress lines for papers no longer in progress.
                     let busy: Vec<i64> = self.snap.papers.iter().filter(|p| p.status.busy()).map(|p| p.id).collect();
                     self.progress.retain(|id, _| busy.contains(id));
@@ -659,6 +707,16 @@ impl App {
                             Status::NeedsPdf => self.notify(format!("No open-access PDF for “{title}”. Drop the PDF on it to finish."), true),
                             Status::Failed => self.notify(format!("Failed: {msg}"), true),
                             _ => {}
+                        }
+                        // Away from the app, the system says so instead.
+                        let heading = match status {
+                            Status::Ready => Some("Claude finished reading"),
+                            Status::NeedsPdf => Some("Needs its PDF"),
+                            Status::Failed => Some("Couldn't read it"),
+                            _ => None,
+                        };
+                        if let (Some(heading), Some(key)) = (heading, self.paper(id).map(|p| p.key.clone())) {
+                            crate::alerts::post(self, heading, &title, &key);
                         }
                     }
                 }
@@ -696,6 +754,16 @@ impl App {
                 }
                 Ev::Error(e) => self.notify(e, true),
                 Ev::Info(m) => self.notify(m, false),
+                Ev::PagePreview(id, page, px) => {
+                    match px {
+                        Some(px) => {
+                            self.page_previews.insert((id, page), Some(px));
+                        }
+                        None => {
+                            self.page_previews.remove(&(id, page));
+                        }
+                    }
+                }
                 Ev::Figures(id, r) => {
                     self.figures_loading.remove(&id);
                     self.figures.insert(id, r);
@@ -755,6 +823,30 @@ impl App {
                 changed = true;
             } else {
                 tx.wake_at(self.toast_until);
+            }
+        }
+        // A preview shows once the pointer has rested on a link a moment.
+        if let Some((url, _, since)) = &self.link_hover {
+            let due = since + crate::ui::preview::DELAY;
+            if now < due {
+                tx.wake_at(due);
+            } else if let (Some(page), Some(id)) = (url.strip_prefix("page:").and_then(|n| n.parse::<usize>().ok()), self.selected) {
+                let at = (id, page.saturating_sub(1));
+                if let std::collections::hash_map::Entry::Vacant(e) = self.page_previews.entry(at) {
+                    e.insert(None);
+                    self.send(Cmd::PagePreview(at.0, at.1));
+                }
+                changed = true;
+            } else {
+                changed = true;
+            }
+        }
+        if let Some(at) = self.undo.as_ref().map(|p| p.at) {
+            if now >= at {
+                self.commit_removal();
+                changed = true;
+            } else {
+                tx.wake_at(at);
             }
         }
         self.sync_pdf();

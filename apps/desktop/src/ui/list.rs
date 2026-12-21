@@ -4,7 +4,7 @@ use crate::state::{App, Sort};
 use crate::theme::{citation, g, gbtn, icon, read_glyph, status_look, style};
 use papyrus_core::{Paper, ReadState, Status};
 use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 pub const WIDTH: f32 = 390.0;
 
@@ -78,7 +78,7 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
             foot = foot.child(text(format!("{}{more}", shown.join(" "))).font(k.ty.small).color(c.text_faint).truncate().shrink());
         }
     }
-    col()
+    let row_el = col()
         .key(format!("paper-{}", p.id))
         .w_full()
         .px(12.0)
@@ -103,7 +103,8 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         })
         .child(top)
         .child(text(citation(p)).font(k.ty.small).color(c.text_muted).truncate())
-        .child(foot)
+        .child(foot);
+    crate::theme::mark(row_el, &s.search_terms(), k)
 }
 
 fn empty(s: &App, k: &Kit) -> El {
@@ -132,15 +133,25 @@ fn empty(s: &App, k: &Kit) -> El {
 pub fn list(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let papers = s.visible();
-    let sort = SegmentedControl::new(&["Added", "Year", "Title"], Some(match s.sort {
-        Sort::Added => 0,
-        Sort::Year => 1,
-        Sort::Title => 2,
-    }))
-    .fit()
-    .on_pick(|s: &mut App, i, _: &mut Tx| s.sort = [Sort::Added, Sort::Year, Sort::Title][i.min(2)])
-    .build(k)
-    .key("sort");
+    // One small label that cycles the order, so the list's name keeps its room.
+    let (label, next) = match s.sort {
+        Sort::Added => ("by date added", Sort::Year),
+        Sort::Year => ("by year", Sort::Title),
+        Sort::Title => ("by title", Sort::Added),
+    };
+    let sort = row()
+        .gap(4.0)
+        .items_center()
+        .px(6.0)
+        .py(2.0)
+        .radius(4.0)
+        .hover_fill(c.layer_01)
+        .child(text(label).font(k.ty.small).color(c.text_faint))
+        .child(text(g::SORT).font(style(k.ty.small, 9.0, 400.0)).color(c.text_faint))
+        .role("button")
+        .help("Change the order: date added, year, title")
+        .on_press(move |s: &mut App| s.sort = next)
+        .key("sort");
     let heading = row()
         .w_full()
         .items_center()

@@ -12,6 +12,7 @@ papyrus-core = { path = "crates/core" }
 # Rune is pinned to the exact rev Darkline's viewer is built against: one Rune in the graph.
 rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea" }
 reader-core = { git = "https://github.com/anomalyco/darkline", rev = "4e8cc94430076a4e214e640d1da956c6bfdf396b", default-features = false }
 reader-export = { git = "https://github.com/anomalyco/darkline", rev = "4e8cc94430076a4e214e640d1da956c6bfdf396b", default-features = false }
 reader-rune-view = { git = "https://github.com/anomalyco/darkline", rev = "4e8cc94430076a4e214e640d1da956c6bfdf396b", default-features = false }

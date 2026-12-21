@@ -160,6 +160,8 @@ fn glyph(act: &Act) -> &'static str {
         Act::Pause(true) => g::PAUSE,
         Act::Pause(false) => g::PLAY,
         Act::Help => g::BULB,
+        Act::Undo => g::HISTORY,
+        Act::Remove => g::TRASH,
     }
 }
 

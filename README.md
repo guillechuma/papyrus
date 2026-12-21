@@ -23,8 +23,19 @@ Around the reading:
   and, optionally, PubMed, or follow everything new in a bioRxiv subject (Genomics,
   Neuroscience…), narrowed by words if you like. Checked every six hours.
 - **Figures.** Each paper's figures are cut from its PDF as images with their captions: on the
-  Figures tab (click one to open its page) and embedded in the Obsidian note. Turn on "Let Claude
+  Figures tab (click one, or press Z, to see it filling the window: zoom with ⌘+ and ⌘−, step
+  through them with ← →) and embedded in the Obsidian note. Turn on "Let Claude
   look at the figures" in Settings and Claude reads the plots too, not only the text.
+- **Previews.** Rest the pointer on a page reference such as `p. 6` to see that page, or on a
+  `[[paper]]` link to see the paper's title and TL;DR.
+- **Search marks.** The words you search for are marked in the list and in the paper; on New
+  papers, the words of the topic that found each paper are marked.
+- **Notifications.** When Claude finishes reading a paper while you are in another app, the
+  system tells you; click it to open the paper.
+- **Picks up where you left off.** The paper, its tab, how far down you were and the PDF page
+  come back when you reopen Papyrus.
+- **Undo.** Removing a paper, a tag, a collection, a highlight, a topic or a new paper can be
+  undone for a few seconds (⌘Z or the Undo button in the status bar).
 - **Inbox.** Save PDFs into `inbox/` inside the library (point your browser's downloads for
   papers there). They are added, read and moved out of the inbox, so nothing is stored twice.
   A PDF already in the library is recognized and skipped; one that fails stays in the inbox.
@@ -42,7 +53,7 @@ Around the reading:
   tags. Imported papers are marked **Not read yet**: Claude reads one when you press
   *Read with Claude* on it, or all of them with *Read all* in the sidebar's "Not read yet"
   view. An import never spends Claude time on its own.
-- **Reading queue.** Claude reads one paper at a time. The Reading queue page (in the
+- **Claude's queue.** Claude reads one paper at a time. Its page (in the
   sidebar, or click the status bar) shows the paper being read, how long it has taken and with
   which model, and the papers waiting. Pause the queue, stop a reading, read a paper next, or
   take papers out (they go back to Not read yet). Papers that couldn't be read are listed with
@@ -51,7 +62,7 @@ Around the reading:
   (p. 5). Click one to open the PDF at that page; in the Obsidian note it links into the PDF.
   Pages are checked against the PDF, so a page it doesn't have is dropped. Readings made
   before this have none until you read the paper again.
-- **Reading mode.** Press F (or the expand button) to show the open paper alone, filling the
+- **Focus mode.** Press F or Enter (or the expand button) to show the open paper alone, filling the
   window, with nothing around it; Esc brings back the sidebar and list.
 
 The look is a lab notebook: blue-black ink on cool paper (pale ink on a dark desk at night).
@@ -92,6 +103,7 @@ text/<key>.md             the full text extracted from the PDF (what "Ask" searc
 comparisons/<a>-vs-<b>.md saved comparisons
 .papyrus/library.db       SQLite: papers, tags, collections, links, citations, highlights,
                           earlier readings, followed topics, full-text search
+.papyrus/ui.json          where you left off (paper, tab, scroll, PDF page)
 ```
 
 To move a library to another computer, export it and import it there. Syncing the folder
@@ -121,12 +133,13 @@ The palette shows each command's key, and if nothing matches it asks the library
 | ⌘F or / | Search the library |
 | ⌘, | Settings |
 | ⌘⇧B | Show or hide the sidebar |
-| Esc | Back out one step: a menu, a field, reading mode, a page |
+| ⌘Z | Undo a removal (for a few seconds) |
+| Esc | Back out one step: a menu, a field, focus mode, a page |
 
 | Go to: G, then | |
 |---|---|
 | A / S | All papers / Starred |
-| N / Q | New papers / Reading queue |
+| N / Q | New papers / Claude's queue |
 | U / P | Not read yet / Needs PDF |
 | T / R / D | To read / Reading / Read |
 | K / C / , | Ask / Compare / Settings |
@@ -135,19 +148,21 @@ The palette shows each command's key, and if nothing matches it asks the library
 | The paper | |
 |---|---|
 | J K or ↓ ↑ | Next or previous paper (⇧G: the last) |
-| Enter or F | Reading mode: the paper alone in the window |
+| Enter or F | Focus mode: the paper alone in the window |
 | [ ] and 1 – 7 | Previous or next tab; Overview, Methods, Results, Figures, PDF, Related, Notes |
 | Space / ⇧Space | Scroll the paper down / up a page |
 | S | Star or unstar |
 | R | Mark it to read, reading, read, or clear the mark |
 | T / C / N | Add a tag / Add to a collection / Write a note |
 | O | Open the PDF in another app |
+| Z | Enlarge the figures; ← → step, ⌘+ ⌘− zoom, Esc closes (Figures tab) |
 | Y / ⇧Y | Copy the note link [[key]] / Copy BibTeX |
 | . | More actions |
 | H | Highlight the selected PDF text (PDF tab) |
+| ⌘⌫ | Remove from the library (you can undo it) |
 
 On **New papers**, J and K move through the list, A or Enter adds the paper, X dismisses it and
-O opens it in the browser. On the **Reading queue**, P pauses or resumes.
+O opens it in the browser. In **Claude's queue**, P pauses or resumes.
 
 ## Headless checks
 

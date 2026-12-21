@@ -3,6 +3,7 @@
 use crate::state::{App, Filter, Tab};
 use crate::theme::{ago, chip, g, gbtn, icon, marker, read_glyph, status_look, style};
 use crate::ui::list::el_spacer;
+use crate::undo::Undoable;
 use crate::worker::Cmd;
 use papyrus_core::model::relation_label;
 use papyrus_core::{EFFORTS, MODELS, Paper, ReadState, Status, note};
@@ -64,7 +65,21 @@ fn on_link(s: &mut App, url: &str, tx: &mut Tx) {
 }
 
 pub fn markdown(md: &str, k: &Kit) -> El {
-    Markdown::new(md.to_owned()).selectable(true).on_link_tx(on_link).build(k)
+    Markdown::new(md.to_owned())
+        .selectable(true)
+        .on_link_tx(on_link)
+        // Page references and paper links preview on hover (ui::preview).
+        .on_link_hover(|s: &mut App, url: Option<&str>, rect: Option<[f32; 4]>, _: &mut Tx| {
+            s.link_hover = match (url, rect) {
+                (Some(u), Some(r)) if u.starts_with("page:") || u.starts_with("paper:") => {
+                    // The same link keeps its start time.
+                    let since = s.link_hover.as_ref().filter(|(x, ..)| x == u).map_or(s.now, |(.., t)| *t);
+                    Some((u.to_owned(), r, since))
+                }
+                _ => None,
+            };
+        })
+        .build(k)
 }
 
 /// Tags and collections on one quiet line: plain words you can click to filter. Removing
@@ -73,7 +88,16 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
     let c = &k.c;
     let id = p.id;
     let editing = s.tags_editing || s.tag_adding || s.collection_menu;
-    let mut r = row().w_full().gap(10.0).flex_wrap().items_center().key("filing");
+    // Your mark leads the line; the tags follow it.
+    let mut r = row().w_full().gap(10.0).flex_wrap().items_center().key("filing").child(reading_control(p, k).mr(4.0));
+    // As many tags as fit beside the mark (about 50 characters), then "+5"; all while editing.
+    let mut used = 0;
+    let fit = p.tags.iter().take_while(|t| {
+        used += t.chars().count() + 2;
+        used <= 50
+    }).count().max(1);
+    let folded = !editing && !s.tags_all && p.tags.len() > fit + 1;
+    let shown = if folded { fit } else { p.tags.len() };
     for name in &p.collections {
         let cid = s.snap.collections.iter().find(|x| &x.name == name).map(|x| x.id);
         let mut e = row()
@@ -89,7 +113,7 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
         }
         r = r.child(e);
     }
-    for t in &p.tags {
+    for t in p.tags.iter().take(shown) {
         let tag = t.clone();
         let mut e = row().gap(3.0).items_center().child(
             text(format!("#{t}"))
@@ -113,6 +137,10 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
             );
         }
         r = r.child(e.key(format!("tagchip-{t}")));
+    }
+    if folded {
+        let rest = p.tags[shown..].iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ");
+        r = r.child(text(format!("+{}", p.tags.len() - shown)).font(k.ty.small_medium).color(c.text_faint).px(5.0).radius(4.0).hover_fill(c.layer_01).role("button").help(rest).on_press(|s: &mut App| s.tags_all = true).key("tags-more"));
     }
     if s.tag_adding {
         r = r.child(
@@ -338,7 +366,7 @@ fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     );
     let reading = s.reading;
     r = r.child(
-        gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave reading mode (Esc)" } else { "Reading mode: this paper alone, nothing around it (F)" }, k)
+        gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave focus mode (Esc)" } else { "Focus mode: this paper alone, nothing around it (F)" }, k)
             .on_press(move |s: &mut App| s.set_reading(!reading))
             .key("reading-btn"),
     );
@@ -399,12 +427,20 @@ fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
             let _ = tx.open_path(&text_path);
         }));
     }
-    menu = menu.separator().item(rune_kit::MenuItem::new("Remove from library").danger(true).on_select(move |s: &mut App| {
+    let title = p.display_title().to_owned();
+    menu = menu.separator().item(rune_kit::MenuItem::new("Remove from library").description("Its PDF, reading and notes; you can undo it").danger(true).on_select(move |s: &mut App| {
         s.more_open = false;
-        s.send(Cmd::Delete(id));
-        s.selected = None;
+        s.remove(Undoable::Paper(id), format!("Removed “{}”", short(&title)));
     }));
     r.child(menu.build(k, layer))
+}
+
+/// A title cut to fit a one-line notice.
+pub fn short(title: &str) -> String {
+    if title.chars().count() <= 48 {
+        return title.to_string();
+    }
+    format!("{}…", title.chars().take(46).collect::<String>().trim_end())
 }
 
 /// "europepmc: GET https://…: http status: 500" → ("Europe PMC", "server error 500").
@@ -648,13 +684,13 @@ fn header(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(doi) = &p.doi {
         meta_row = meta_row.child(text(format!("doi:{doi}")).font(k.ty.small).color(c.text_accent).href(format!("https://doi.org/{doi}")).help("Open the publisher's page").truncate().shrink());
     }
+    meta_row = meta_row.child(text(format!("added {}", ago(p.added_at))).font(k.ty.small).color(c.text_faint));
     byline = byline.child(meta_row);
     let mut out = col()
         .w_full()
         .gap(14.0)
         .child(row().w_full().items_center().gap(8.0).child(kicker).child(el_spacer()).child(actions(s, p, k, layer)))
         .child(col().w_full().gap(10.0).child(title).child(byline))
-        .child(row().w_full().gap(12.0).items_center().flex_wrap().child(reading_control(p, k)).child(text(format!("added {}", ago(p.added_at))).font(k.ty.small).color(c.text_faint)))
         .child(filing_row(s, p, k));
     if s.collection_menu {
         out = out.child(collections_picker(s, p, k));
@@ -667,17 +703,18 @@ fn header(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     if let Some(sm) = &p.summary {
         if !sm.tldr.is_empty() {
-            // The one bold thing on the page: the gist, marked with a highlighter.
-            let (fill, ink) = marker(k);
+            // The gist, set off like a pull quote: the highlighter's colour as a rule, not a slab.
+            // The highlighter's yellow, strong enough to show on dark and on paper.
+            let ink = if k.c.page.luminance() < 0.3 { rune::hex("#e9d64f").unwrap().alpha(0.75) } else { rune::hex("#d4b62a").unwrap() };
             out = out.child(
                 col()
                     .w_full()
-                    .mt(4.0)
-                    .px(16.0)
-                    .py(13.0)
-                    .radius(3.0)
-                    .fill(fill)
-                    .child(text(sm.tldr.clone()).font(style(k.ty.body, 15.5, 500.0)).color(ink).wrap().selectable(true))
+                    .mt(2.0)
+                    .pl(16.0)
+                    .pr(12.0)
+                    .py(4.0)
+                    .border_sides([0.0, 0.0, 0.0, 3.0], ink)
+                    .child(text(sm.tldr.clone()).font(style(k.ty.body, 15.5, 500.0)).color(c.text_strong).wrap().selectable(true))
                     .key("tldr"),
             );
         }
@@ -947,7 +984,7 @@ fn highlights(s: &App, p: &Paper, k: &Kit) -> El {
                     s.editing_highlight = Some((hid, TextEdit::new(comment.clone())));
                     tx.focus(&format!("hl-edit-{hid}"), false);
                 }))
-                .child(gbtn(g::TRASH, "Delete the highlight", k).on_press(move |s: &mut App| s.send(Cmd::DeleteHighlight(hid)))),
+                .child(gbtn(g::TRASH, "Delete the highlight", k).on_press(move |s: &mut App| s.remove(Undoable::Highlight(hid), "Deleted a highlight"))),
         );
         out = out.child(card.key(format!("hl-{hid}")));
     }
@@ -981,6 +1018,7 @@ fn figures_tab(s: &App, p: &Paper, k: &Kit) -> El {
             .child(text(f.figure.label.clone()).font(k.ty.ui_medium).color(c.text_strong))
             .child(text(format!("p. {page}")).font(k.ty.small).color(c.text_accent).role("link").help("Open the PDF at this page").on_press(move |s: &mut App| s.show_page(page.saturating_sub(1))))
             .child(el_spacer())
+            .child(gbtn(g::ZOOM_IN, "Enlarge it (z)", k).on_press(move |s: &mut App| s.open_figure(i)))
             .child(gbtn(g::EXTERNAL, "Open the image in another app", k).on_press(move |_: &mut App, tx: &mut Tx| {
                 let _ = tx.open_path(&path);
             }));
@@ -990,9 +1028,9 @@ fn figures_tab(s: &App, p: &Paper, k: &Kit) -> El {
             .max_w(w as f32 / 2.0)
             .pixels(&f.pixels)
             .radius(k.radius.md)
-            .cursor(rune::Cursor::Pointer)
-            .help("Open the PDF at this figure")
-            .on_press(move |s: &mut App| s.show_page(page.saturating_sub(1)));
+            .cursor(rune::Cursor::ZoomIn)
+            .help("Enlarge it")
+            .on_press(move |s: &mut App| s.open_figure(i));
         let caption = f.figure.caption.strip_prefix(&f.figure.label).map(|r| r.trim_start_matches(['.', ':', ' '])).unwrap_or(&f.figure.caption);
         list = list.child(
             col()
@@ -1009,6 +1047,14 @@ fn figures_tab(s: &App, p: &Paper, k: &Kit) -> El {
         .gap(16.0)
         .child(list)
         .child(row().w_full().gap(8.0).items_center().child(text("Cut from the PDF by Papyrus. One missing or cropped badly?".to_owned()).font(k.ty.small).color(c.text_faint).wrap().shrink()).child(again()))
+}
+
+impl App {
+    /// Show a figure filling the window, fitted.
+    pub fn open_figure(&mut self, i: usize) {
+        self.figure_open = Some(i);
+        self.zoom.reset();
+    }
 }
 
 fn notes_tab(s: &App, k: &Kit) -> El {
@@ -1113,7 +1159,7 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         }
         let reading = s.reading;
         bar = bar.child(
-            gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave reading mode (Esc)" } else { "Reading mode: this paper alone, nothing around it (F)" }, k)
+            gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave focus mode (Esc)" } else { "Focus mode: this paper alone, nothing around it (F)" }, k)
                 .on_press(move |s: &mut App| s.set_reading(!reading))
                 .key("reading-btn-pdf"),
         );
@@ -1160,6 +1206,8 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .gap(20.0)
         .child(header(s, p, k, layer));
     // Until Claude has read it, there is nothing to tab between: show the abstract, if any.
+    // A paper found by a search shows where the words are.
+    let found = if s.hits.as_ref().is_some_and(|h| h.contains(&p.id)) { s.search_terms() } else { Vec::new() };
     let content = if p.summary.is_some() || p.pdf.is_some() {
         content.child(tabs(s, k)).child(body(s, p, k).key(format!("body-{}-{:?}", p.id, s.tab)))
     } else if let Some(a) = &p.abstract_ {
@@ -1167,13 +1215,17 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     } else {
         content
     };
+    let content = crate::theme::mark(content, &found, k);
     col()
         .key("detail")
         .grow(1.0)
         .shrink()
         .h_full()
         .min_h(0.0)
-        .child(col().key("detail-scroll").w_full().grow(1.0).min_h(0.0).items_center().scroll(ScrollSpec::default()).child(content))
+        .child(col().key("detail-scroll").w_full().grow(1.0).min_h(0.0).items_center().scroll(ScrollSpec::default()).on_scroll_offset({
+            let at = s.detail_scroll.clone();
+            move |p: rune::ScrollPos| at.set(p.offset[1])
+        }).child(content))
 }
 
 

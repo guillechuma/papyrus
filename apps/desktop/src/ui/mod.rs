@@ -3,7 +3,9 @@
 pub mod detail;
 pub mod list;
 pub mod pages;
+pub mod lightbox;
 pub mod palette;
+pub mod preview;
 pub mod sidebar;
 
 use crate::state::{App, Page};
@@ -18,7 +20,24 @@ fn status_bar(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let busy: Vec<_> = s.snap.papers.iter().filter(|p| p.status.busy()).collect();
     let mut left = row().gap(8.0).items_center().shrink();
-    if let Some((msg, error)) = &s.toast {
+    if let Some(p) = &s.undo {
+        left = left
+            .child(icon(g::TRASH, 10.0, c.text_muted, k))
+            .child(text(p.label.clone()).font(k.ty.small).color(c.text_base).truncate().shrink())
+            .child(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .px(6.0)
+                    .radius(4.0)
+                    .hover_fill(c.layer_02)
+                    .child(text("Undo").font(k.ty.small_medium).color(c.text_accent))
+                    .child(palette::kbd("⌘Z", k))
+                    .role("button")
+                    .on_press(|s: &mut App| s.undo_removal())
+                    .key("undo-btn"),
+            );
+    } else if let Some((msg, error)) = &s.toast {
         let color = if *error { c.danger.icon } else { c.success.icon };
         left = left.child(icon(if *error { g::WARN } else { g::CHECK }, 10.0, color, k)).child(text(msg.clone()).font(k.ty.small).color(c.text_base).truncate().shrink());
     } else if let Some(p) = busy.iter().find(|p| p.status != Status::Queued).or(busy.first()) {
@@ -32,7 +51,7 @@ fn status_bar(s: &App, k: &Kit) -> El {
         } else {
             String::new()
         };
-        let (glyph, line) = if q.paused && q.running.is_none() { (g::PAUSE, format!("Reading queue paused: {waiting} waiting")) } else { (g::SPIN, format!("{} — {msg}{more}", p.display_title())) };
+        let (glyph, line) = if q.paused && q.running.is_none() { (g::PAUSE, format!("Claude's queue paused: {waiting} waiting")) } else { (g::SPIN, format!("{} — {msg}{more}", p.display_title())) };
         // Click to see and arrange the queue.
         left = left
             .child(icon(glyph, 10.0, c.text_accent, k))
@@ -119,6 +138,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Compare => pages::compare(s, &k),
         Page::Queue => pages::queue(s, &k),
     };
+    preview::preview(s, &k, &mut layer);
+    lightbox::lightbox(s, &k, cx.window_size(), cx.is_reduced_motion(), &mut layer);
     palette::palette(s, &k, &mut layer);
     palette::help(s, &k, &mut layer);
     let title = match s.page {
@@ -128,7 +149,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Settings => "Settings".into(),
         Page::Feed => "New papers".into(),
         Page::Compare => "Compare".into(),
-        Page::Queue => "Reading queue".into(),
+        Page::Queue => "Claude's queue".into(),
     };
     let toolbar = Toolbar::new().title(title);
     let split = SplitView::new(main).toolbar(toolbar).titlebar_inset(cx.titlebar_inset()).reduced_motion(cx.is_reduced_motion());
@@ -139,7 +160,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     .build(&k);
     let mut root = col().key("root").w_full().h_full().fill(k.c.page).child(col().w_full().grow(1.0).min_h(0.0).child(split));
-    if !reading {
+    // In reading mode the bar shows only to offer Undo.
+    if !reading || s.undo.is_some() {
         root = root.child(status_bar(s, &k));
     }
     let mut root = root

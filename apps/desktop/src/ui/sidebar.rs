@@ -47,7 +47,7 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         .header(nav("Starred", g::STAR, Some(starred), lib && s.filter == Filter::Starred, k).on_select(|s: &mut App, _| s.set_filter(Filter::Starred)).build(k).key("nav-starred"))
         .header(
             nav("Ask the library", g::COMMENTS, None, s.page == Page::Ask, k)
-                .detail("^K")
+                .detail(crate::keys::shown("⌘K"))
                 .on_select(|s: &mut App, tx: &mut Tx| {
                     s.page = Page::Ask;
                     tx.focus("ask-input", false);
@@ -67,7 +67,7 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
     // Papers that need you show up only while there are some.
     if busy > 0 || s.page == Page::Queue {
         sb = sb.header(
-            nav("Reading queue", g::QUEUE, Some(busy), s.page == Page::Queue, k)
+            nav("Claude's queue", g::QUEUE, Some(busy), s.page == Page::Queue, k)
                 .on_select(|s: &mut App, _| s.page = Page::Queue)
                 .build(k)
                 .key("nav-progress"),
@@ -81,7 +81,7 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
     }
 
     // Your reading pile.
-    sb = sb.section(SidebarSection::new("Reading").rows(vec![reading_row(s, ReadState::ToRead, k), reading_row(s, ReadState::Reading, k), reading_row(s, ReadState::Read, k)]));
+    sb = sb.section(SidebarSection::new("Shelf").rows(vec![reading_row(s, ReadState::ToRead, k), reading_row(s, ReadState::Reading, k), reading_row(s, ReadState::Read, k)]));
 
     // Collections.
     let add_collection = gbtn(g::PLUS, "New collection", k)
@@ -101,7 +101,8 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
             nav(&c.name, if sel { g::FOLDER_OPEN } else { g::FOLDER }, Some(c.count), sel, k)
                 .on_select(move |s: &mut App, _| s.set_filter(Filter::Collection(id)))
                 .on_close(move |s: &mut App, _| {
-                    s.send(Cmd::DeleteCollection(id));
+                    let name = s.snap.collections.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default();
+                    s.remove(crate::undo::Undoable::Collection(id), format!("Deleted the collection “{name}” (its papers stay)"));
                     if s.filter == Filter::Collection(id) {
                         s.set_filter(Filter::All);
                     }

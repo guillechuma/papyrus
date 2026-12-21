@@ -49,7 +49,7 @@ impl Status {
         match self {
             Status::Queued => "Queued",
             Status::Fetching => "Fetching",
-            Status::Extracting => "Reading PDF",
+            Status::Extracting => "Extracting text",
             Status::Summarizing => "Summarizing",
             Status::Ready => "Ready",
             Status::NeedsPdf => "Needs PDF",

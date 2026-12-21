@@ -7,6 +7,9 @@ mod keys;
 mod queue;
 mod state;
 mod theme;
+mod alerts;
+mod place;
+mod undo;
 mod ui;
 mod worker;
 
@@ -19,10 +22,24 @@ fn init() -> App {
     let root = default_root();
     // The first frame shows the library as it is; workers keep it current from then on.
     let snap = Library::open(&root).and_then(|l| Snapshot::load(&l)).unwrap_or_default();
-    App::new(root, snap)
+    let mut app = App::new(root, snap);
+    // Headless runs (snapshots, scripts, layout dumps) on your library start fresh and leave
+    // no trace; on another one (PAPYRUS_HOME, as tests use) they behave as the app does.
+    if !headless() || std::env::var_os("PAPYRUS_HOME").is_some() {
+        app.restore_place();
+    }
+    app
+}
+
+/// A snapshot, script or layout dump, with no window.
+fn headless() -> bool {
+    std::env::args().any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes"))
 }
 
 fn setup(s: &mut App, waker: Waker) {
+    if !headless() {
+        alerts::setup(s, waker.clone());
+    }
     s.pdf.set_fit(reader_rune_view::Fit::Width);
     s.pdf.setup(waker.clone());
     s.math.set_waker(waker.clone());
@@ -32,8 +49,9 @@ fn setup(s: &mut App, waker: Waker) {
 }
 
 fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    let changed = s.tick(now, tx);
-    s.pdf.poll(tx) | s.math.changed() | changed
+    let changed = s.tick(now, tx) | s.take_alert_clicks();
+    s.keep_place(tx);
+    s.pdf.poll(tx) | s.math.changed() | s.zoom.poll(now, tx) | changed
 }
 
 /// Select the summarized paper with the most links (for scenes).
@@ -83,7 +101,7 @@ static SCENES: &[(&str, fn(&mut App))] = &[
     }),
     ("feed-subjects", |s| {
         s.page = Page::Feed;
-        s.subject_open = true;
+        s.subject_combo.step(rune_kit::ComboboxEvent::Toggle { current: None });
     }),
     ("queue", |s| {
         // A made-up queue, held paused so nothing is read.

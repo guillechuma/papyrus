@@ -8,7 +8,9 @@ license.workspace = true
 papyrus-core = { workspace = true }
 rune = { workspace = true, features = ["native-file-dialog", "tooling"] }
 rune-kit = { workspace = true, features = ["markdown", "math"] }
+rune-notify = { workspace = true }
 reader-rune-view = { workspace = true, features = ["threads", "system-fonts"] }
+serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = "1"
 png = "0.18"

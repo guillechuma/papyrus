@@ -90,6 +90,8 @@ pub enum Cmd {
     LoadRefs(i64, bool),
     /// A paper's figures (found again with `true`).
     LoadFigures(i64, bool),
+    /// A small picture of a PDF page (zero-based), for a `[p. N]` preview.
+    PagePreview(i64, usize),
     /// (paper, page, quote, comment)
     AddHighlight(i64, usize, String, String),
     SetHighlightComment(i64, String),
@@ -132,6 +134,7 @@ pub enum Ev {
     Info(String),
     Refs(i64, Result<Vec<Reference>, String>),
     Figures(i64, Result<Vec<Shown>, String>),
+    PagePreview(i64, usize, Option<rune::Pixels>),
     History(i64, Vec<SummaryVersion>),
     Compared(u64, Result<(String, PathBuf), String>),
     FeedsChecked(Result<usize, String>),
@@ -477,6 +480,18 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
                                 std::thread::spawn(move || {
                                     let r = load_figures(&root, id, again).map_err(err);
                                     let _ = ev.send(Ev::Figures(id, r));
+                                    wake();
+                                });
+                                false
+                            }
+                            Cmd::PagePreview(id, page) => {
+                                let pdf = lib.pdf_path(&lib.db.paper(id)?);
+                                let ev = ev_tx.clone();
+                                let wake = wake.clone();
+                                std::thread::spawn(move || {
+                                    // Twice the card's width, for a sharp picture on a Retina screen.
+                                    let px = pdf.and_then(|p| papyrus_core::figures::page_rgba(&p, page, 760).ok()).map(|(w, h, rgba)| rune::Pixels::from_rgba(w, h, rgba));
+                                    let _ = ev.send(Ev::PagePreview(id, page, px));
                                     wake();
                                 });
                                 false

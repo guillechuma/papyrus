@@ -38,6 +38,8 @@ pub enum Act {
     Sidebar,
     Help,
     Ask(String),
+    Undo,
+    Remove,
 }
 
 /// The keys, by where they work: (group, [(keys, what)]).
@@ -52,7 +54,8 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("⌘F or /", "Search the library"),
             ("⌘,", "Settings"),
             ("⌘⇧B", "Show or hide the sidebar"),
-            ("Esc", "Back out one step: a menu, a field, reading mode, a page"),
+            ("Esc", "Back out one step: a menu, a field, focus mode, a page"),
+            ("⌘Z", "Undo a removal (for a few seconds)"),
         ],
     ),
     (
@@ -61,7 +64,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("g a", "All papers"),
             ("g s", "Starred"),
             ("g n", "New papers"),
-            ("g q", "Reading queue"),
+            ("g q", "Claude's queue"),
             ("g u", "Not read yet"),
             ("g p", "Needs PDF"),
             ("g t", "To read"),
@@ -78,7 +81,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("j k or ↓ ↑", "Next or previous paper"),
             ("G", "Last paper in the list"),
-            ("Enter or f", "Reading mode: the paper alone in the window"),
+            ("Enter or f", "Focus mode: the paper alone in the window"),
             ("[ ]", "Previous or next tab"),
             ("1 – 7", "Overview, Methods, Results, Figures, PDF, Related, Notes"),
             ("Space ⇧Space", "Scroll the paper down or up a page"),
@@ -88,9 +91,11 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("c", "Add to a collection"),
             ("n", "Write a note"),
             ("o", "Open the PDF in another app"),
+            ("z", "Enlarge the figures; ← → step, ⌘+ ⌘− zoom (Figures tab)"),
             ("y", "Copy the note link [[key]]"),
             ("⇧Y", "Copy BibTeX"),
             (".", "More actions"),
+            ("⌘⌫", "Remove from the library (you can undo it)"),
             ("h", "Highlight the selected PDF text (PDF tab)"),
         ],
     ),
@@ -98,7 +103,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         "New papers",
         &[("j k or ↓ ↑", "Next or previous paper"), ("a or Enter", "Add it to the library"), ("x", "Dismiss it"), ("o", "Open it in the browser")],
     ),
-    ("Reading queue", &[("p", "Pause or resume")]),
+    ("Claude's queue", &[("p", "Pause or resume")]),
 ];
 
 /// The key a shortcut table entry gives for an action, to print beside it.
@@ -127,6 +132,7 @@ fn keys_for(act: &Act) -> &'static str {
         Act::CopyLink => "y",
         Act::CopyBibtex => "⇧Y",
         Act::More => ".",
+        Act::Remove => "⌘⌫",
         Act::Add => "a",
         Act::Search => "/",
         Act::Pause(_) => "p",
@@ -159,11 +165,15 @@ fn item(title: impl Into<String>, detail: &str, act: Act) -> Item {
 
 /// Every command the state allows, then every paper.
 fn everything(s: &App) -> Vec<Item> {
-    let mut v = vec![
+    let mut v = Vec::new();
+    if let Some(p) = &s.undo {
+        v.push(Item { title: format!("Undo: {}", p.label), detail: "Undo".into(), keys: shown("⌘Z"), act: Act::Undo, words: String::new() });
+    }
+    v.extend([
         item("All papers", "Go to", Act::Filter(Filter::All)),
         item("Starred", "Go to", Act::Filter(Filter::Starred)),
         item("New papers", "Go to", Act::Page(Page::Feed)),
-        item("Reading queue", "Go to", Act::Page(Page::Queue)),
+        item("Claude's queue", "Go to", Act::Page(Page::Queue)),
         item("Not read yet", "Go to", Act::Filter(Filter::Unread)),
         item("Needs PDF", "Go to", Act::Filter(Filter::NeedsPdf)),
         item("To read", "Go to", Act::Filter(Filter::Reading(ReadState::ToRead))),
@@ -173,11 +183,11 @@ fn everything(s: &App) -> Vec<Item> {
         item("Compare papers", "Go to", Act::Page(Page::Compare)),
         item("Manage tags", "Go to", Act::Page(Page::Tags)),
         item("Settings", "Go to", Act::Page(Page::Settings)),
-    ];
+    ]);
     if let Some(p) = s.selected_paper() {
         let here = "This paper";
         v.push(item(if p.starred { "Unstar" } else { "Star" }, here, Act::Star));
-        v.push(item(if s.reading { "Leave reading mode" } else { "Reading mode" }, here, Act::ReadingMode));
+        v.push(item(if s.reading { "Leave focus mode" } else { "Focus mode" }, here, Act::ReadingMode));
         let next = next_read_state(p.read_state);
         v.push(item(if next == ReadState::None { "Clear its reading mark".to_string() } else { format!("Mark as {}", next.label().to_lowercase()) }, here, Act::NextReadState));
         v.push(item("Add a tag", here, Act::Tag));
@@ -193,6 +203,7 @@ fn everything(s: &App) -> Vec<Item> {
         }
         v.push(item("Export this paper…", here, Act::ExportPaper));
         v.push(item("More actions…", here, Act::More));
+        v.push(item("Remove from library", here, Act::Remove));
         for (t, label) in Tab::ALL.iter().zip(Tab::LABELS) {
             v.push(item(format!("Show {label}"), "Tab", Act::Tab(*t)));
         }
@@ -206,7 +217,7 @@ fn everything(s: &App) -> Vec<Item> {
         }
     }
     let paused = s.queue().paused;
-    v.push(item(if paused { "Resume reading" } else { "Pause reading" }, "Reading queue", Act::Pause(!paused)));
+    v.push(item(if paused { "Resume Claude" } else { "Pause Claude" }, "Claude's queue", Act::Pause(!paused)));
     v.push(item("Show or hide the sidebar", "Window", Act::Sidebar));
     v.push(item("Keyboard shortcuts", "Help", Act::Help));
     for c in &s.snap.collections {
@@ -405,7 +416,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
         Act::FeedsSeen => s.send(Cmd::MarkFeedsSeen),
         Act::Pause(on) => {
             s.send(Cmd::Pause(on));
-            s.notify(if on { "Reading paused: the paper being read finishes" } else { "Reading resumed" }, false);
+            s.notify(if on { "Claude paused: the paper it is on finishes" } else { "Claude resumed" }, false);
         }
         Act::Sidebar => s.sidebar.toggle(),
         Act::Help => {
@@ -417,6 +428,12 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
             s.question = TextEdit::new(q);
             s.ask();
             tx.focus("ask-input", false);
+        }
+        Act::Undo => s.undo_removal(),
+        Act::Remove => {
+            if let Some((pid, title)) = s.selected_paper().map(|p| (p.id, p.display_title().to_owned())) {
+                s.remove(crate::undo::Undoable::Paper(pid), format!("Removed “{}”", crate::ui::detail::short(&title)));
+            }
         }
         Act::Tag | Act::Collection | Act::Note | Act::More => {}
     }
@@ -463,6 +480,14 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         } else {
             open_palette(s, tx);
         }
+        return true;
+    }
+    if ev.is_command('z') && !ev.mods.shift && s.undo.is_some() && !tx.text_focused() {
+        s.undo_removal();
+        return true;
+    }
+    if ev.key == Key::Backspace && ev.mods.cmd && s.page == Page::Library && !tx.text_focused() && !s.palette_open {
+        run(s, Act::Remove, tx);
         return true;
     }
     if ev.is_command('n') || ev.is_command('l') {
@@ -598,6 +623,7 @@ fn library_key(s: &mut App, ev: &KeyEvent, text: &str, tx: &mut Tx) -> bool {
         (_, "c") => run(s, Act::Collection, tx),
         (_, "n") => run(s, Act::Note, tx),
         (_, "o") => run(s, Act::OpenPdf, tx),
+        (_, "z") if s.tab == Tab::Figures && s.selected.and_then(|id| s.figures.get(&id)).is_some_and(|r| r.as_ref().is_ok_and(|v| !v.is_empty())) => s.open_figure(0),
         (_, "y") => run(s, Act::CopyLink, tx),
         (_, "Y") => run(s, Act::CopyBibtex, tx),
         (_, ".") => run(s, Act::More, tx),
@@ -632,7 +658,7 @@ fn feed_key(s: &mut App, ev: &KeyEvent, text: &str, tx: &mut Tx) -> bool {
                     let _ = tx.open_url(&it.url);
                     return true;
                 }
-                "x" => s.send(Cmd::DismissFeedItem(it.id)),
+                "x" => s.remove(crate::undo::Undoable::FeedItem(it.id), format!("Dismissed “{}”", crate::ui::detail::short(&it.title))),
                 _ => {
                     s.send(Cmd::AddFromFeed(it.id, it.ident.clone()));
                     s.notify(format!("Adding “{}”", it.title), false);
@@ -654,8 +680,8 @@ mod tests {
     fn scores_prefer_whole_words_at_the_start() {
         assert!(score("Moderated estimation of fold change", "fold").unwrap() > score("Moderated estimation of fold change", "old").unwrap());
         assert!(score("Attention is all you need", "att").unwrap() > score("Moderated estimation", "est").unwrap());
-        assert!(score("Reading queue", "rq").is_some());
-        assert!(score("Reading queue", "qr").is_none());
+        assert!(score("Claude's queue", "cq").is_some());
+        assert!(score("Claude's queue", "qc").is_none());
         assert!(score("DESeq2 love2014moderated", "love 2014").is_some());
         assert!(score("Settings", "xyz").is_none());
     }

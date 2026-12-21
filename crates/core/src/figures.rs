@@ -115,6 +115,15 @@ fn render(doc: &Document, page: usize, r: Rect, cancel: &CancelToken) -> Option<
     Some((png, w, h))
 }
 
+/// A whole page as RGBA, `width` pixels wide: (width, height, pixels). For previews.
+pub fn page_rgba(pdf: &Path, page: usize, width: u32) -> Result<(u32, u32, Vec<u8>)> {
+    let doc = Document::open(pdf).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let w = doc.page_size(page).map(|s| s.w).unwrap_or(612.0);
+    let scale = width as f32 / w;
+    let bm = doc.render(&RenderRequest::page(page, scale), &CancelToken::new()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok((bm.width, bm.height, bm.data))
+}
+
 fn plain(i: &reader_export::Inline) -> String {
     i.iter().map(|s| s.text.as_str()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }

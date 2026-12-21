@@ -1,0 +1,63 @@
+//! A figure filling the window: zoom with ⌘+ ⌘− or a pinch, pan by dragging, ← → step through
+//! the paper's figures, Escape closes.
+
+use crate::state::App;
+use rune::{El, Key, KeyEvent, Tx, row, text};
+use rune_kit::{Kit, Preview};
+
+pub fn lightbox(s: &App, k: &Kit, window: (f32, f32), reduced_motion: bool, layer: &mut Vec<El>) {
+    let Some(i) = s.figure_open else { return };
+    let Some(Ok(shown)) = s.selected.and_then(|id| s.figures.get(&id)) else { return };
+    let Some(f) = shown.get(i) else { return };
+    let (w, h) = f.pixels.size();
+    let c = &k.c;
+    let page = f.figure.page as usize;
+    let where_ = row()
+        .gap(10.0)
+        .items_center()
+        .px(12.0)
+        .h(32.0)
+        .radius(16.0)
+        .fill(c.layer_01)
+        .child(text(f.figure.label.clone()).font(k.ty.small_medium).color(c.text_strong))
+        .child(text(format!("{} of {}", i + 1, shown.len())).font(k.ty.small).color(c.text_muted))
+        .child(text("← →").font(k.ty.small).color(c.text_faint).help("Previous or next figure"));
+    let open_pdf = row()
+        .px(12.0)
+        .h(32.0)
+        .items_center()
+        .radius(16.0)
+        .fill(c.layer_01)
+        .child(text(format!("p. {page}")).font(k.ty.small).color(c.text_accent))
+        .role("link")
+        .cursor(rune::Cursor::Pointer)
+        .help("Open the PDF at this page")
+        .on_press(move |s: &mut App| {
+            s.figure_open = None;
+            s.show_page(page.saturating_sub(1));
+        });
+    let n = shown.len();
+    // The preview draws over the app's own dimmed backdrop.
+    layer.push(rune::el().absolute(0.0, 0.0).w_full().h_full().fill(c.scrim).key("lightbox-scrim"));
+    let image = rune::el().pixels(&f.pixels).fill(rune::Color::WHITE).radius(4.0).key(format!("lightbox-{i}"));
+    layer.push(
+        Preview::new(|s: &mut App| &mut s.zoom, [w as f32, h as f32], image)
+            .label(f.figure.label.clone())
+            .leading(where_)
+            .trailing(open_pdf)
+            .on_close(|s: &mut App, _: &mut Tx| s.figure_open = None)
+            .on_key(move |s: &mut App, ev: &KeyEvent, _: &mut Tx| {
+                let step = match ev.key {
+                    Key::Left => n - 1,
+                    Key::Right => 1,
+                    _ => return false,
+                };
+                if let Some(i) = s.figure_open {
+                    s.figure_open = Some((i + step) % n);
+                    s.zoom.reset();
+                }
+                true
+            })
+            .build(&s.zoom, k, [window.0, window.1], reduced_motion),
+    );
+}

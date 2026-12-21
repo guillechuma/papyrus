@@ -34,6 +34,8 @@ pub fn kit(dark: bool) -> Kit {
     k.c.layer_04 = layer(steps[3]);
     k.c.surface_raised = if dark { layer(steps[0]) } else { seed.bg.mix(hex("#ffffff").unwrap(), 0.55) };
     k.c.surface_raised_hover = layer(steps[2]);
+    // A dialog dims the desk behind it enough to read as on top of it.
+    k.c.scrim = Color::BLACK.alpha(if dark { 0.5 } else { 0.22 });
     k
 }
 
@@ -105,6 +107,7 @@ pub mod g {
     pub const CHECK_SQUARE: &str = "\u{f14a}";
     pub const SCROLL: &str = "\u{f15c}";
     pub const SPIN: &str = "\u{f110}";
+    pub const SORT: &str = "\u{f0dc}";
     pub const PAUSE: &str = "\u{f04c}";
     pub const PLAY: &str = "\u{f04b}";
     pub const STOP: &str = "\u{f04d}";
@@ -112,6 +115,7 @@ pub mod g {
     pub const QUEUE: &str = "\u{f0cb}";
     pub const ELLIPSIS: &str = "\u{f141}";
     pub const EXPAND: &str = "\u{f065}";
+    pub const ZOOM_IN: &str = "\u{f00e}";
     pub const COMPRESS: &str = "\u{f066}";
 }
 
@@ -178,4 +182,60 @@ pub fn gbtn(glyph: &str, help: &str, k: &Kit) -> El {
         .help(help.to_owned())
         .focusable(true)
         .child(text(glyph.to_owned()).font(style(k.ty.ui, 12.0, 400.0)).color(k.c.icon_muted))
+}
+
+/// The words a search or a followed topic is made of, lowercased, for [`mark`]: as the search
+/// splits them, less the little words a topic's phrase carries ("of", "the").
+pub fn terms(q: &str) -> Vec<String> {
+    const LITTLE: [&str; 12] = ["a", "an", "and", "the", "of", "in", "on", "for", "to", "with", "by", "or"];
+    let mut out: Vec<String> = q
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .map(|w| w.trim_matches('-').to_lowercase())
+        .filter(|w| w.chars().count() >= 2 && !LITTLE.contains(&w.as_str()))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Where `terms` start words in `s`, each run to the end of its word (the search matches by
+/// prefix): byte ranges of `s`.
+pub fn term_ranges(s: &str, terms: &[String]) -> Vec<std::ops::Range<usize>> {
+    // An ASCII-lowercased copy keeps byte offsets those of `s`.
+    let lower = s.to_ascii_lowercase();
+    let word = |c: char| c.is_alphanumeric() || c == '-';
+    let mut out = Vec::new();
+    for t in terms {
+        for (at, _) in lower.match_indices(t.as_str()) {
+            if lower[..at].chars().next_back().is_some_and(word) {
+                continue;
+            }
+            let end = lower[at..].char_indices().find(|(_, c)| !word(*c)).map_or(lower.len(), |(i, _)| at + i);
+            out.push(at..end);
+        }
+    }
+    out
+}
+
+/// Mark `terms` with the highlighter's yellow wherever they start a word in `el`'s texts.
+pub fn mark(el: El, terms: &[String], k: &Kit) -> El {
+    if terms.is_empty() {
+        return el;
+    }
+    let (ink, _) = marker(k);
+    el.highlight_texts(|s| term_ranges(s, terms).into_iter().map(|r| rune::TextHighlight::new(r, ink)).collect::<Vec<_>>())
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+
+    #[test]
+    fn marks_whole_words_from_their_start() {
+        let t = terms("shrink of the DISPERSION");
+        assert_eq!(t, ["dispersion", "shrink"]);
+        let s = "Shrinkage of dispersions; preshrink stays.";
+        let got: Vec<&str> = term_ranges(s, &t).into_iter().map(|r| &s[r]).collect();
+        assert_eq!(got, ["dispersions", "Shrinkage"]);
+    }
 }

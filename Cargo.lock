@@ -1112,6 +1112,8 @@ dependencies = [
  "reader-rune-view",
  "rune",
  "rune-kit",
+ "rune-notify",
+ "serde",
  "serde_json",
 ]
 
@@ -1945,6 +1947,19 @@ dependencies = [
 name = "rune-motion"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=d525746df3cf35fdf6750bd2aba2d673360559ea#d525746df3cf35fdf6750bd2aba2d673360559ea"
+
+[[package]]
+name = "rune-notify"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=d525746df3cf35fdf6750bd2aba2d673360559ea#d525746df3cf35fdf6750bd2aba2d673360559ea"
+dependencies = [
+ "js-sys",
+ "rune-core",
+ "rune-dbus",
+ "rune-objc",
+ "rune-win32",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "rune-objc"

@@ -151,7 +151,7 @@ pub fn tags(s: &App, k: &Kit) -> El {
                         })
                         .key(format!("rename-{tag}")),
                 )
-                .child(gbtn(g::TRASH, "Delete tag", k).on_press(move |s: &mut App| s.send(Cmd::DeleteTag(t2.clone()))).key(format!("delete-{tag}")))
+                .child(gbtn(g::TRASH, "Delete tag", k).on_press(move |s: &mut App| s.remove(crate::undo::Undoable::Tag(t2.clone()), format!("Deleted the tag #{t2}"))).key(format!("delete-{tag}")))
                 .key(format!("tagrow-{tag}")),
         );
     }
@@ -346,20 +346,19 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     } else {
         sources = sources.child(text("in").font(k.ty.small).color(c.text_muted));
     }
-    // Or a whole bioRxiv subject.
-    let mut menu = rune_kit::Menu::new("subject-menu")
-        .label("bioRxiv subjects")
+    // Or a whole bioRxiv subject: a searchable list that scrolls, so it fits any window.
+    let options: Vec<rune_kit::ComboboxOption> = subjects.iter().map(|sub| rune_kit::ComboboxOption::new(*sub, papyrus_core::fetch::subject_label(sub))).collect();
+    let menu = rune_kit::Combobox::new("subject-menu", &s.subject_combo, &options, |s: &mut App| &mut s.subject_combo)
+        .label("bioRxiv subject")
         .trigger(chip(&format!("{} bioRxiv subject…", g::FOLDER), c.text_muted, rune::Color::TRANSPARENT, k).border(1.0, c.border_weak).hover_fill(c.layer_01).key("subject-btn"))
-        .open(s.subject_open)
-        .on_toggle(|s: &mut App| s.subject_open = !s.subject_open)
-        .on_close(|s: &mut App| s.subject_open = false)
-        .min_width(260.0);
-    for (i, subject) in subjects.iter().enumerate() {
-        menu = menu.item(rune_kit::MenuItem::new(papyrus_core::fetch::subject_label(subject)).on_select(move |s: &mut App| {
-            s.subject_open = false;
-            s.feed_subject = Some(i);
-        }));
-    }
+        .current(s.feed_subject.map(|i| subjects[i]))
+        .search_placeholder("Find a subject…")
+        .max_height(320.0)
+        .menu_min_width(280.0)
+        .on_choose(|s: &mut App, id: &str, tx: &mut Tx| {
+            s.feed_subject = papyrus_core::fetch::BIORXIV_SUBJECTS.iter().position(|x| *x == id);
+            tx.focus("feed-input", false);
+        });
     for (i, (label, _)) in SOURCES.iter().enumerate().filter(|_| s.feed_subject.is_none()) {
         let on = s.feed_sources[i];
         sources = sources.child(
@@ -428,8 +427,9 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             let on = s.feed_only == Some(id);
             let label = if f.unseen > 0 { format!("{} {}  {}", g::RSS, f.query, f.unseen) } else { format!("{} {}", g::RSS, f.query) };
             let checked = f.checked_at.map(|t| format!("checked {}", ago(t))).unwrap_or_else(|| "not checked yet".into());
+            let query = f.query.clone();
             let x = text(g::TIMES).font(style(k.ty.ui, 9.0, 400.0)).color(c.text_faint).help("Stop following").role("button").label(format!("Stop following {}", f.query)).on_press(move |s: &mut App| {
-                s.send(Cmd::DeleteFeed(id));
+                s.remove(crate::undo::Undoable::Feed(id), format!("Stopped following “{query}”"));
                 if s.feed_only == Some(id) {
                     s.feed_only = None;
                 }
@@ -503,9 +503,12 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 )
                 .child(Button::new(format!("{} Open", g::EXTERNAL)).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_url(&url); }).build(k))
                 .child(el_spacer())
-                .child(Button::new("Dismiss").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut App| s.send(Cmd::DismissFeedItem(iid))).build(k).key(format!("feed-dismiss-{iid}"))),
+                .child(Button::new("Dismiss").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut App| s.remove(crate::undo::Undoable::FeedItem(iid), "Dismissed a paper")).build(k).key(format!("feed-dismiss-{iid}"))),
         );
-        body = body.child(card.key(format!("item-{iid}")));
+        // The words of the topic that found it (a bioRxiv subject has none to mark).
+        let topic = s.snap.feeds.iter().find(|f| f.id == it.feed_id).filter(|f| !f.sources.iter().any(|x| x.starts_with("biorxiv:")));
+        let words = topic.map(|f| crate::theme::terms(&f.query)).unwrap_or_default();
+        body = body.child(crate::theme::mark(card, &words, k).key(format!("item-{iid}")));
     }
     page("New papers", "Recent papers on the topics you follow. Add what's worth reading.", body, k)
 }
@@ -734,5 +737,5 @@ pub fn queue(s: &App, k: &Kit) -> El {
     if pending == 0 && failed.is_empty() && q.done.is_empty() {
         body = body.child(text("Nothing to read. Papers you add or ask Claude to read wait here, and are read one at a time.").font(k.ty.ui).color(c.text_muted).wrap());
     }
-    page("Reading queue", &format!("Claude reads one paper at a time with {} at {} effort; change that in Settings.", s.snap.config.model, s.snap.config.effort), body, k)
+    page("Claude's queue", &format!("Claude reads one paper at a time with {} at {} effort; change that in Settings.", s.snap.config.model, s.snap.config.effort), body, k)
 }
