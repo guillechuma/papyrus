@@ -99,7 +99,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 return true;
             }
-            (_, d @ ("1" | "2" | "3" | "4" | "5" | "6")) if no_mods => {
+            (_, d @ ("1" | "2" | "3" | "4" | "5" | "6" | "7")) if no_mods => {
                 s.tab = Tab::ALL[d.parse::<usize>().unwrap_or(1) - 1];
                 return true;
             }
@@ -148,6 +148,27 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         if let Some(id) = s.visible().first().map(|p| p.id) {
             s.select(id);
         }
+    }),
+    ("figures", |s| {
+        ready(s);
+        s.tab = Tab::Figures;
+        if let Some(id) = s.selected {
+            let r = worker::load_figures(&s.root, id, false).map_err(|e| e.to_string());
+            s.figures.insert(id, r);
+        }
+    }),
+    ("needs-pdf", |s| {
+        if let Some(id) = s.snap.papers.iter().find(|p| p.status == papyrus_core::Status::NeedsPdf).map(|p| p.id) {
+            s.select(id);
+        }
+    }),
+    ("feed-subject", |s| {
+        s.page = Page::Feed;
+        s.feed_subject = Some(3);
+    }),
+    ("feed-subjects", |s| {
+        s.page = Page::Feed;
+        s.subject_open = true;
     }),
     ("queue", |s| {
         // A made-up queue, held paused so nothing is read.

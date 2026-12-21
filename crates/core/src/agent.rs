@@ -319,10 +319,16 @@ impl Agent {
     }
 
     /// Read a paper and write its structured summary.
-    pub fn summarize(&self, paper_text: &str, hints: &str, ctx: &LibraryContext, cwd: &Path) -> Result<Summary> {
+    /// `figures` lists image files (relative to `cwd`) Claude may look at, with their captions.
+    pub fn summarize(&self, paper_text: &str, hints: &str, ctx: &LibraryContext, figures: &[String], cwd: &Path) -> Result<Summary> {
         let schema = summary_schema().to_string();
         let mut cmd = self.command(cwd);
-        cmd.arg("--tools").arg("").arg("--system-prompt").arg(SUMMARY_SYSTEM).arg("--json-schema").arg(&schema);
+        // Only the Read tool, and only for the figures.
+        let tools = if figures.is_empty() { "" } else { "Read" };
+        cmd.arg("--tools").arg(tools).arg("--system-prompt").arg(SUMMARY_SYSTEM).arg("--json-schema").arg(&schema);
+        if !figures.is_empty() {
+            cmd.arg("--allowed-tools").arg("Read");
+        }
 
         let mut prompt = String::new();
         prompt.push_str("Read the paper below and fill in the structured summary.\n\n");
@@ -356,6 +362,18 @@ impl Agent {
                  page numbers printed by the journal. Cite only a page you saw it on. No page references in the TL;DR.\n",
             );
         }
+        if !figures.is_empty() {
+            prompt.push_str(
+                "\n## Figures\nThe text below lost the paper's figures. They are images you can open with the Read tool. Before \
+                 writing the results and key numbers, look at the figures that carry the main results, and use what they show \
+                 (trends, effect sizes, which method wins) alongside the text. Say only what the figure or the text supports.\n",
+            );
+            for f in figures {
+                prompt.push_str("- ");
+                prompt.push_str(f);
+                prompt.push('\n');
+            }
+        }
         prompt.push_str("\n## The paper (extracted from its PDF; `<!-- page N -->` marks pages)\n\n");
         prompt.push_str(&clip(paper_text));
 
@@ -368,7 +386,10 @@ impl Agent {
             // double). Ask once more for plain JSON text and repair it here.
             Err(e) if format!("{e:#}").contains("structured output") => {
                 let mut cmd = self.command(cwd);
-                cmd.arg("--tools").arg("").arg("--system-prompt").arg(SUMMARY_SYSTEM);
+                cmd.arg("--tools").arg(tools).arg("--system-prompt").arg(SUMMARY_SYSTEM);
+                if !figures.is_empty() {
+                    cmd.arg("--allowed-tools").arg("Read");
+                }
                 let mut p2 = prompt.clone();
                 p2.push_str("\n\n## Output\nReply with one JSON object only (no prose, no code fence) that follows this JSON schema. \
                     It is JSON, so each backslash in a string is escaped once: LaTeX \\frac{a}{b} is written \"\\\\frac{a}{b}\" inside it.\n");

@@ -19,8 +19,12 @@ Around the reading:
   go into the paper's note and are included in search.
 - **Compare.** Pick papers in the list with the columns button, optionally give a focus, and get
   a side-by-side comparison table, saved to `comparisons/`.
-- **New papers.** Follow topics to get recent papers from arXiv, preprint servers (via Europe PMC)
-  and, optionally, PubMed, checked every six hours.
+- **New papers.** Follow topics to get recent papers from arXiv, bioRxiv/medRxiv (via Europe PMC)
+  and, optionally, PubMed, or follow everything new in a bioRxiv subject (Genomics,
+  Neuroscience…), narrowed by words if you like. Checked every six hours.
+- **Figures.** Each paper's figures are cut from its PDF as images with their captions: on the
+  Figures tab (click one to open its page) and embedded in the Obsidian note. Turn on "Let Claude
+  look at the figures" in Settings and Claude reads the plots too, not only the text.
 - **Inbox.** Save PDFs into `inbox/` inside the library (point your browser's downloads for
   papers there). They are added, read and moved out of the inbox, so nothing is stored twice.
   A PDF already in the library is recognized and skipped; one that fails stays in the inbox.
@@ -94,9 +98,12 @@ To move a library to another computer, export it and import it there. Syncing th
 itself with iCloud Drive or Dropbox is not a good idea: a sync service can corrupt the SQLite
 index when both copies change.
 
-Full text comes from open-access sources only: arXiv, bioRxiv/medRxiv, Europe PMC
-(PDF, else its full-text XML) and Unpaywall (set a contact e-mail in Settings to enable it).
-When none has the paper, it is marked **Needs PDF**. Drop the PDF on the window to finish it.
+Full text comes from open-access sources only: arXiv, bioRxiv/medRxiv, Unpaywall (set a
+contact e-mail in Settings to enable it), OpenAlex, Semantic Scholar, the publisher's PDF links
+in Crossref, and Europe PMC (PDF, else its full-text XML).
+When none has the paper, it is marked **Needs PDF**. Drop the PDF on the window, or save it to
+the inbox: it finds its paper by DOI. Set your library's proxy link in Settings and such papers
+get a "Through my library" button.
 
 ## Keys
 
@@ -109,7 +116,7 @@ When none has the paper, it is marked **Needs PDF**. Drop the PDF on the window 
 | Ctrl+K | Ask the library |
 | Ctrl+, | Settings |
 | ↑ / ↓ or j / k | Previous / next paper |
-| 1 – 6 | Overview, Methods, Results, PDF, Connections, Notes |
+| 1 – 7 | Overview, Methods, Results, Figures, PDF, Related, Notes |
 | H | Highlight the selected PDF text (PDF tab) |
 | Esc | Leave compare mode, cancel a highlight, clear the search |
 | Ctrl+Shift+B | Toggle the sidebar |

@@ -35,14 +35,15 @@ pub enum Tab {
     Overview,
     Methods,
     Results,
+    Figures,
     Pdf,
     Connections,
     Notes,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [Tab::Overview, Tab::Methods, Tab::Results, Tab::Pdf, Tab::Connections, Tab::Notes];
-    pub const LABELS: [&'static str; 6] = ["Overview", "Methods", "Results", "PDF", "Connections", "Notes"];
+    pub const ALL: [Tab; 7] = [Tab::Overview, Tab::Methods, Tab::Results, Tab::Figures, Tab::Pdf, Tab::Connections, Tab::Notes];
+    pub const LABELS: [&'static str; 7] = ["Overview", "Methods", "Results", "Figures", "PDF", "Related", "Notes"];
     pub fn index(self) -> usize {
         Tab::ALL.iter().position(|t| *t == self).unwrap_or(0)
     }
@@ -117,9 +118,13 @@ pub struct App {
     pub settings_effort: String,
     pub settings_library: TextEdit,
     pub settings_watch: TextEdit,
+    pub settings_proxy: TextEdit,
     /// References by paper, loaded when the Connections tab shows.
     pub refs: HashMap<i64, Result<Vec<Reference>, String>>,
     pub refs_loading: HashSet<i64>,
+    /// Papers' figures, once loaded.
+    pub figures: HashMap<i64, Result<Vec<crate::worker::Shown>, String>>,
+    pub figures_loading: HashSet<i64>,
     pub refs_all: bool,
     /// Earlier readings by paper, loaded when the read-again panel opens.
     pub history: HashMap<i64, Vec<SummaryVersion>>,
@@ -141,6 +146,9 @@ pub struct App {
     pub feed_query: TextEdit,
     /// arXiv, preprints, PubMed.
     pub feed_sources: [bool; 3],
+    /// A bioRxiv subject to follow whole (an index in `BIORXIV_SUBJECTS`), and its menu.
+    pub feed_subject: Option<usize>,
+    pub subject_open: bool,
     pub feeds_checking: bool,
     pub feed_only: Option<i64>,
     pub progress: HashMap<i64, String>,
@@ -193,8 +201,11 @@ impl App {
             settings_effort: if c.effort.is_empty() { "medium".into() } else { c.effort },
             settings_library: TextEdit::new(c.library),
             settings_watch: TextEdit::new(c.watch_folder),
+            settings_proxy: TextEdit::new(c.library_proxy.clone()),
             refs: HashMap::new(),
             refs_loading: HashSet::new(),
+            figures: HashMap::new(),
+            figures_loading: HashSet::new(),
             refs_all: false,
             history: HashMap::new(),
             reread_open: false,
@@ -212,6 +223,8 @@ impl App {
             compare: None,
             feed_query: TextEdit::new(""),
             feed_sources: [true, true, false],
+            feed_subject: None,
+            subject_open: false,
             feeds_checking: false,
             feed_only: None,
             progress: HashMap::new(),
@@ -452,6 +465,7 @@ impl App {
         let moved = c.library.trim() != self.settings_library.text.trim();
         c.library = self.settings_library.text.trim().to_string();
         c.watch_folder = self.settings_watch.text.trim().to_string();
+        c.library_proxy = self.settings_proxy.text.trim().to_string();
         self.snap.config = c.clone();
         self.send(Cmd::SaveConfig(c));
         self.notify(if moved { "Settings saved. Restart Papyrus to open the new library folder." } else { "Settings saved" }, false);
@@ -556,6 +570,16 @@ impl App {
 
     pub fn follow(&mut self, query: &str) {
         let q = query.trim();
+        // Everything new in a bioRxiv subject, narrowed by the words if any.
+        if let Some(i) = self.feed_subject.take() {
+            let subject = papyrus_core::fetch::BIORXIV_SUBJECTS[i];
+            let name = papyrus_core::fetch::subject_feed_name(subject, q);
+            self.send(Cmd::AddFeed(name.clone(), vec![format!("biorxiv:{subject}")]));
+            self.feeds_checking = true;
+            self.feed_query = TextEdit::new("");
+            self.notify(format!("Following “{name}”: looking for papers…"), false);
+            return;
+        }
         if q.is_empty() {
             return;
         }
@@ -609,6 +633,8 @@ impl App {
                         self.progress.insert(id, msg);
                     } else {
                         self.progress.remove(&id);
+                        // A reading finds the figures afresh.
+                        self.figures.remove(&id);
                         let title = self.paper(id).map(|p| p.display_title().to_string()).unwrap_or_default();
                         match status {
                             Status::Ready => self.notify(format!("Summarized: {title}"), false),
@@ -652,6 +678,10 @@ impl App {
                 }
                 Ev::Error(e) => self.notify(e, true),
                 Ev::Info(m) => self.notify(m, false),
+                Ev::Figures(id, r) => {
+                    self.figures_loading.remove(&id);
+                    self.figures.insert(id, r);
+                }
                 Ev::Refs(id, r) => {
                     self.refs_loading.remove(&id);
                     self.refs.insert(id, r);
@@ -711,12 +741,33 @@ impl App {
         }
         self.sync_pdf();
         self.sync_refs();
+        self.sync_figures();
         // The queue page counts the running reading's time.
         if self.page == Page::Queue && self.queue().running.is_some() {
             tx.wake_at(now + 1.0);
             changed = true;
         }
         changed
+    }
+
+    /// Load the selected paper's figures when its Figures tab shows.
+    fn sync_figures(&mut self) {
+        if self.tab != Tab::Figures || self.page != Page::Library {
+            return;
+        }
+        let Some(id) = self.selected else { return };
+        if self.figures.contains_key(&id) || self.figures_loading.contains(&id) {
+            return;
+        }
+        self.figures_loading.insert(id);
+        self.send(Cmd::LoadFigures(id, false));
+    }
+
+    /// Find a paper's figures again.
+    pub fn refind_figures(&mut self, id: i64) {
+        self.figures.remove(&id);
+        self.figures_loading.insert(id);
+        self.send(Cmd::LoadFigures(id, true));
     }
 
     /// Load the selected paper's references when its Connections tab shows.

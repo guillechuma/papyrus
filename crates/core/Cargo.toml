@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 reader-core = { workspace = true, features = ["threads"] }
-reader-export = { workspace = true, features = ["threads"] }
+reader-export = { workspace = true, features = ["threads", "images"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rusqlite = { version = "0.37", features = ["bundled"] }

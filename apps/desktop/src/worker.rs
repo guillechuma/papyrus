@@ -88,6 +88,8 @@ pub enum Cmd {
     LoadHistory(i64),
     /// A paper's references; `true` fetches them again.
     LoadRefs(i64, bool),
+    /// A paper's figures (found again with `true`).
+    LoadFigures(i64, bool),
     /// (paper, page, quote, comment)
     AddHighlight(i64, usize, String, String),
     SetHighlightComment(i64, String),
@@ -129,6 +131,7 @@ pub enum Ev {
     Error(String),
     Info(String),
     Refs(i64, Result<Vec<Reference>, String>),
+    Figures(i64, Result<Vec<Shown>, String>),
     History(i64, Vec<SummaryVersion>),
     Compared(u64, Result<(String, PathBuf), String>),
     FeedsChecked(Result<usize, String>),
@@ -467,6 +470,17 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
                                 send(Ev::History(id, lib.db.summary_versions(id)?));
                                 false
                             }
+                            Cmd::LoadFigures(id, again) => {
+                                let root = lib.root.clone();
+                                let ev = ev_tx.clone();
+                                let wake = wake.clone();
+                                std::thread::spawn(move || {
+                                    let r = load_figures(&root, id, again).map_err(err);
+                                    let _ = ev.send(Ev::Figures(id, r));
+                                    wake();
+                                });
+                                false
+                            }
                             Cmd::LoadRefs(id, again) => {
                                 if !again && lib.db.refs_fetched(id)? {
                                     send(Ev::Refs(id, Ok(lib.db.refs_of(id)?)));
@@ -636,4 +650,53 @@ fn settle(lib: &Library, id: i64) -> Status {
     };
     let _ = lib.db.set_status(id, status, None);
     status
+}
+
+/// A figure ready to show: its image decoded.
+pub struct Shown {
+    pub figure: papyrus_core::figures::Figure,
+    pub path: PathBuf,
+    pub pixels: rune::Pixels,
+}
+
+/// Load a paper's figures (finding them in its PDF if need be) and decode their images.
+pub fn load_figures(root: &std::path::Path, id: i64, again: bool) -> anyhow::Result<Vec<Shown>> {
+    let lib = Library::open(root)?;
+    let p = lib.db.paper(id)?;
+    let dir = lib.figures_dir(&p.key);
+    let fresh = again || papyrus_core::figures::load(&dir).is_none();
+    if again {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let figures = lib.figures(&p)?;
+    if fresh {
+        // The note shows them too.
+        lib.write_note(&p)?;
+    }
+    Ok(figures
+        .into_iter()
+        .filter_map(|figure| {
+            let path = dir.join(&figure.file);
+            let (w, h, rgba) = decode_png(&std::fs::read(&path).ok()?)?;
+            Some(Shown { figure, path, pixels: rune::Pixels::from_rgba(w, h, rgba) })
+        })
+        .collect())
+}
+
+/// A PNG as RGBA8.
+fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = dec.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf.as_chunks::<2>().0.iter().flat_map(|&[g, a]| [g, g, g, a]).collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    Some((info.width, info.height, rgba))
 }

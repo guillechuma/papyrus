@@ -28,6 +28,17 @@ pub fn pdf_to_markdown(path: &Path) -> Result<Extracted> {
     Ok(Extracted { markdown, pages: pages.len(), title: clean(info.title), author: clean(info.author), doi })
 }
 
+/// The DOI a PDF gives on its first pages or in its metadata, read quickly.
+pub fn pdf_doi(path: &Path) -> Option<String> {
+    let doc = Document::open(path).ok()?;
+    let pages: Vec<usize> = (0..doc.page_count().min(2)).collect();
+    let mut bytes = Vec::new();
+    reader_export::export(&doc, &pages, &reader_export::Options::default(), None, &CancelToken::new(), &mut bytes).ok()?;
+    let head = String::from_utf8_lossy(&bytes);
+    let info = doc.info();
+    [info.subject.as_deref(), info.keywords.as_deref(), Some(head.as_ref())].into_iter().flatten().find_map(crate::fetch::find_doi)
+}
+
 /// Text with enough words to be worth summarizing (scans without a text layer have none).
 pub fn has_text(md: &str) -> bool {
     md.split_whitespace().filter(|w| w.chars().any(char::is_alphabetic)).take(300).count() >= 300

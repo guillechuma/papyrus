@@ -36,11 +36,28 @@ pub struct Config {
     pub contact_email: String,
     /// PDFs saved here (or in its subfolders) are added automatically; empty turns it off.
     pub watch_folder: String,
+    /// Let Claude look at the paper's figures as it reads (uses more of the plan).
+    pub show_figures: bool,
+    /// The library's proxy link, the paper's address added to its end (EZproxy's
+    /// `https://login.ezproxy.example.edu/login?url=`), or with `{url}` where it goes.
+    pub library_proxy: String,
+}
+
+impl Config {
+    /// A paper's DOI page through the library's proxy, when one is set.
+    pub fn through_library(&self, doi: &str) -> Option<String> {
+        let proxy = self.library_proxy.trim();
+        if proxy.is_empty() {
+            return None;
+        }
+        let url = format!("https://doi.org/{doi}");
+        Some(if proxy.contains("{url}") { proxy.replace("{url}", &url) } else { format!("{proxy}{url}") })
+    }
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { library: String::new(), model: "opus".into(), effort: "medium".into(), claude_path: String::new(), contact_email: String::new(), watch_folder: String::new() }
+        Config { library: String::new(), model: "opus".into(), effort: "medium".into(), claude_path: String::new(), contact_email: String::new(), watch_folder: String::new(), show_figures: false, library_proxy: String::new() }
     }
 }
 
@@ -187,6 +204,23 @@ impl Library {
         self.root.join("text").join(format!("{key}.md"))
     }
 
+    /// Where a paper's figures are kept.
+    pub fn figures_dir(&self, key: &str) -> PathBuf {
+        self.root.join("figures").join(key)
+    }
+
+    /// A paper's figures, found in its PDF the first time they're asked for.
+    pub fn figures(&self, p: &Paper) -> Result<Vec<crate::figures::Figure>> {
+        let dir = self.figures_dir(&p.key);
+        if let Some(f) = crate::figures::load(&dir) {
+            return Ok(f);
+        }
+        match self.pdf_path(p) {
+            Some(pdf) => crate::figures::extract(&pdf, &dir),
+            None => Ok(Vec::new()),
+        }
+    }
+
     pub fn pdf_path(&self, p: &Paper) -> Option<PathBuf> {
         p.pdf.as_ref().map(|rel| self.root.join(rel)).filter(|p| p.is_file())
     }
@@ -232,6 +266,20 @@ impl Library {
             let h = content_hash(&std::fs::read(path).with_context(|| format!("reading {}", path.display()))?);
             if let Some(p) = self.db.find_by_hash(&h)? {
                 return Ok((p.id, true));
+            }
+            // The PDF of a paper already here (fetched through a library's access, say): it goes
+            // to that paper, and is read if the paper was waiting for it.
+            if let Some(other) = crate::extract::pdf_doi(path).and_then(|d| self.db.find_by_doi(&d).ok().flatten()) {
+                if other.pdf.is_some() {
+                    return Ok((other.id, true));
+                }
+                let was = other.status;
+                self.attach_pdf(other.id, path)?;
+                if was == Status::Unread {
+                    self.db.set_status(other.id, Status::Unread, None)?;
+                    return Ok((other.id, true));
+                }
+                return Ok((other.id, false));
             }
             hash = Some(h);
         }
@@ -340,6 +388,7 @@ impl Library {
             }
         }
         let _ = std::fs::rename(self.text_path(&p.key), self.text_path(&key));
+        let _ = std::fs::rename(self.figures_dir(&p.key), self.figures_dir(&key));
         let _ = std::fs::remove_file(self.note_path(&p.key));
         p.key = key;
         self.db.update(p)
@@ -472,6 +521,20 @@ impl Library {
 
     /// Have Claude read a paper's text, then file the reading (steps 3 and 4 of `process`).
     fn read_text(&self, p: &mut Paper, text: &str, agent: &Agent, progress: &mut dyn FnMut(Status, &str)) -> Result<()> {
+        // Its figures, for the app and the note (a PDF that defeats it still gets read), and for
+        // Claude to look at when that's on.
+        let figures = self.figures(p).unwrap_or_default();
+        let shown: Vec<String> = if self.config.show_figures {
+            figures
+                .iter()
+                .map(|f| {
+                    let cap: String = f.caption.chars().take(160).collect();
+                    format!("figures/{}/{} (p. {}) — {cap}", p.key, f.file, f.page)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.step(p, Status::Summarizing, &format!("Claude ({}, {} effort) is reading the paper…", agent.model, agent.effort), progress)?;
         let ctx = LibraryContext { tags: self.db.tag_counts()?.into_iter().map(|t| (t.tag, t.count)).collect(), catalog: self.catalog(Some(p.id))? };
         let mut hints = String::new();
@@ -485,7 +548,7 @@ impl Library {
                 p.doi.clone().unwrap_or_default()
             );
         }
-        let mut summary = agent.summarize(text, &hints, &ctx, &self.root)?;
+        let mut summary = agent.summarize(text, &hints, &ctx, &shown, &self.root)?;
         // Page references must name pages the PDF has.
         crate::pages::check_summary(&mut summary, crate::pages::count(text));
 
@@ -622,6 +685,7 @@ impl Library {
             highlights: self.db.highlights_of(p.id)?,
             cites: cites.into_iter().filter_map(pair).collect(),
             cited_by: self.db.cited_by(p.id)?.into_iter().filter_map(pair).collect(),
+            figures: crate::figures::load(&self.figures_dir(&p.key)).unwrap_or_default(),
         })
     }
 
@@ -663,6 +727,12 @@ impl Library {
                 let found = match src.as_str() {
                     "arxiv" => fetcher.search_arxiv(&feed.query, 25),
                     "preprints" | "pubmed" => fetcher.search_europepmc(&feed.query, src, 25),
+                    s if s.starts_with("biorxiv:") => {
+                        let subject = &s["biorxiv:".len()..];
+                        // Since the last look (three days the first time), at most a week back.
+                        let days = feed.checked_at.map_or(3, |t| ((crate::db::now() - t) / 86_400 + 1).clamp(1, 7));
+                        fetcher.search_biorxiv_subject(subject, &crate::fetch::subject_feed_words(&feed.query, subject), days, 60)
+                    }
                     _ => continue,
                 };
                 match found {
@@ -787,6 +857,7 @@ impl Library {
         self.db.delete(id)?;
         let _ = std::fs::remove_file(self.note_path(&p.key));
         let _ = std::fs::remove_file(self.text_path(&p.key));
+        let _ = std::fs::remove_dir_all(self.figures_dir(&p.key));
         if let Some(pdf) = self.pdf_path(&p) {
             let _ = std::fs::remove_file(pdf);
         }
@@ -811,6 +882,67 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A real one-page PDF whose text is `line`.
+    fn pdf_saying(line: &str) -> Vec<u8> {
+        let stream = format!("BT /F1 12 Tf 72 720 Td ({line}) Tj ET");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    #[test]
+    fn a_pdf_finds_the_paper_waiting_for_it() {
+        let dir = std::env::temp_dir().join(format!("papyrus-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = Library { db: crate::db::Db::open(&dir.join("l.db")).unwrap(), root: dir.clone(), config: Config::default() };
+        for d in ["pdfs", "notes", "text"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let id = lib.db.insert(&Paper { key: "doe2024paper".into(), doi: Some("10.1234/waiting.5".into()), status: Status::NeedsPdf, ..Paper::default() }).unwrap();
+        let file = dir.join("download.pdf");
+        std::fs::write(&file, pdf_saying("Journal of Tests. doi:10.1234/waiting.5")).unwrap();
+        assert_eq!(crate::extract::pdf_doi(&file).as_deref(), Some("10.1234/waiting.5"));
+        // It goes to that paper, to be read.
+        assert_eq!(lib.add(file.to_str().unwrap()).unwrap(), (id, false));
+        let p = lib.db.paper(id).unwrap();
+        assert_eq!((p.status, p.pdf.as_deref()), (Status::Queued, Some("pdfs/doe2024paper.pdf")));
+        assert_eq!(lib.db.papers().unwrap().len(), 1);
+        // A paper imported unread stays unread.
+        let id2 = lib.db.insert(&Paper { key: "roe2024other".into(), doi: Some("10.1234/later.6".into()), status: Status::Unread, ..Paper::default() }).unwrap();
+        std::fs::write(&file, pdf_saying("doi:10.1234/later.6")).unwrap();
+        assert_eq!(lib.add(file.to_str().unwrap()).unwrap(), (id2, true));
+        assert_eq!(lib.db.paper(id2).unwrap().status, Status::Unread);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn library_access_links() {
+        let mut c = Config::default();
+        assert_eq!(c.through_library("10.1/x"), None);
+        c.library_proxy = "https://login.ezproxy.uni.edu/login?url=".into();
+        assert_eq!(c.through_library("10.1/x").as_deref(), Some("https://login.ezproxy.uni.edu/login?url=https://doi.org/10.1/x"));
+        c.library_proxy = "https://go.uni.edu/?target={url}&x=1".into();
+        assert_eq!(c.through_library("10.1/x").as_deref(), Some("https://go.uni.edu/?target=https://doi.org/10.1/x&x=1"));
+    }
 
     #[test]
     fn citekeys_read_well() {

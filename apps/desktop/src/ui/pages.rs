@@ -188,6 +188,17 @@ pub fn settings(s: &App, k: &Kit) -> El {
                 .build(k)
                 .key("set-effort"),
         ))
+        .child(
+            rune_kit::Checkbox::new(s.snap.config.show_figures)
+                .label("Let Claude look at the figures")
+                .description("Claude sees the figures as images while it reads, not only their captions, so results shown in plots make it into the digest. Takes longer and uses more of your plan.")
+                .on_toggle(|s: &mut App| {
+                    s.snap.config.show_figures = !s.snap.config.show_figures;
+                    s.save_settings();
+                })
+                .build(k)
+                .key("set-show-figures"),
+        )
         .child(field(
             "Claude Code executable",
             &match &claude {
@@ -198,7 +209,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
         ))
         .child(field(
             "Contact e-mail for Unpaywall",
-            "Unpaywall, the largest index of open-access PDFs, asks API users for an e-mail address. It is sent only to Unpaywall. Leave empty to skip it; Europe PMC, arXiv and bioRxiv are still tried.",
+            "Unpaywall, the largest index of open-access PDFs, asks API users for an e-mail address. It is sent only to Unpaywall. Leave empty to skip it; arXiv, bioRxiv, OpenAlex, Semantic Scholar, the publisher and Europe PMC are still tried.",
             TextInput::new(&s.settings_email).placeholder("you@university.edu").on_edit(|s: &mut App| &mut s.settings_email).build(k).key("set-email"),
         ))
         .child(Button::new("Save settings").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(|s: &mut App| s.save_settings()).build(k).key("save-settings").self_start())
@@ -260,6 +271,21 @@ pub fn settings(s: &App, k: &Kit) -> El {
                     .key("choose-watch"),
             ),
     ));
+    let body = body.child(field(
+        "Your library's access (optional)",
+        "For papers with no open-access copy. Paste your university library's proxy link (in its off-campus access help; EZproxy's ends in login?url=). A paper that needs its PDF then gets a button that opens it through your library. Save the PDF to the inbox, or drop it on the window, and it goes to its paper.",
+        TextInput::new(&s.settings_proxy)
+            .placeholder("https://login.ezproxy.yourlibrary.edu/login?url=")
+            .on_edit(|s: &mut App| &mut s.settings_proxy)
+            .on_submit(|s: &mut App, _: &mut Tx| s.save_settings())
+            .on_blur(|s: &mut App, _: &mut Tx| {
+                if s.settings_proxy.text.trim() != s.snap.config.library_proxy {
+                    s.save_settings();
+                }
+            })
+            .build(k)
+            .key("set-proxy"),
+    ));
     let personal = s.export_personal;
     let n = s.snap.papers.len();
     let body = body.child(rune::el().w_full().h(1.0).fill(c.border_weak)).child(field(
@@ -303,16 +329,38 @@ pub fn settings(s: &App, k: &Kit) -> El {
     page("Settings", "Papyrus reads papers with Claude Code, using your own Claude login.", body, k)
 }
 
-const SOURCES: [(&str, &str); 3] = [("arXiv", "arxiv"), ("Preprints", "preprints"), ("PubMed", "pubmed")];
+const SOURCES: [(&str, &str); 3] = [("arXiv", "arxiv"), ("bioRxiv / medRxiv", "preprints"), ("PubMed", "pubmed")];
 
 /// New papers from followed topics.
-pub fn feed(s: &App, k: &Kit) -> El {
+pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let c = &k.c;
     let mut body = col().w_full().gap(16.0);
 
     // Follow a topic.
-    let mut sources = row().gap(6.0).items_center().child(text("in").font(k.ty.small).color(c.text_muted));
-    for (i, (label, _)) in SOURCES.iter().enumerate() {
+    let subjects = papyrus_core::fetch::BIORXIV_SUBJECTS;
+    let mut sources = row().gap(6.0).flex_wrap().items_center();
+    if let Some(i) = s.feed_subject {
+        sources = sources.child(text(format!("Everything new in bioRxiv {}, narrowed by the words if you type any", papyrus_core::fetch::subject_label(subjects[i]))).font(k.ty.small).color(c.text_muted)).child(
+            chip(&format!("{} Clear", g::TIMES), c.text_muted, rune::Color::TRANSPARENT, k).border(1.0, c.border_weak).role("button").on_press(|s: &mut App| s.feed_subject = None).key("subject-clear"),
+        );
+    } else {
+        sources = sources.child(text("in").font(k.ty.small).color(c.text_muted));
+    }
+    // Or a whole bioRxiv subject.
+    let mut menu = rune_kit::Menu::new("subject-menu")
+        .label("bioRxiv subjects")
+        .trigger(chip(&format!("{} bioRxiv subject…", g::FOLDER), c.text_muted, rune::Color::TRANSPARENT, k).border(1.0, c.border_weak).hover_fill(c.layer_01).key("subject-btn"))
+        .open(s.subject_open)
+        .on_toggle(|s: &mut App| s.subject_open = !s.subject_open)
+        .on_close(|s: &mut App| s.subject_open = false)
+        .min_width(260.0);
+    for (i, subject) in subjects.iter().enumerate() {
+        menu = menu.item(rune_kit::MenuItem::new(papyrus_core::fetch::subject_label(subject)).on_select(move |s: &mut App| {
+            s.subject_open = false;
+            s.feed_subject = Some(i);
+        }));
+    }
+    for (i, (label, _)) in SOURCES.iter().enumerate().filter(|_| s.feed_subject.is_none()) {
         let on = s.feed_sources[i];
         sources = sources.child(
             chip(&format!("{} {label}", if on { g::CHECK_SQUARE } else { g::SQUARE_O }), if on { c.text_base } else { c.text_muted }, if on { c.layer_02 } else { rune::Color::TRANSPARENT }, k)
@@ -335,7 +383,7 @@ pub fn feed(s: &App, k: &Kit) -> El {
                     .items_center()
                     .child(
                         TextInput::new(&s.feed_query)
-                            .placeholder("Follow a topic, e.g. spatial transcriptomics deconvolution")
+                            .placeholder(if s.feed_subject.is_some() { "Optional words to narrow it, e.g. single cell" } else { "Follow a topic, e.g. spatial transcriptomics deconvolution" })
                             .on_edit(|s: &mut App| &mut s.feed_query)
                             .on_submit(|s: &mut App, _: &mut Tx| {
                                 let q = s.feed_query.text.clone();
@@ -353,7 +401,7 @@ pub fn feed(s: &App, k: &Kit) -> El {
                     .build(k)
                     .key("feed-follow")),
             )
-            .child(sources),
+            .child(sources.child(menu.build(k, layer))),
     );
 
     // Suggestions: the library's main tags not followed yet.
@@ -416,7 +464,7 @@ pub fn feed(s: &App, k: &Kit) -> El {
     // Papers found.
     let items: Vec<&papyrus_core::FeedItem> = s.snap.feed_items.iter().filter(|i| s.feed_only.is_none_or(|f| f == i.feed_id)).collect();
     if s.snap.feeds.is_empty() {
-        body = body.child(Callout::info().title("Follow the topics you work on").description("Papyrus looks for new papers on arXiv and preprint servers (bioRxiv, medRxiv and others, via Europe PMC), and in PubMed if you tick it, every six hours while it runs. Add the ones you want with one click and Claude reads them.").build(k));
+        body = body.child(Callout::info().title("Follow the topics you work on").description("Papyrus looks for new papers on arXiv, bioRxiv and medRxiv, and in PubMed if you tick it, every six hours while it runs. Follow words, or everything new in a bioRxiv subject such as Genomics. Add the ones you want with one click and Claude reads them.").build(k));
     } else if items.is_empty() {
         body = body.child(text("Nothing new. Papers already in your library are left out.").font(k.ty.ui).color(c.text_muted));
     }

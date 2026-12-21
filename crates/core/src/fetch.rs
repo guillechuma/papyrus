@@ -413,6 +413,96 @@ impl Fetcher {
             .collect())
     }
 
+    /// The papers first posted to bioRxiv in a subject over the last `days` days, newest first,
+    /// those with all of `words` in their title or abstract (all of them when it's empty).
+    pub fn search_biorxiv_subject(&self, subject: &str, words: &str, days: i64, max: usize) -> Result<Vec<Found>> {
+        let now = crate::db::now();
+        let (from, to) = (ymd(now - days.max(1) * 86_400), ymd(now));
+        let cat = subject.trim().replace(' ', "_");
+        let mut out = Vec::new();
+        let page_at = |cursor: usize| -> Result<(Vec<Value>, usize)> {
+            let v = self.get_json(&format!("https://api.biorxiv.org/details/biorxiv/{from}/{to}/{cursor}?category={}", urlencode(&cat)))?;
+            let total = v["messages"][0]["total"].as_str().and_then(|t| t.parse().ok()).or(v["messages"][0]["total"].as_u64().map(|t| t as usize)).unwrap_or(0);
+            Ok((v["collection"].as_array().cloned().unwrap_or_default(), total))
+        };
+        // 30 a page, oldest first, a few seconds each; a busy subject posts a hundred a day. Read
+        // the newest twelve pages at most.
+        const PAGES: usize = 12;
+        let (mut page, total) = page_at(0)?;
+        let mut cursor = 0usize;
+        if total > PAGES * 30 {
+            cursor = total - PAGES * 30;
+            page = page_at(cursor)?.0;
+        }
+        for _ in 0..PAGES {
+            if page.is_empty() {
+                break;
+            }
+            cursor += page.len();
+            for r in std::mem::take(&mut page) {
+                // New papers only, not new versions of older ones.
+                if r["version"].as_str() != Some("1") {
+                    continue;
+                }
+                let (Some(doi), Some(title)) = (json_str(&r["doi"]), json_str(&r["title"])) else { continue };
+                let abstract_ = json_str(&r["abstract"]).unwrap_or_default();
+                if !matches_words(words, &format!("{title} {abstract_}")) {
+                    continue;
+                }
+                out.push(Found {
+                    url: format!("https://www.biorxiv.org/content/{doi}v1"),
+                    ident: doi,
+                    title: strip_tags(&title).trim_end_matches('.').to_string(),
+                    authors: json_str(&r["authors"]).unwrap_or_default(),
+                    date: json_str(&r["date"]).unwrap_or_default(),
+                    source: "bioRxiv".into(),
+                    abstract_: strip_tags(&abstract_),
+                });
+            }
+            if cursor >= total {
+                break;
+            }
+            page = page_at(cursor)?.0;
+        }
+        out.sort_by(|a, b| b.date.cmp(&a.date));
+        out.dedup_by(|a, b| a.ident == b.ident);
+        out.truncate(max);
+        Ok(out)
+    }
+
+    /// OpenAlex's open-access PDF links for a DOI, the best first.
+    fn openalex_pdfs(&self, doi: &str) -> Result<Vec<String>> {
+        let v = self.get_json(&format!("https://api.openalex.org/works/doi:{}", urlencode(doi)))?;
+        let mut urls = Vec::new();
+        let locs = std::iter::once(&v["best_oa_location"]).chain(v["locations"].as_array().into_iter().flatten());
+        for l in locs {
+            if let Some(u) = json_str(&l["pdf_url"])
+                && !urls.contains(&u)
+            {
+                urls.push(u);
+            }
+        }
+        Ok(urls)
+    }
+
+    /// Semantic Scholar's open-access PDF for a DOI.
+    fn semantic_scholar_pdf(&self, doi: &str) -> Result<Vec<String>> {
+        let v = self.get_json(&format!("https://api.semanticscholar.org/graph/v1/paper/DOI:{}?fields=openAccessPdf", urlencode(doi)))?;
+        Ok(json_str(&v["openAccessPdf"]["url"]).filter(|u| !u.is_empty()).into_iter().collect())
+    }
+
+    /// PDF links the publisher registered with Crossref (open journals often give one).
+    fn crossref_pdfs(&self, doi: &str) -> Result<Vec<String>> {
+        let v = self.get_json(&format!("https://api.crossref.org/works/{}", urlencode(doi)))?;
+        Ok(v["message"]["link"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|l| l["content-type"].as_str().is_some_and(|t| t.contains("pdf")))
+            .filter_map(|l| json_str(&l["URL"]))
+            .collect())
+    }
+
     fn try_pdf(&self, name: &str, url: &str, tried: &mut Vec<String>, log: &mut dyn FnMut(&str)) -> Option<FullText> {
         log(&format!("Trying {name}…"));
         match self.get_pdf(url) {
@@ -439,7 +529,8 @@ impl Fetcher {
 
         // bioRxiv / medRxiv: their API gives the latest version and its JATS XML.
         let mut rxiv_xml = None;
-        if lower.starts_with("10.1101/") {
+        // 10.1101 is Cold Spring Harbor's prefix; bioRxiv moved to 10.64898 at the end of 2025.
+        if lower.starts_with("10.1101/") || lower.starts_with("10.64898/") {
             for server in ["biorxiv", "medrxiv"] {
                 let Ok(v) = self.get_json(&format!("https://api.biorxiv.org/details/{server}/{doi}/na/json")) else { continue };
                 let Some(last) = v["collection"].as_array().and_then(|c| c.last()) else { continue };
@@ -477,6 +568,33 @@ impl Fetcher {
                     }
                 }
                 Err(e) => tried.push(format!("unpaywall: {e:#}")),
+            }
+        }
+
+        // More open-access copies: OpenAlex (repositories and author pages Unpaywall can miss, no
+        // e-mail needed), Semantic Scholar, and the publisher's own PDF links in Crossref.
+        let mut tried_urls: Vec<String> = Vec::new();
+        for (name, label) in [("openalex", "OpenAlex"), ("semantic scholar", "Semantic Scholar"), ("publisher", "the publisher")] {
+            log(&format!("Asking {label}…"));
+            let urls = match name {
+                "openalex" => self.openalex_pdfs(doi),
+                "semantic scholar" => self.semantic_scholar_pdf(doi),
+                _ => self.crossref_pdfs(doi),
+            };
+            match urls {
+                Ok(urls) => {
+                    let fresh: Vec<String> = urls.into_iter().filter(|u| !tried_urls.contains(u)).take(3).collect();
+                    if fresh.is_empty() {
+                        tried.push(format!("{name}: no open-access PDF"));
+                    }
+                    for u in fresh {
+                        tried_urls.push(u.clone());
+                        if let Some(t) = pdf(name, &u, &mut tried, log) {
+                            return Ok(t);
+                        }
+                    }
+                }
+                Err(e) => tried.push(format!("{name}: {e:#}")),
             }
         }
 
@@ -536,6 +654,83 @@ impl Fetcher {
     }
 }
 
+/// bioRxiv's subjects, as its API names them.
+pub const BIORXIV_SUBJECTS: [&str; 26] = [
+    "animal behavior and cognition",
+    "biochemistry",
+    "bioengineering",
+    "bioinformatics",
+    "biophysics",
+    "cancer biology",
+    "cell biology",
+    "developmental biology",
+    "ecology",
+    "epidemiology",
+    "evolutionary biology",
+    "genetics",
+    "genomics",
+    "immunology",
+    "microbiology",
+    "molecular biology",
+    "neuroscience",
+    "paleontology",
+    "pathology",
+    "pharmacology and toxicology",
+    "physiology",
+    "plant biology",
+    "scientific communication and education",
+    "synthetic biology",
+    "systems biology",
+    "zoology",
+];
+
+/// "cell biology" → "Cell biology".
+pub fn subject_label(subject: &str) -> String {
+    let mut c = subject.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// A subject feed's name, which is also its search: "bioRxiv · Genomics", or
+/// "single cell · bioRxiv Genomics" when narrowed by words.
+pub fn subject_feed_name(subject: &str, words: &str) -> String {
+    let words = words.trim();
+    if words.is_empty() { format!("bioRxiv · {}", subject_label(subject)) } else { format!("{words} · bioRxiv {}", subject_label(subject)) }
+}
+
+/// The words a subject feed's name narrows it by.
+pub fn subject_feed_words(name: &str, subject: &str) -> String {
+    name.strip_suffix(&format!(" · bioRxiv {}", subject_label(subject))).unwrap_or("").to_string()
+}
+
+/// Whether `text` has every word of `words` (case aside; "quoted phrases" kept whole).
+pub fn matches_words(words: &str, text: &str) -> bool {
+    let text = text.to_lowercase();
+    let mut terms = Vec::new();
+    for (i, part) in words.split('"').enumerate() {
+        if i % 2 == 1 {
+            terms.push(part.trim().to_lowercase());
+        } else {
+            terms.extend(part.split_whitespace().map(str::to_lowercase));
+        }
+    }
+    terms.iter().filter(|t| !t.is_empty()).all(|t| text.contains(t.as_str()))
+}
+
+/// Seconds since 1970 as `YYYY-MM-DD` (UTC).
+fn ymd(secs: i64) -> String {
+    // Howard Hinnant's days-to-civil.
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// `%20` → space, for `file://` URIs from drag and drop.
 pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
@@ -570,6 +765,23 @@ fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_and_subject_feeds() {
+        assert_eq!(ymd(0), "1970-01-01");
+        assert_eq!(ymd(1_766_275_200), "2025-12-21");
+        assert_eq!(ymd(951_782_400), "2000-02-29");
+        let name = subject_feed_name("cell biology", "");
+        assert_eq!(name, "bioRxiv · Cell biology");
+        assert_eq!(subject_feed_words(&name, "cell biology"), "");
+        let name = subject_feed_name("genomics", " single cell ");
+        assert_eq!(name, "single cell · bioRxiv Genomics");
+        assert_eq!(subject_feed_words(&name, "genomics"), "single cell");
+        assert!(matches_words("", "anything"));
+        assert!(matches_words("Single CELL atlas", "A single-cell? no: a single cell atlas of the gut"));
+        assert!(matches_words("\"spatial transcriptomics\" mouse", "Spatial transcriptomics of the mouse brain"));
+        assert!(!matches_words("\"spatial transcriptomics\"", "transcriptomics, spatial"));
+    }
 
     #[test]
     fn dropped_file_uris_are_decoded() {

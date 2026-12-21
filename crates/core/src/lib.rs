@@ -9,6 +9,7 @@ pub mod extract;
 pub mod fetch;
 pub mod library;
 pub mod model;
+pub mod figures;
 pub mod note;
 pub mod pages;
 

@@ -11,3 +11,4 @@ rune-kit = { workspace = true, features = ["markdown", "math"] }
 reader-rune-view = { workspace = true, features = ["threads", "system-fonts"] }
 serde_json = { workspace = true }
 anyhow = "1"
+png = "0.18"

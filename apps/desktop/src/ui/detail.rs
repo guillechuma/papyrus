@@ -416,6 +416,9 @@ fn short_reason(line: &str) -> (String, String) {
         "arxiv" => "arXiv",
         "biorxiv" | "medrxiv" | "biorxiv/medrxiv" => "bioRxiv / medRxiv",
         "crossref" => "Crossref",
+        "openalex" => "OpenAlex",
+        "semantic scholar" => "Semantic Scholar",
+        "publisher" => "the publisher",
         other => other,
     }
     .to_string();
@@ -492,6 +495,17 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
             let tried: Vec<(String, String)> = detail.lines().skip(1).filter(|l| !l.trim().is_empty()).map(short_reason).collect();
             let mut buttons = row().w_full().gap(8.0).flex_wrap().items_center().child(choose_pdf("Choose the PDF…", ButtonVariant::Contrast));
             if let Some(doi) = &p.doi {
+                if let Some(url) = s.snap.config.through_library(doi) {
+                    buttons = buttons.child(
+                        Button::new(format!("{}  Through my library", g::BOOK))
+                            .variant(ButtonVariant::Outline)
+                            .control_size(ControlSize::Regular)
+                            .help("Opens the paper through your library's access. Save the PDF to the inbox or drop it here.")
+                            .on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_url(&url); })
+                            .build(k)
+                            .key("via-library"),
+                    );
+                }
                 let url = format!("https://doi.org/{doi}");
                 buttons = buttons.child(
                     Button::new(format!("{}  Publisher's page", g::EXTERNAL))
@@ -511,7 +525,7 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                 .fill(c.layer_01)
                 .border(1.0, c.border_weak)
                 .child(row().gap(8.0).items_center().child(icon(g::PDF, 13.0, c.warning.icon, k)).child(text("Papyrus needs the PDF").font(k.ty.ui_medium).color(c.text_strong)))
-                .child(text("No open-access copy was found. Download the PDF from the publisher, then drop it anywhere on this window or choose it. Claude reads it right away.").font(k.ty.ui).color(c.text_muted).wrap())
+                .child(text("No open-access copy was found. Download the PDF from the publisher (or through your library), then drop it anywhere on this window, choose it, or save it to the inbox: it finds its paper by DOI and Claude reads it right away.").font(k.ty.ui).color(c.text_muted).wrap())
                 .child(buttons);
             if !tried.is_empty() {
                 let line = tried.iter().map(|(src, why)| format!("{src}: {why}")).collect::<Vec<_>>().join("   ");
@@ -674,7 +688,8 @@ fn header(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
 fn tabs(s: &App, k: &Kit) -> El {
     SegmentedControl::new(&Tab::LABELS, Some(s.tab.index()))
         .as_tabs()
-        .fit()
+        // Seven tabs: each as wide as its label, sharing the width.
+        .width(None)
         .on_pick(|s: &mut App, i, _: &mut Tx| {
             s.save_notes();
             s.tab = Tab::ALL[i.min(Tab::ALL.len() - 1)];
@@ -939,6 +954,63 @@ fn highlights(s: &App, p: &Paper, k: &Kit) -> El {
     out
 }
 
+/// The paper's figures, cut from its PDF, with their captions. Clicking one opens its page.
+fn figures_tab(s: &App, p: &Paper, k: &Kit) -> El {
+    let c = &k.c;
+    let id = p.id;
+    let quiet = |t: &str| text(t.to_owned()).font(k.ty.ui).color(c.text_muted).wrap();
+    if p.pdf.is_none() {
+        return quiet("The figures appear here once the paper has its PDF.");
+    }
+    let again = || Button::new(format!("{}  Look again", g::REFRESH)).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut App| s.refind_figures(id)).build(k).key("figures-again");
+    let shown = match s.figures.get(&id) {
+        None => return row().gap(10.0).items_center().child(Spinner::new().build(k)).child(quiet("Finding the figures in the PDF…")),
+        Some(Err(e)) => return col().gap(8.0).child(quiet(&format!("Couldn't find the figures: {e}"))).child(again()),
+        Some(Ok(v)) if v.is_empty() => return col().gap(8.0).child(quiet("No figures found in this PDF.")).child(again()),
+        Some(Ok(v)) => v,
+    };
+    let mut list = col().w_full().gap(32.0);
+    for (i, f) in shown.iter().enumerate() {
+        let page = f.figure.page as usize;
+        let path = f.path.clone();
+        let (w, _) = f.pixels.size();
+        let head = row()
+            .w_full()
+            .gap(10.0)
+            .items_center()
+            .child(text(f.figure.label.clone()).font(k.ty.ui_medium).color(c.text_strong))
+            .child(text(format!("p. {page}")).font(k.ty.small).color(c.text_accent).role("link").help("Open the PDF at this page").on_press(move |s: &mut App| s.show_page(page.saturating_sub(1))))
+            .child(el_spacer())
+            .child(gbtn(g::EXTERNAL, "Open the image in another app", k).on_press(move |_: &mut App, tx: &mut Tx| {
+                let _ = tx.open_path(&path);
+            }));
+        // Shown at most at its own size (rendered at 200 dpi: half that in points).
+        let image = rune::el()
+            .w_full()
+            .max_w(w as f32 / 2.0)
+            .pixels(&f.pixels)
+            .radius(k.radius.md)
+            .cursor(rune::Cursor::Pointer)
+            .help("Open the PDF at this figure")
+            .on_press(move |s: &mut App| s.show_page(page.saturating_sub(1)));
+        let caption = f.figure.caption.strip_prefix(&f.figure.label).map(|r| r.trim_start_matches(['.', ':', ' '])).unwrap_or(&f.figure.caption);
+        list = list.child(
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(head)
+                .child(col().w_full().px(10.0).py(10.0).items_center().radius(k.radius.lg).fill(rune::Color::WHITE).child(image))
+                .child(text(caption.to_owned()).font(k.ty.ui).color(c.text_muted).wrap().selectable(true))
+                .key(format!("figure-{i}")),
+        );
+    }
+    col()
+        .w_full()
+        .gap(16.0)
+        .child(list)
+        .child(row().w_full().gap(8.0).items_center().child(text("Cut from the PDF by Papyrus. One missing or cropped badly?".to_owned()).font(k.ty.small).color(c.text_faint).wrap().shrink()).child(again()))
+}
+
 fn notes_tab(s: &App, k: &Kit) -> El {
     let hl = s.selected_paper().map(|p| highlights(s, p, k));
     col()
@@ -990,6 +1062,7 @@ fn body(s: &App, p: &Paper, k: &Kit) -> El {
         (Tab::Results, Some(sm)) => markdown(&page_links(&note::results(sm), has_pdf), k),
         (Tab::Connections, _) => connections(s, p, k),
         (Tab::Notes, _) => notes_tab(s, k),
+        (Tab::Figures, _) => figures_tab(s, p, k),
         _ => fallback(),
     }
 }

@@ -113,7 +113,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Ask => pages::ask(s, &k),
         Page::Tags => pages::tags(s, &k),
         Page::Settings => pages::settings(s, &k),
-        Page::Feed => pages::feed(s, &k),
+        Page::Feed => pages::feed(s, &k, &mut layer),
         Page::Compare => pages::compare(s, &k),
         Page::Queue => pages::queue(s, &k),
     };

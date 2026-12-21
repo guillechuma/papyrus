@@ -13,6 +13,7 @@
 //! papyrus-cli notes                         rewrite every note
 //! papyrus-cli bib [key…]                    BibTeX for the given papers, or all
 //! papyrus-cli reread <key> [model] [effort] read again from the saved text
+//! papyrus-cli figures <key>…              find (again) the papers' figures, as PNGs in figures/
 //! papyrus-cli mark <key> <to-read|reading|read|none>
 //! papyrus-cli refs <key>                    the paper's references (fetched from Crossref)
 //! papyrus-cli compare <key> <key>… [-- focus]  compare papers, saved in comparisons/
@@ -25,6 +26,7 @@
 //!                                           --papers-only leaves out notes, highlights, stars
 //!                                           and reading status
 //! papyrus-cli feed add <words> | feed check | feed list
+//! papyrus-cli feed subject <bioRxiv subject> [-- words]   everything new in a bioRxiv subject
 //! ```
 //! The library is `$PAPYRUS_HOME` or `~/Papyrus`.
 
@@ -115,6 +117,22 @@ fn main() -> Result<()> {
             let sm = p.summary.as_ref();
             println!("{} {} — read by {} ({} effort)", p.status.label(), p.key, sm.map_or("?", |s| s.model.as_str()), sm.map_or("?", |s| s.effort.as_str()));
         }
+        "figures" => {
+            if rest.is_empty() {
+                usage();
+            }
+            for k in rest {
+                let p = by_key(&lib, k)?;
+                let _ = std::fs::remove_dir_all(lib.figures_dir(&p.key));
+                let figs = lib.figures(&p)?;
+                println!("{}: {} figures in {}", p.key, figs.len(), lib.figures_dir(&p.key).display());
+                for f in figs {
+                    let cap: String = f.caption.chars().take(70).collect();
+                    println!("  {:<10} p. {:<3} {}x{}  {cap}", f.label, f.page, f.width, f.height);
+                }
+                lib.write_note(&lib.db.paper(p.id)?)?;
+            }
+        }
         "mark" => {
             let p = by_key(&lib, rest.first().map(String::as_str).unwrap_or_else(|| usage()))?;
             let state = papyrus_core::ReadState::parse(rest.get(1).map(String::as_str).unwrap_or_else(|| usage()));
@@ -193,6 +211,21 @@ fn main() -> Result<()> {
                 let q = rest[1..].join(" ");
                 let id = lib.db.add_feed(&q, &["arxiv".into(), "preprints".into()])?;
                 println!("following “{q}” on arXiv and preprint servers");
+                println!("{} new papers", lib.check_feeds(Some(id))?);
+            }
+            Some("subject") => {
+                // `feed subject cell biology -- single cell`
+                let args = &rest[1..];
+                let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
+                let subject = args[..split].join(" ").to_lowercase();
+                let words = args.get(split + 1..).map(|w| w.join(" ")).unwrap_or_default();
+                if !papyrus_core::fetch::BIORXIV_SUBJECTS.contains(&subject.as_str()) {
+                    eprintln!("bioRxiv subjects: {}", papyrus_core::fetch::BIORXIV_SUBJECTS.join(", "));
+                    std::process::exit(2);
+                }
+                let name = papyrus_core::fetch::subject_feed_name(&subject, &words);
+                let id = lib.db.add_feed(&name, &[format!("biorxiv:{subject}")])?;
+                println!("following “{name}”");
                 println!("{} new papers", lib.check_feeds(Some(id))?);
             }
             Some("check") => println!("{} new papers", lib.check_feeds(None)?),

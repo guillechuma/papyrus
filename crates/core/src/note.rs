@@ -130,6 +130,25 @@ pub struct NoteContext {
     /// Library papers this one cites, and that cite it: `(key, title)`.
     pub cites: Vec<(String, String)>,
     pub cited_by: Vec<(String, String)>,
+    /// Its figures, as saved in `figures/<key>/`.
+    pub figures: Vec<crate::figures::Figure>,
+}
+
+/// The figures, each embedded with its caption and a link to its page.
+pub fn figures(key: &str, pdf: Option<&str>, figs: &[crate::figures::Figure]) -> String {
+    let mut out = String::new();
+    for f in figs {
+        let page = match pdf {
+            Some(pdf) => format!("[[{pdf}#page={}|p. {}]]", f.page, f.page),
+            None => format!("p. {}", f.page),
+        };
+        let caption = f.caption.strip_prefix(&f.label).map(|r| r.trim_start_matches(['.', ':', ' '])).unwrap_or(&f.caption);
+        writeln!(out, "![{}](../figures/{key}/{})
+
+**{}** ({page}). {caption}
+", f.label, f.file, f.label).ok();
+    }
+    out
 }
 
 /// Highlights as quotes with their page and comment.
@@ -231,6 +250,11 @@ pub fn note(p: &Paper, cx: &NoteContext) -> String {
                 para(&mut out, "Abstract", a);
             }
         }
+    }
+    if !cx.figures.is_empty() {
+        out.push_str("\n# Figures\n\n");
+        let pdf = p.pdf.as_deref().and_then(|rel| rel.rsplit('/').next());
+        out.push_str(&figures(&p.key, pdf, &cx.figures));
     }
     if !link_views.is_empty() || !cx.cites.is_empty() || !cx.cited_by.is_empty() {
         out.push_str("\n# Related in the library\n\n");
