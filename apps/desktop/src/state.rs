@@ -128,6 +128,8 @@ pub struct App {
     pub editing_highlight: Option<(i64, TextEdit)>,
     pub compare_mode: bool,
     pub compare_sel: Vec<i64>,
+    /// Reading mode: the open paper alone, full screen (F, Esc to leave).
+    pub reading: bool,
     pub compare_focus: TextEdit,
     pub compare_gen: u64,
     pub compare: Option<CompareRun>,
@@ -197,6 +199,7 @@ impl App {
             editing_highlight: None,
             compare_mode: false,
             compare_sel: Vec::new(),
+            reading: false,
             compare_focus: TextEdit::new(""),
             compare_gen: 0,
             compare: None,
@@ -280,6 +283,15 @@ impl App {
             if !self.visible().iter().any(|p| Some(p.id) == self.selected) {
                 self.selected = Some(first);
             }
+        }
+    }
+
+    /// Enter or leave reading mode, taking the window full screen with it.
+    pub fn set_reading(&mut self, on: bool, tx: &mut rune::Tx) {
+        let on = on && self.page == Page::Library && self.selected.is_some();
+        if on != self.reading {
+            self.reading = on;
+            tx.set_full_screen(on);
         }
     }
 

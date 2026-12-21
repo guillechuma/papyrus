@@ -329,6 +329,12 @@ fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
             .on_press(move |s: &mut App| s.send(Cmd::Star(id, !starred)))
             .key("star-btn"),
     );
+    let reading = s.reading;
+    r = r.child(
+        gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave reading mode (Esc)" } else { "Reading mode: this paper alone, full screen (F)" }, k)
+            .on_press(move |s: &mut App, tx: &mut Tx| s.set_reading(!reading, tx))
+            .key("reading-btn"),
+    );
     if let Some(pdf) = p.pdf.as_ref().map(|rel| s.root.join(rel)) {
         r = r.child(gbtn(g::EXTERNAL, "Open the PDF in another app", k).on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_path(&pdf); }).key("open-pdf"));
     }
@@ -953,6 +959,15 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     .key("highlight-btn"),
             );
         }
+        if p.pdf.is_none() {
+            bar = bar.child(el_spacer());
+        }
+        let reading = s.reading;
+        bar = bar.child(
+            gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave reading mode (Esc)" } else { "Reading mode: this paper alone, full screen (F)" }, k)
+                .on_press(move |s: &mut App, tx: &mut Tx| s.set_reading(!reading, tx))
+                .key("reading-btn-pdf"),
+        );
         let mut pane = col().key("detail").grow(1.0).shrink().h_full().min_h(0.0).child(bar);
         if let Some(d) = s.highlight_draft.as_ref().filter(|d| d.paper == p.id) {
             pane = pane.child(
@@ -1042,7 +1057,7 @@ fn welcome(s: &App, k: &Kit) -> El {
                 .mt(6.0)
                 .child(step(g::LINK, "Paste a DOI, an arXiv id or a link", "In the box at the top of the list. Open-access PDFs are fetched for you."))
                 .child(step(g::PDF, "Drop PDFs on the window", "Any number at once. Duplicates are recognized."))
-                .child(step(g::FOLDER_OPEN, "Or let a folder fill it", "Set a watch folder in Settings, and PDFs saved there are added on their own.")),
+                .child(step(g::FOLDER_OPEN, "Or save them to the inbox", "PDFs saved in the inbox folder inside your library are added on their own, then moved in.")),
         )
         .child(
             row()

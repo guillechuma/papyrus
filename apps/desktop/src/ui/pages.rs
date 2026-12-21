@@ -206,7 +206,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
         .child(field(
             "Library folder",
             &format!(
-                "Now open: {}. PDFs go in pdfs/, one Markdown note per paper in notes/ (open the folder as an Obsidian vault), the extracted full text in text/, and the index in .papyrus/. A new folder takes effect after a restart. Settings are kept in {}.",
+                "Now open: {}. PDFs go in pdfs/, new ones can be dropped in inbox/, one Markdown note per paper in notes/ (open the folder as an Obsidian vault), the extracted full text in text/, and the index in .papyrus/. A new folder takes effect after a restart. Settings are kept in {}.",
                 s.root.display(),
                 papyrus_core::config_path().display()
             ),
@@ -217,9 +217,27 @@ pub fn settings(s: &App, k: &Kit) -> El {
                 .child(TextInput::new(&s.settings_library).placeholder("~/Papyrus").on_edit(|s: &mut App| &mut s.settings_library).on_submit(|s: &mut App, _: &mut Tx| s.save_settings()).build(k).key("set-library").shrink())
                 .child(Button::new(format!("{} Open", g::FOLDER_OPEN)).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut App, tx: &mut Tx| { let _ = tx.open_path(&s.root); }).build(k).key("open-root")),
         ));
+    let inbox = s.root.join("inbox");
     let body = body.child(field(
-        "Watch folder",
-        "PDFs saved here (or in its subfolders) are added and read automatically, e.g. your browser's download folder for papers. Each file is taken in once; a PDF already in the library is recognized and skipped. Leave empty to turn it off.",
+        "Inbox",
+        &format!(
+            "PDFs saved in {} are added, read, and then moved out of it: the library keeps its copy in pdfs/, so nothing is stored twice. Point your browser's downloads for papers here, or drag files in.",
+            inbox.display()
+        ),
+        Button::new(format!("{} Open the inbox", g::FOLDER_OPEN))
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(move |_: &mut App, tx: &mut Tx| {
+                let _ = std::fs::create_dir_all(&inbox);
+                let _ = tx.open_path(&inbox);
+            })
+            .build(k)
+            .key("open-inbox")
+            .self_start(),
+    ));
+    let body = body.child(field(
+        "Watch folder (optional)",
+        "Also take in PDFs from a folder of your own. Papyrus only copies from it and never deletes there, so it suits a folder like Downloads that holds other files too. Each file is taken in once; a PDF already in the library is skipped. Leave empty to turn it off.",
         row()
             .w_full()
             .gap(8.0)

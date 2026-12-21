@@ -104,6 +104,8 @@ pub mod g {
     pub const SCROLL: &str = "\u{f15c}";
     pub const SPIN: &str = "\u{f110}";
     pub const ELLIPSIS: &str = "\u{f141}";
+    pub const EXPAND: &str = "\u{f065}";
+    pub const COMPRESS: &str = "\u{f066}";
 }
 
 pub fn style(base: TextStyle, size: f32, weight: f32) -> TextStyle {

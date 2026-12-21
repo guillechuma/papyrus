@@ -145,7 +145,7 @@ pub fn content_hash(bytes: &[u8]) -> String {
 impl Library {
     pub fn open(root: impl Into<PathBuf>) -> Result<Library> {
         let root = root.into();
-        for d in ["notes", "pdfs", "text", "comparisons", ".papyrus"] {
+        for d in ["notes", "pdfs", "text", "comparisons", "inbox", ".papyrus"] {
             std::fs::create_dir_all(root.join(d)).with_context(|| format!("creating {}", root.join(d).display()))?;
         }
         // Libraries made before the full text was visible kept it in .papyrus/text.
@@ -700,10 +700,18 @@ impl Library {
         Ok(new)
     }
 
+    /// The library's inbox: PDFs saved here are added and then removed from it, since the
+    /// library keeps its own copy in `pdfs/`.
+    pub fn inbox(&self) -> PathBuf {
+        self.root.join("inbox")
+    }
+
     /// Add every PDF in `dir` (and its subfolders) not taken in before. Files still being
-    /// written (changed in the last few seconds) wait for the next look. Returns the new
-    /// papers' ids and the errors, by file.
-    pub fn import_folder(&self, dir: &Path) -> Result<(Vec<i64>, Vec<String>)> {
+    /// written (changed in the last few seconds) wait for the next look. With `consume`, a
+    /// file that was added (or was already in the library) is deleted from `dir`, as the inbox
+    /// does; one that failed stays, so the person sees it. Returns the new papers' ids and the
+    /// errors, by file.
+    pub fn import_folder(&self, dir: &Path, consume: bool) -> Result<(Vec<i64>, Vec<String>)> {
         let mut added = Vec::new();
         let mut errors = Vec::new();
         let mut stack = vec![(dir.to_path_buf(), 0)];
@@ -734,6 +742,10 @@ impl Library {
                     Ok((id, dup)) => {
                         if !dup {
                             added.push(id);
+                        }
+                        // The library holds its own copy now.
+                        if consume && self.pdf_path(&self.db.paper(id)?).is_some_and(|p| p.is_file()) {
+                            let _ = std::fs::remove_file(&path);
                         }
                         self.db.mark_watch_seen(&key, md.len(), mtime)?;
                     }
@@ -823,6 +835,25 @@ mod tests {
         assert_eq!(p.title, "in");
         lib.remove(b).unwrap();
         assert!(lib.db.papers().unwrap().iter().all(|p| p.id != b));
+
+        // The inbox is emptied as it is read; a folder of the person's own is only copied from.
+        let old = |path: &Path, body: &[u8]| {
+            std::fs::write(path, body).unwrap();
+            let f = std::fs::File::options().write(true).open(path).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+        };
+        let inboxed = lib.inbox().join("a.pdf");
+        old(&inboxed, b"%PDF-1.4 inbox");
+        let (ids, errors) = lib.import_folder(&lib.inbox(), true).unwrap();
+        assert_eq!((ids.len(), errors.len()), (1, 0));
+        assert!(!inboxed.exists());
+        assert!(lib.pdf_path(&lib.db.paper(ids[0]).unwrap()).is_some());
+        let own = dir.join("downloads");
+        std::fs::create_dir_all(&own).unwrap();
+        old(&own.join("b.pdf"), b"%PDF-1.4 downloads");
+        let (ids, _) = lib.import_folder(&own, false).unwrap();
+        assert_eq!(ids.len(), 1);
+        assert!(own.join("b.pdf").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

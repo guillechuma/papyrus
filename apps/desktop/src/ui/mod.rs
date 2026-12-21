@@ -91,7 +91,10 @@ fn drop_veil(s: &App, k: &Kit) -> Option<El> {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let k = theme::kit(cx.system_dark());
     let mut layer: Vec<El> = Vec::new();
+    // Reading mode: the open paper alone, no sidebar, list or status bar.
+    let reading = s.reading && s.page == Page::Library && s.selected_paper().is_some();
     let main: El = match s.page {
+        Page::Library if reading => row().w_full().h_full().min_h(0.0).child(detail::detail(s, &k, &mut layer)),
         Page::Library => row().w_full().h_full().min_h(0.0).child(list::list(s, &k)).child(detail::detail(s, &k, &mut layer)),
         Page::Ask => pages::ask(s, &k),
         Page::Tags => pages::tags(s, &k),
@@ -108,21 +111,18 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Compare => "Compare".into(),
     };
     let toolbar = Toolbar::new().title(title);
-    let split = SplitView::new(main)
-        .sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, sidebar::sidebar(s, &k))
-        .toolbar(toolbar)
-        .titlebar_inset(cx.titlebar_inset())
-        .sidebar_padding(14.0, 8.0)
-        .sidebar_toggle(SidebarToggle::new().in_header())
-        .reduced_motion(cx.is_reduced_motion())
-        .build(&k);
-    let mut root = col()
-        .key("root")
-        .w_full()
-        .h_full()
-        .fill(k.c.page)
-        .child(col().w_full().grow(1.0).min_h(0.0).child(split))
-        .child(status_bar(s, &k))
+    let split = SplitView::new(main).toolbar(toolbar).titlebar_inset(cx.titlebar_inset()).reduced_motion(cx.is_reduced_motion());
+    let split = if reading {
+        split.hide_sidebar_toggle()
+    } else {
+        split.sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, sidebar::sidebar(s, &k)).sidebar_padding(14.0, 8.0).sidebar_toggle(SidebarToggle::new().in_header())
+    }
+    .build(&k);
+    let mut root = col().key("root").w_full().h_full().fill(k.c.page).child(col().w_full().grow(1.0).min_h(0.0).child(split));
+    if !reading {
+        root = root.child(status_bar(s, &k));
+    }
+    let mut root = root
         .on_drop_files(|s: &mut App, paths: &[std::path::PathBuf], _: &mut Tx| {
             s.drop_hover = false;
             let target = s.selected_paper().filter(|p| matches!(p.status, Status::NeedsPdf | Status::Failed)).map(|p| p.id);

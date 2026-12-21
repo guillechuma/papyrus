@@ -5,7 +5,8 @@
 //!   (the CLI) changed the database.
 //! - The **pipeline** thread processes papers one at a time (fetch → read → summarize).
 //! - Each question, comparison, reference lookup and feed check runs on its own thread.
-//! - The **watch** thread adds PDFs that appear in the watch folder.
+//! - The **watch** thread adds PDFs that appear in the library's inbox (and removes them from
+//!   it) or in the person's watch folder (which it only copies from).
 //!
 //! Every answer arrives as an [`Ev`] and wakes the window.
 
@@ -203,34 +204,38 @@ pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + Clone + 'static) -> 
             .spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_secs(8));
-                    let folder = Config::load().watch_folder;
-                    if folder.trim().is_empty() {
-                        continue;
-                    }
-                    let dir = papyrus_core::expand(folder.trim());
-                    if !dir.is_dir() {
-                        continue;
-                    }
                     let Ok(lib) = Library::open(&root) else { continue };
-                    match lib.import_folder(&dir) {
-                        Ok((ids, errors)) => {
-                            if !ids.is_empty() {
-                                let n = ids.len();
-                                for id in ids {
-                                    let _ = job_tx.send(Job::Process(id));
-                                }
-                                let _ = ev.send(Ev::Info(format!("Added {n} new PDF{} from the watch folder", if n == 1 { "" } else { "s" })));
-                                let _ = store.send(Cmd::Refresh);
-                                wake();
-                            }
-                            for e in errors {
-                                let _ = ev.send(Ev::Error(format!("Watch folder: {e}")));
-                                wake();
-                            }
+                    // The inbox is emptied as it is read; a watch folder of the person's own
+                    // (Downloads, say) is only copied from, never changed.
+                    let mut folders = vec![(lib.inbox(), true, "the inbox")];
+                    let folder = Config::load().watch_folder;
+                    if !folder.trim().is_empty() {
+                        folders.push((papyrus_core::expand(folder.trim()), false, "the watch folder"));
+                    }
+                    for (dir, consume, name) in folders {
+                        if !dir.is_dir() {
+                            continue;
                         }
-                        Err(e) => {
-                            let _ = ev.send(Ev::Error(format!("Watch folder: {}", err(e))));
-                            wake();
+                        match lib.import_folder(&dir, consume) {
+                            Ok((ids, errors)) => {
+                                if !ids.is_empty() {
+                                    let n = ids.len();
+                                    for id in ids {
+                                        let _ = job_tx.send(Job::Process(id));
+                                    }
+                                    let _ = ev.send(Ev::Info(format!("Added {n} new PDF{} from {name}", if n == 1 { "" } else { "s" })));
+                                    let _ = store.send(Cmd::Refresh);
+                                    wake();
+                                }
+                                for e in errors {
+                                    let _ = ev.send(Ev::Error(format!("{}: {e}", sentence_case(name))));
+                                    wake();
+                                }
+                            }
+                            Err(e) => {
+                                let _ = ev.send(Ev::Error(format!("{}: {}", sentence_case(name), err(e))));
+                                wake();
+                            }
                         }
                     }
                 }
@@ -512,4 +517,10 @@ fn spawn_feed_check(root: &std::path::Path, only: Option<i64>, busy: &Arc<Atomic
         }
         wake();
     });
+}
+
+/// "the inbox" → "The inbox".
+fn sentence_case(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }

@@ -113,8 +113,8 @@ structured digests of them. Be accurate and specific: report numbers, effect siz
 written; never invent results, datasets or citations. When the text is ambiguous or a detail is missing, say so. \
 Judge the work critically but fairly. Write for a scientist who is smart but outside the subfield. \
 Write mathematics as LaTeX: inline as $...$ and display equations as $$...$$ on their own lines; never put a bare $ \
-before a number (write USD 5, not a dollar sign). Your answer is JSON, so every backslash in a string is doubled: \
-LaTeX \\frac{a}{b} is written \"\\\\frac{a}{b}\" inside the JSON.";
+before a number (write USD 5, not a dollar sign). Write each LaTeX command with a single backslash, \
+as in $\\alpha_0 \\approx 1/\\bar\\mu$.";
 
 /// Everything the agent sees besides the paper.
 pub struct LibraryContext {
@@ -180,6 +180,47 @@ fn repair_latex_escapes(s: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+/// Undo over-escaped LaTeX in every string of `v`: the model sometimes doubles a backslash once
+/// too often, so `$\\alpha_0$` reaches the text as `\\alpha_0`, which LaTeX reads as a line
+/// break followed by the word "alpha". A pair of backslashes directly before a letter becomes
+/// one; a real line break (`\\` before a space, a newline or `[`) is left alone.
+pub fn fix_latex_backslashes(v: &mut Value) {
+    match v {
+        Value::String(s) => {
+            if let Some(fixed) = undouble(s) {
+                *s = fixed;
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(fix_latex_backslashes),
+        Value::Object(o) => o.values_mut().for_each(fix_latex_backslashes),
+        _ => {}
+    }
+}
+
+fn undouble(s: &str) -> Option<String> {
+    if !s.contains("\\\\") {
+        return None;
+    }
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        let run = b[i..].iter().take_while(|&&c| c == b'\\').count();
+        if run == 2 && b.get(i + run).is_some_and(u8::is_ascii_alphabetic) {
+            out.push_str(&s[last..=i]);
+            last = i + 2;
+        }
+        i += run;
+    }
+    out.push_str(&s[last..]);
+    Some(out)
 }
 
 /// How long one `claude` run may take (a long paper at max effort takes a while).
@@ -299,7 +340,8 @@ impl Agent {
                 let mut cmd = self.command(cwd);
                 cmd.arg("--tools").arg("").arg("--system-prompt").arg(SUMMARY_SYSTEM);
                 let mut p2 = prompt.clone();
-                p2.push_str("\n\n## Output\nReply with one JSON object only (no prose, no code fence) that follows this JSON schema:\n");
+                p2.push_str("\n\n## Output\nReply with one JSON object only (no prose, no code fence) that follows this JSON schema. \
+                    It is JSON, so each backslash in a string is escaped once: LaTeX \\frac{a}{b} is written \"\\\\frac{a}{b}\" inside it.\n");
                 p2.push_str(&schema);
                 let v = self.run(cmd, &p2)?;
                 let out = v["result"].as_str().and_then(parse_json_lenient);
@@ -307,7 +349,8 @@ impl Agent {
             }
             Err(e) => return Err(e),
         };
-        let out = out.ok_or_else(|| anyhow!("claude returned no structured summary"))?;
+        let mut out = out.ok_or_else(|| anyhow!("claude returned no structured summary"))?;
+        fix_latex_backslashes(&mut out);
         let mut s: Summary = serde_json::from_value(out).context("reading the summary")?;
         // The model that wrote the most, not a helper model that ran alongside it.
         s.model = v["modelUsage"]
@@ -372,6 +415,23 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn doubled_latex_backslashes_are_undone() {
+        let mut v = serde_json::json!({ "results": "the asymptotic dispersion is $\\\\alpha_0\\\\approx0.01$ above $1/\\\\alpha_0$", "list": ["$\\\\bar\\\\mu$"] });
+        fix_latex_backslashes(&mut v);
+        assert_eq!(v["results"], "the asymptotic dispersion is $\\alpha_0\\approx0.01$ above $1/\\alpha_0$");
+        assert_eq!(v["list"][0], "$\\bar\\mu$");
+    }
+
+    #[test]
+    fn real_latex_line_breaks_and_single_backslashes_stay() {
+        for s in ["$$\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}$$", "$\\alpha$", "a \\\\\n b", "\\\\[2pt]"] {
+            let mut v = serde_json::Value::String(s.into());
+            fix_latex_backslashes(&mut v);
+            assert_eq!(v, s);
+        }
+    }
     use super::*;
 
     #[test]

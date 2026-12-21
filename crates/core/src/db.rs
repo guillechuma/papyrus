@@ -132,6 +132,13 @@ fn migrate(conn: &Connection) -> Result<()> {
 
 const COLS: &str = "id, key, doi, title, authors, year, venue, abstract, url, pdf, source, status, status_detail, summary, user_notes, starred, added_at, updated_at, read_state";
 
+/// A stored summary, with LaTeX that an earlier reading over-escaped put right.
+fn parse_summary(json: &str) -> Option<Summary> {
+    let mut v: serde_json::Value = serde_json::from_str(json).ok()?;
+    crate::agent::fix_latex_backslashes(&mut v);
+    serde_json::from_value(v).ok()
+}
+
 fn paper_row(r: &Row) -> rusqlite::Result<Paper> {
     let authors: String = r.get(4)?;
     let summary: Option<String> = r.get(13)?;
@@ -150,7 +157,7 @@ fn paper_row(r: &Row) -> rusqlite::Result<Paper> {
         source: r.get(10)?,
         status: Status::parse(&status),
         status_detail: r.get(12)?,
-        summary: summary.and_then(|s| serde_json::from_str::<Summary>(&s).ok()),
+        summary: summary.and_then(|s| parse_summary(&s)),
         user_notes: r.get(14)?,
         starred: r.get::<_, i64>(15)? != 0,
         added_at: r.get(16)?,
@@ -671,7 +678,7 @@ impl Db {
         let v = st
             .query_map([paper], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))?
             .filter_map(|r| r.ok())
-            .filter_map(|(id, paper_id, json, created_at)| serde_json::from_str(&json).ok().map(|summary| SummaryVersion { id, paper_id, summary, created_at }))
+            .filter_map(|(id, paper_id, json, created_at)| parse_summary(&json).map(|summary| SummaryVersion { id, paper_id, summary, created_at }))
             .collect();
         Ok(v)
     }

@@ -82,6 +82,11 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 return true;
             }
+            (_, "f") if no_mods && s.selected.is_some() => {
+                let on = !s.reading;
+                s.set_reading(on, tx);
+                return true;
+            }
             (_, "/") if no_mods => {
                 tx.focus("search-input", true);
                 return true;
@@ -108,6 +113,10 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.highlight_draft = None;
         return true;
     }
+    if ev.key == rune::Key::Escape && s.reading {
+        s.set_reading(false, tx);
+        return true;
+    }
     if ev.key == rune::Key::Escape && !s.search.text.is_empty() {
         ui::list::clear_search(s);
         return true;
@@ -132,6 +141,8 @@ static SCENES: &[(&str, fn(&mut App))] = &[
     ("connections", |s| { ready(s); s.tab = Tab::Connections; }),
     ("notes", |s| { ready(s); s.tab = Tab::Notes; }),
     ("pdf", |s| { ready(s); s.tab = Tab::Pdf; }),
+    ("reading", |s| { ready(s); s.tab = Tab::Results; s.reading = true; }),
+    ("reading-pdf", |s| { ready(s); s.tab = Tab::Pdf; s.reading = true; }),
     ("ask", |s| s.page = Page::Ask),
     ("tags", |s| s.page = Page::Tags),
     ("settings", |s| s.page = Page::Settings),

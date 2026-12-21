@@ -135,7 +135,7 @@ fn main() -> Result<()> {
         }
         "import" => {
             let dir = papyrus_core::expand(rest.first().map(String::as_str).unwrap_or_else(|| usage()));
-            let (ids, errors) = lib.import_folder(&dir)?;
+            let (ids, errors) = lib.import_folder(&dir, false)?;
             for e in errors {
                 eprintln!("  skipped {e}");
             }

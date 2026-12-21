@@ -21,8 +21,13 @@ Around the reading:
   a side-by-side comparison table, saved to `comparisons/`.
 - **New papers.** Follow topics to get recent papers from arXiv, preprint servers (via Europe PMC)
   and, optionally, PubMed, checked every six hours.
-- **Watch folder.** Set a folder in Settings. PDFs saved there are added and read on their own,
-  and a PDF already in the library is recognized and skipped.
+- **Inbox.** Save PDFs into `inbox/` inside the library (point your browser's downloads for
+  papers there). They are added, read and moved out of the inbox, so nothing is stored twice.
+  A PDF already in the library is recognized and skipped; one that fails stays in the inbox.
+- **Watch folder (optional).** Also take in PDFs from a folder of your own, such as Downloads.
+  Papyrus only copies from it and never deletes anything there.
+- **Reading mode.** Press F (or the expand button) to show the open paper alone, full screen;
+  Esc brings back the sidebar and list.
 
 The look is a lab notebook: blue-black ink on cool paper (pale ink on a dark desk at night).
 Highlighter yellow marks only what matters: each paper's one-sentence summary and your own
@@ -56,6 +61,7 @@ is self-contained and portable, and it opens as an Obsidian vault:
 ```
 notes/<key>.md            one note per paper: front matter, #tags, [[links]], your notes
 pdfs/<key>.pdf
+inbox/                    drop PDFs here: they are added, then removed from the inbox
 text/<key>.md             the full text extracted from the PDF (what "Ask" searches)
 comparisons/<a>-vs-<b>.md saved comparisons
 .papyrus/library.db       SQLite: papers, tags, collections, links, citations, highlights,
@@ -73,6 +79,7 @@ When none has the paper, it is marked **Needs PDF**. Drop the PDF on the window 
 | Ctrl+N / Ctrl+L | Add a paper |
 | Ctrl+F or / | Search |
 | S | Star or unstar the open paper |
+| F | Reading mode: the open paper alone, full screen (Esc to leave) |
 | Ctrl+K | Ask the library |
 | Ctrl+, | Settings |
 | ↑ / ↓ or j / k | Previous / next paper |
