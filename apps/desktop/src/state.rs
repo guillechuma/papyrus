@@ -136,7 +136,7 @@ pub struct App {
     pub editing_highlight: Option<(i64, TextEdit)>,
     pub compare_mode: bool,
     pub compare_sel: Vec<i64>,
-    /// Reading mode: the open paper alone, full screen (F, Esc to leave).
+    /// Reading mode: the open paper alone in the window (F, Esc to leave).
     pub reading: bool,
     /// Exports include notes, highlights, stars and reading status.
     pub export_personal: bool,
@@ -311,13 +311,10 @@ impl App {
         }
     }
 
-    /// Enter or leave reading mode, taking the window full screen with it.
-    pub fn set_reading(&mut self, on: bool, tx: &mut rune::Tx) {
-        let on = on && self.page == Page::Library && self.selected.is_some();
-        if on != self.reading {
-            self.reading = on;
-            tx.set_full_screen(on);
-        }
+    /// Enter or leave reading mode. It fills the app's window, not the screen: the window keeps
+    /// its size and place.
+    pub fn set_reading(&mut self, on: bool) {
+        self.reading = on && self.page == Page::Library && self.selected.is_some();
     }
 
     pub fn select(&mut self, id: i64) {

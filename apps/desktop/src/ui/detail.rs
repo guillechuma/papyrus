@@ -338,8 +338,8 @@ fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     );
     let reading = s.reading;
     r = r.child(
-        gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave reading mode (Esc)" } else { "Reading mode: this paper alone, full screen (F)" }, k)
-            .on_press(move |s: &mut App, tx: &mut Tx| s.set_reading(!reading, tx))
+        gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave reading mode (Esc)" } else { "Reading mode: this paper alone, nothing around it (F)" }, k)
+            .on_press(move |s: &mut App| s.set_reading(!reading))
             .key("reading-btn"),
     );
     if let Some(pdf) = p.pdf.as_ref().map(|rel| s.root.join(rel)) {
@@ -1113,8 +1113,8 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         }
         let reading = s.reading;
         bar = bar.child(
-            gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave reading mode (Esc)" } else { "Reading mode: this paper alone, full screen (F)" }, k)
-                .on_press(move |s: &mut App, tx: &mut Tx| s.set_reading(!reading, tx))
+            gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave reading mode (Esc)" } else { "Reading mode: this paper alone, nothing around it (F)" }, k)
+                .on_press(move |s: &mut App| s.set_reading(!reading))
                 .key("reading-btn-pdf"),
         );
         let mut pane = col().key("detail").grow(1.0).shrink().h_full().min_h(0.0).child(bar);

@@ -51,8 +51,8 @@ Around the reading:
   (p. 5). Click one to open the PDF at that page; in the Obsidian note it links into the PDF.
   Pages are checked against the PDF, so a page it doesn't have is dropped. Readings made
   before this have none until you read the paper again.
-- **Reading mode.** Press F (or the expand button) to show the open paper alone, full screen;
-  Esc brings back the sidebar and list.
+- **Reading mode.** Press F (or the expand button) to show the open paper alone, filling the
+  window, with nothing around it; Esc brings back the sidebar and list.
 
 The look is a lab notebook: blue-black ink on cool paper (pale ink on a dark desk at night).
 Highlighter yellow marks only what matters: each paper's one-sentence summary and your own
@@ -112,7 +112,7 @@ get a "Through my library" button.
 | Ctrl+N / Ctrl+L | Add a paper |
 | Ctrl+F or / | Search |
 | S | Star or unstar the open paper |
-| F | Reading mode: the open paper alone, full screen (Esc to leave) |
+| F | Reading mode: the open paper alone in the window (Esc to leave) |
 | Ctrl+K | Ask the library |
 | Ctrl+, | Settings |
 | ↑ / ↓ or j / k | Previous / next paper |

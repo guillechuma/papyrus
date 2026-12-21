@@ -85,7 +85,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             (_, "f") if no_mods && s.selected.is_some() => {
                 let on = !s.reading;
-                s.set_reading(on, tx);
+                s.set_reading(on);
                 return true;
             }
             (_, "/") if no_mods => {
@@ -115,7 +115,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == rune::Key::Escape && s.reading {
-        s.set_reading(false, tx);
+        s.set_reading(false);
         return true;
     }
     if ev.key == rune::Key::Escape && !s.search.text.is_empty() {
