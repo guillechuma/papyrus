@@ -86,6 +86,13 @@ pub struct HighlightDraft {
     pub quote: String,
 }
 
+/// A search for a paper to add.
+pub struct Find {
+    pub query: String,
+    /// None while looking.
+    pub found: Option<Result<Vec<papyrus_core::fetch::Found>, String>>,
+}
+
 pub struct App {
     pub root: PathBuf,
     pub snap: Snapshot,
@@ -98,6 +105,8 @@ pub struct App {
     pub sent_at: f64,
     /// Papers waiting for Claude, shared with the worker.
     pub reading_queue: std::sync::Arc<crate::queue::Queue>,
+    /// Why the library couldn't be opened.
+    pub not_opened: Option<String>,
     pub sidebar: PaneState,
     /// The window's width, as last drawn.
     pub width: std::cell::Cell<f32>,
@@ -114,6 +123,10 @@ pub struct App {
     pub hits: Option<Vec<i64>>,
     pub add: TextEdit,
     pub add_open: bool,
+    /// Looking for a paper to add, in the list's place.
+    pub find: Option<Find>,
+    /// The latest search for one; answers to earlier ones are dropped.
+    pub finding: u64,
     pub tag_edit: TextEdit,
     pub tag_adding: bool,
     /// Tags and collections show remove buttons only while editing.
@@ -182,8 +195,10 @@ pub struct App {
     pub help_open: bool,
     /// `g` was pressed; the next key says where to go.
     pub g_pending: bool,
-    /// The New papers item the keys act on.
+    /// The Following page's item the keys act on.
     pub feed_at: Option<i64>,
+    /// Whether a usage limit was holding the queue when last looked at.
+    pub was_held: bool,
     /// How far down the paper's page is scrolled (set as it scrolls; see `place`).
     /// The figure shown filling the window (its index on the Figures tab), and its zoom.
     pub figure_open: Option<usize>,
@@ -260,6 +275,7 @@ impl App {
             home: Default::default(),
             sent_at: f64::MIN,
             reading_queue: crate::queue::Queue::new(),
+            not_opened: None,
             sidebar: PaneState::new(248.0).range(200.0, 360.0),
             width: std::cell::Cell::new(f32::INFINITY),
             sidebar_was: None,
@@ -273,6 +289,8 @@ impl App {
             hits: None,
             add: TextEdit::new(""),
             add_open: false,
+            find: None,
+            finding: 0,
             tag_edit: TextEdit::new(""),
             tag_adding: false,
             tags_editing: false,
@@ -325,6 +343,7 @@ impl App {
             help_open: false,
             g_pending: false,
             feed_at: None,
+            was_held: false,
             undo: None,
             link_hover: None,
             detail_scroll: Default::default(),
@@ -507,12 +526,39 @@ impl App {
         if text.is_empty() || !self.can_add() {
             return;
         }
-        // Several DOIs or paths at once: one per line (or separated by spaces when none
-        // of them is a path with spaces).
-        let inputs: Vec<String> = text.lines().flat_map(|l| if l.contains(char::is_whitespace) && !std::path::Path::new(l.trim()).exists() { l.split_whitespace().map(String::from).collect::<Vec<_>>() } else { vec![l.trim().to_string()] }).filter(|s| !s.is_empty()).collect();
+        let inputs = match papyrus_core::fetch::typed(&text) {
+            papyrus_core::fetch::Typed::Add(inputs) => inputs,
+            papyrus_core::fetch::Typed::Find(query) => {
+                self.finding += 1;
+                self.send(Cmd::Find(self.finding, query.clone()));
+                self.find = Some(Find { query, found: None });
+                return;
+            }
+        };
         self.send(Cmd::Add(inputs));
+        self.close_find();
+    }
+
+    /// Add a paper the search found, and go back to the list.
+    pub fn add_found(&mut self, ident: String) {
+        self.send(Cmd::Add(vec![ident]));
+        self.close_find();
+    }
+
+    /// Done adding: empty the box and put the papers back in the list.
+    pub fn close_find(&mut self) {
+        self.find = None;
         self.add = TextEdit::new("");
         self.add_open = false;
+    }
+
+    /// The library's copy of a paper a search found.
+    pub fn have(&self, f: &papyrus_core::fetch::Found) -> Option<i64> {
+        let doi = match papyrus_core::fetch::parse_input(&f.ident) {
+            Ok(papyrus_core::fetch::Input::Arxiv(id)) => format!("10.48550/arXiv.{id}"),
+            _ => f.ident.clone(),
+        };
+        self.snap.papers.iter().find(|p| p.doi.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(&doi))).map(|p| p.id)
     }
 
     pub fn add_files(&mut self, paths: &[PathBuf]) {
@@ -803,7 +849,7 @@ impl App {
         self.notify(format!("Following “{q}”: looking for papers…"), false);
     }
 
-    /// The New papers items shown, in order.
+    /// The Following page's items shown, in order.
     pub fn feed_visible(&self) -> Vec<&papyrus_core::FeedItem> {
         self.snap.feed_items.iter().filter(|i| self.feed_only.is_none_or(|f| f == i.feed_id)).take(150).collect()
     }
@@ -920,6 +966,13 @@ impl App {
                 }
                 Ev::SentHome(_) => {}
                 Ev::Synced(r) => self.synced(r),
+                Ev::Found(generation, r) => {
+                    if generation == self.finding
+                        && let Some(f) = &mut self.find
+                    {
+                        f.found = Some(r);
+                    }
+                }
                 Ev::SearchHits(generation, ids) => {
                     if generation == self.search_gen {
                         self.hits = Some(ids);
@@ -931,6 +984,7 @@ impl App {
                     }
                 }
                 Ev::Error(e) => self.notify(e, true),
+                Ev::NotOpened(e) => self.not_opened = Some(e),
                 Ev::Info(m) => self.notify(m, false),
                 Ev::PagePreview(id, page, px) => {
                     match px {
@@ -972,7 +1026,24 @@ impl App {
                 }
             }
         }
+        self.note_hold();
         true
+    }
+
+    /// Say once that a usage limit stopped the queue. Trying again doesn't repeat it.
+    fn note_hold(&mut self) {
+        // Out of reach, the home base's queue isn't known.
+        if self.on_home_base() && (self.home.error.is_some() || !self.home.reached) {
+            return;
+        }
+        let q = self.queue();
+        if let Some(why) = q.held.as_ref().filter(|_| !self.was_held) {
+            self.notify(format!("Reading waits: {why}"), true);
+            if let Some(key) = q.waiting.first().and_then(|id| self.paper(*id)).map(|p| p.key.clone()) {
+                crate::alerts::post(self, "Reading is waiting", &format!("{why}. It goes on by itself."), &key);
+            }
+        }
+        self.was_held = q.held.is_some();
     }
 
     /// A paper's reading ended: say so, here or through the system.
@@ -1212,6 +1283,46 @@ mod tests {
 
     fn saved(cmds: &Receiver<Cmd>) -> Vec<(i64, String)> {
         cmds.try_iter().filter_map(|c| if let Cmd::SaveNotes(id, text, _) = c { Some((id, text)) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_title_in_the_add_box_looks_the_paper_up() {
+        let mine = Paper { doi: Some("10.48550/arXiv.2312.00752".into()), ..paper(1, "") };
+        let (mut s, evs, cmds) = app(vec![mine]);
+        let f = |ident: &str| papyrus_core::fetch::Found { ident: ident.into(), title: "T".into(), authors: String::new(), date: String::new(), source: String::new(), abstract_: String::new(), url: String::new(), cited: 0 };
+        let look = |s: &mut App, q: &str| {
+            s.add = TextEdit::new(q);
+            s.submit_add();
+            match cmds.try_iter().last() {
+                Some(Cmd::Find(generation, asked)) => {
+                    assert_eq!(asked, q);
+                    generation
+                }
+                _ => panic!("no search for {q}"),
+            }
+        };
+        let first = look(&mut s, "attention is all");
+        let second = look(&mut s, "attention is all you need");
+        // The slower answer to the first search doesn't replace the second's.
+        evs.send(Ev::Found(second, Ok(vec![f("arXiv:1706.03762"), f("arXiv:2312.00752")]))).unwrap();
+        evs.send(Ev::Found(first, Ok(vec![]))).unwrap();
+        s.drain();
+        let hits = s.find.as_ref().unwrap().found.as_ref().unwrap().as_ref().unwrap().clone();
+        assert_eq!(hits.iter().map(|h| s.have(h)).collect::<Vec<_>>(), [None, Some(1)]);
+
+        s.add_found(hits[0].ident.clone());
+        assert!(matches!(cmds.try_iter().last(), Some(Cmd::Add(v)) if v == ["arXiv:1706.03762"]));
+        assert!(s.find.is_none() && s.add.text.is_empty());
+
+        // A DOI needs no looking up, and an answer after Cancel is dropped.
+        s.add = TextEdit::new("10.1186/gb-2014-15-2-r29");
+        s.submit_add();
+        assert!(matches!(cmds.try_iter().last(), Some(Cmd::Add(_))));
+        let late = look(&mut s, "voom");
+        s.close_find();
+        evs.send(Ev::Found(late, Ok(vec![f("10.1/x")]))).unwrap();
+        s.drain();
+        assert!(s.find.is_none());
     }
 
     #[test]

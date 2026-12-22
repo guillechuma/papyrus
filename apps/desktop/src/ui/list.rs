@@ -15,14 +15,13 @@ fn width(s: &App) -> f32 {
 fn add_bar(s: &App, k: &Kit) -> El {
     let submit = |s: &mut App, tx: &mut Tx| {
         s.submit_add();
-        // On a phone the box goes away, and the keyboard with it.
+        // On a phone the keyboard goes away.
         if s.compact.get() {
             tx.blur();
         }
     };
     let input = TextInput::new(&s.add)
-        .placeholder("DOI, arXiv id or link")
-        .input_mode(rune::InputMode::Url)
+        .placeholder("Add a paper: title, DOI or link")
         .autocorrect(false)
         .on_edit(|s: &mut App| &mut s.add)
         .on_submit(submit)
@@ -46,6 +45,63 @@ fn add_bar(s: &App, k: &Kit) -> El {
         .build(k)
         .key("open-pdf-btn");
     row().w_full().gap(6.0).items_center().child(input).child(add).child(open)
+}
+
+/// What a search for a paper to add found, in the list's place.
+fn found(s: &App, find: &crate::state::Find, k: &Kit) -> El {
+    let c = &k.c;
+    let note = |t: String| text(t).font(k.ty.ui).color(c.text_muted).wrap().px(12.0).py(10.0);
+    let hits = match &find.found {
+        None => return row().gap(8.0).items_center().px(12.0).py(10.0).child(rune_kit::Spinner::new().build(k)).child(text("Looking for it…").font(k.ty.ui).color(c.text_muted)),
+        Some(Err(e)) => return note(format!("{e}. You can still paste a DOI or a link.")),
+        Some(Ok(hits)) if hits.is_empty() => return note("No paper found. Check the spelling, try fewer words, or paste its DOI or link.".into()),
+        Some(Ok(hits)) => hits,
+    };
+    let mut out = col().w_full().gap(2.0);
+    for (i, f) in hits.iter().enumerate() {
+        let have = s.have(f);
+        let ident = f.ident.clone();
+        let from = [f.date.get(..4).unwrap_or_default(), &f.source].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+        let (glyph, act, ink) = if have.is_some() { (g::CHECK_SQUARE, "In your library", c.text_muted) } else { (g::PLUS, "Add", c.text_accent) };
+        out = out.child(
+            col()
+                .key(format!("found-{i}"))
+                .w_full()
+                .px(12.0)
+                .py(10.0)
+                .gap(4.0)
+                .radius(k.radius.sm)
+                .hover_fill(c.hover)
+                .role("button")
+                .label(format!("{act}: {}", f.title))
+                .focusable(true)
+                .on_press(move |s: &mut App| match have {
+                    Some(id) => {
+                        s.close_find();
+                        s.save_notes();
+                        s.open_paper(id);
+                    }
+                    None => s.add_found(ident.clone()),
+                })
+                .child(text(f.title.clone()).font(crate::theme::item(k)).color(c.text_base).wrap().max_lines(3))
+                .child(text(short_authors(&f.authors)).font(k.ty.small).color(c.text_muted).truncate())
+                .child(
+                    row()
+                        .w_full()
+                        .gap(12.0)
+                        .items_center()
+                        .child(text(from).font(k.ty.small).color(c.text_faint).truncate().shrink().grow(1.0))
+                        .child(text(format!("{glyph} {act}")).font(k.ty.small_medium).color(ink)),
+                ),
+        );
+    }
+    out
+}
+
+/// The first three authors, and that there are more.
+fn short_authors(all: &str) -> String {
+    let names: Vec<&str> = all.split(", ").collect();
+    if names.len() > 3 { format!("{} and {} more", names[..3].join(", "), names.len() - 3) } else { all.to_string() }
 }
 
 fn search_bar(s: &App, k: &Kit) -> El {
@@ -122,8 +178,13 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
 }
 
 fn empty(s: &App, k: &Kit) -> El {
+    if let Some(why) = &s.not_opened {
+        // Beside the list, the detail pane says it.
+        let why = if s.compact.get() { format!("Papyrus couldn't open your library. {why}") } else { String::new() };
+        return text(why).font(k.ty.ui).color(k.c.text_base).wrap().px(12.0).py(24.0);
+    }
     if s.snap.papers.is_empty() && s.compact.get() {
-        let hint = format!("Paste a DOI, an arXiv id or a link above, choose PDFs, or share a PDF to Papyrus from another app. {} reads each one and its digest shows up here.", s.reader());
+        let hint = format!("Type a paper's title above, or paste its DOI or link. You can also choose PDFs, or share a PDF to Papyrus from another app. {} reads each one and its digest shows up here.", s.reader());
         return col().w_full().px(12.0).py(24.0).gap(8.0).child(text("Start your library").font(k.ty.ui_medium).color(k.c.text_base)).child(text(hint).font(k.ty.ui).color(k.c.text_muted).wrap());
     }
     if s.snap.papers.is_empty() {
@@ -131,7 +192,7 @@ fn empty(s: &App, k: &Kit) -> El {
         return text("No papers yet").font(k.ty.small).color(k.c.text_faint).px(12.0).py(10.0);
     }
     let (title, hint) = if s.snap.papers.is_empty() {
-        ("Your library is empty", "Paste a DOI above, or drop PDFs anywhere in the window.")
+        ("Your library is empty", "Type a title or paste a DOI above, or drop PDFs anywhere in the window.")
     } else if s.hits.is_some() {
         ("No matches", "Try other words: search covers titles, authors, summaries, methods and tags.")
     } else {
@@ -272,6 +333,17 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     // A phone's list fills it, and adding is behind the bar's + once there are papers.
     let pane = if compact { pane.w_full() } else { pane.w(width(s)).border_sides([0.0, 1.0, 0.0, 0.0], c.border_weak) };
     let adding = !compact || s.add_open || s.snap.papers.is_empty();
+    if let Some(find) = &s.find {
+        let heading = row()
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .child(text(format!("Matches for “{}”", find.query)).font(k.ty.ui_medium).color(c.text_base).truncate().shrink().grow(1.0))
+            .child(Button::new("Cancel").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut App| s.close_find()).build(k).key("find-close"));
+        return pane
+            .child(col().w_full().px(12.0).pt(12.0).pb(10.0).gap(10.0).child(add_bar(s, k)).child(heading))
+            .child(col().key("found-list").w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).scroll(ScrollSpec::default()).child(found(s, find, k)));
+    }
     let mut pane = pane
         .child(col().w_full().px(12.0).pt(12.0).pb(10.0).gap(10.0).children(adding.then(|| add_bar(s, k))).child(search_bar(s, k)).child(heading))
         .child(col().key("paper-list").w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).scroll(ScrollSpec::default()).child(rows));

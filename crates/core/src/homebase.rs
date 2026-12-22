@@ -1338,7 +1338,7 @@ pub fn follow(root: &Path, wake: &Receiver<()>, on: &mut dyn FnMut(HomeEvent)) {
             }
             state.waiting = lib.waiting_for_home().unwrap_or_default();
             on(HomeEvent::State(Box::new(state.clone())));
-            let reading = state.queue.running.is_some() || !state.queue.waiting.is_empty() && !state.queue.paused;
+            let reading = state.queue.running.is_some() || !state.queue.waiting.is_empty() && !state.queue.paused && state.queue.held.is_none();
             // A queue that just moved has results on their way.
             let moved = queue_mark(&state.queue) != before;
             Some(if state.error.is_some() { NEWS_AWAY } else if reading || moved { NEWS_READING } else { NEWS_IDLE })

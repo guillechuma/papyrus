@@ -82,6 +82,8 @@ pub enum Cmd {
     /// (paper, notes, the notes they were typed over)
     SaveNotes(i64, String, String),
     Search(u64, String),
+    /// (generation, words) Look for a paper to add, by title or author.
+    Find(u64, String),
     Ask(u64, String),
     SaveConfig(Config),
     Refresh,
@@ -145,7 +147,10 @@ pub enum Ev {
     /// Inputs added: (input, Ok((id, already there)) or the error).
     Added(Vec<(String, Result<(i64, bool), String>)>),
     SearchHits(u64, Vec<i64>),
+    Found(u64, Result<Vec<papyrus_core::fetch::Found>, String>),
     Answer(u64, Result<String, String>),
+    /// The library couldn't be opened, so nothing will be loaded or saved.
+    NotOpened(String),
     Error(String),
     Info(String),
     Refs(i64, Result<Vec<Reference>, String>),
@@ -217,7 +222,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                         PipelineEvent::Error(msg) => {
                             let _ = ev.send(Ev::Error(msg));
                         }
-                        PipelineEvent::Finished(..) => {
+                        PipelineEvent::Finished(..) | PipelineEvent::Held(..) => {
                             let _ = store.send(Cmd::Refresh);
                         }
                     }
@@ -328,7 +333,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                 let lib = match Library::open(&root) {
                     Ok(l) => l,
                     Err(e) => {
-                        let _ = ev_tx.send(Ev::Error(err(e)));
+                        let _ = ev_tx.send(Ev::NotOpened(err(e)));
                         wake();
                         return;
                     }
@@ -360,7 +365,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                         Ok(c) => c,
                         Err(RecvTimeoutError::Timeout) => {
                             // Feeds are looked at every six hours while the app is open.
-                            let stale = !lib.has_home_base() && !crate::phone::MOBILE && lib.db.feeds().unwrap_or_default().iter().any(|f| f.checked_at.is_none_or(|t| papyrus_core::db::now() - t > 6 * 3600));
+                            let stale = !lib.has_home_base() && !crate::phone::MOBILE && lib.feeds_due().is_ok_and(|due| !due.is_empty());
                             if stale && !checking_feeds.load(Ordering::Relaxed) {
                                 spawn_feed_check(&lib.root, None, &checking_feeds, &ev_tx, &wake, false);
                             }
@@ -527,6 +532,17 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                             }
                             Cmd::Search(generation, q) => {
                                 send(Ev::SearchHits(generation, lib.db.search(&q, 500)?));
+                                false
+                            }
+                            Cmd::Find(generation, q) => {
+                                let root = lib.root.clone();
+                                let ev = ev_tx.clone();
+                                let wake = wake.clone();
+                                std::thread::spawn(move || {
+                                    let r = Library::open(&root).and_then(|l| l.find(&q)).map_err(err);
+                                    let _ = ev.send(Ev::Found(generation, r));
+                                    wake();
+                                });
                                 false
                             }
                             Cmd::Ask(generation, q) => {
@@ -850,7 +866,7 @@ fn spawn_feed_check(root: &std::path::Path, only: Option<i64>, busy: &Arc<Atomic
     let ev = ev.clone();
     let wake = wake.clone();
     std::thread::spawn(move || {
-        let r = Library::open(&root).and_then(|l| l.check_feeds(only)).map_err(err);
+        let r = Library::open(&root).and_then(|l| if report { l.check_feeds(only) } else { l.check_due_feeds() }).map_err(err);
         busy.store(false, Ordering::SeqCst);
         if report || r.as_ref().is_ok_and(|n| *n > 0) {
             let _ = ev.send(Ev::FeedsChecked(r));

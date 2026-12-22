@@ -75,6 +75,35 @@ fn doi_at(s: &str) -> Option<String> {
     Some(doi.to_string())
 }
 
+/// The DOI in what a person pastes: the text, or a link to one of the paper's pages, which goes on
+/// after it (`/full`, `v1.full.pdf`, `?utm_source=…`, `#abstract`).
+pub fn pasted_doi(s: &str) -> Option<String> {
+    let lower = s.to_ascii_lowercase();
+    let link = lower.contains("://") || lower.starts_with("www.") || lower.starts_with("doi.org/") || lower.starts_with("dx.doi.org/");
+    let doi = if link { s.split(['?', '#', '&']).find_map(|part| find_doi(&percent_decode(part))) } else { find_doi(s) }?;
+    let mut doi = doi.as_str();
+    const PAGES: &[&str] = &[
+        "/full", "/full.pdf", "/fulltext", "/full-text", "/pdf", "/epdf", "/pdfdirect", "/html", "/abstract", "/meta", "/summary", "/references", "/", ".pdf+html", ".pdf", ".full", ".full-text", ".abstract",
+    ];
+    while let Some(cut) = PAGES.iter().find_map(|p| {
+        let at = doi.len().checked_sub(p.len()).filter(|at| doi.is_char_boundary(*at))?;
+        doi[at..].eq_ignore_ascii_case(p).then_some(at)
+    }) {
+        doi = &doi[..cut];
+    }
+    // bioRxiv and medRxiv put the version after the DOI.
+    if (doi.starts_with("10.1101/") || doi.starts_with("10.64898/"))
+        && let Some((base, version)) = doi.rsplit_once('v')
+        && !version.is_empty()
+        && version.bytes().all(|c| c.is_ascii_digit())
+        && base.ends_with(|c: char| c.is_ascii_digit())
+    {
+        doi = base;
+    }
+    // What was cut may have been all there was after the slash.
+    find_doi(doi)
+}
+
 /// An arXiv identifier from `2301.01234`, `arXiv:2301.01234v2`, an abs/pdf URL or an arXiv DOI.
 pub fn find_arxiv(s: &str) -> Option<String> {
     let s = s.trim();
@@ -120,7 +149,7 @@ pub fn parse_input(raw: &str) -> Result<Input> {
             return Ok(Input::Arxiv(id));
         }
     }
-    if let Some(doi) = find_doi(s) {
+    if let Some(doi) = pasted_doi(s) {
         if doi.to_ascii_lowercase().starts_with("10.48550/arxiv.") {
             if let Some(id) = find_arxiv(&doi) {
                 return Ok(Input::Arxiv(id));
@@ -135,6 +164,69 @@ pub fn parse_input(raw: &str) -> Result<Input> {
         bail!("No such file: {s}");
     }
     bail!("Couldn't read “{s}” as a DOI, arXiv id, link or PDF path")
+}
+
+/// What was typed in the box that adds papers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Typed {
+    /// DOIs, arXiv ids, links and PDF paths, each to add as it is.
+    Add(Vec<String>),
+    /// Words of a title, or an author: a paper to look for.
+    Find(String),
+}
+
+/// Tell papers given outright (several at once, on lines or between spaces) from words to look
+/// one up by.
+pub fn typed(text: &str) -> Typed {
+    let known = |s: &str| parse_input(s).is_ok();
+    // A link or path that can't be read is still one: adding it says what is wrong.
+    let meant = |s: &str| known(s) || s.contains("://") || s.starts_with(['/', '~']) || s.to_ascii_lowercase().ends_with(".pdf");
+    let mut add = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.iter().all(|w| known(w)) {
+            add.extend(words.into_iter().map(String::from));
+        } else if meant(line) {
+            // A path with spaces, or a reference with its DOI in it.
+            add.push(line.to_string());
+        } else {
+            return Typed::Find(text.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+    }
+    Typed::Add(add)
+}
+
+/// Letters and digits only, in lower case, to compare titles by.
+pub fn plain_title(s: &str) -> String {
+    s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>().join(" ")
+}
+
+/// Put what was asked for first: the very title, then papers with every word in their title or
+/// authors, then the rest, each as the services ranked them. Of several papers with that very
+/// title, the most cited comes first. One entry for each paper, published or preprint.
+fn rank(query: &str, found: Vec<Found>, max: usize) -> Vec<Found> {
+    let want = plain_title(query);
+    let words: Vec<&str> = want.split(' ').collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<(u8, Found)> = found
+        .into_iter()
+        .filter(|f| !f.title.is_empty())
+        .filter(|f| {
+            let first = plain_title(f.authors.split(',').next().unwrap_or_default());
+            let new = seen.insert(f.ident.to_lowercase());
+            seen.insert(format!("{} by {first}", plain_title(&f.title))) && new
+        })
+        .map(|f| {
+            let title = plain_title(&f.title);
+            let all = format!("{title} {}", plain_title(&f.authors));
+            let has: std::collections::HashSet<&str> = all.split(' ').collect();
+            let tier = if title == want { 0 } else if words.iter().all(|w| has.contains(w)) { 1 } else { 2 };
+            (tier, f)
+        })
+        .collect();
+    out.sort_by_key(|(tier, f)| (*tier, std::cmp::Reverse(if *tier == 0 { f.cited } else { 0 })));
+    out.truncate(max);
+    out.into_iter().map(|(_, f)| f).collect()
 }
 
 /// Bibliographic details.
@@ -208,6 +300,7 @@ fn arxiv_entry(entry: &str) -> Option<(String, Meta, String)> {
 }
 
 /// A paper a search found: what to add it by, and what to show.
+#[derive(Clone, Debug)]
 pub struct Found {
     /// A DOI, or `arXiv:<id>`.
     pub ident: String,
@@ -218,6 +311,8 @@ pub struct Found {
     pub source: String,
     pub abstract_: String,
     pub url: String,
+    /// How often it is cited, where the service says.
+    pub cited: u64,
 }
 
 /// Full text found for a paper.
@@ -291,6 +386,28 @@ pub fn jats_to_markdown(xml: &str) -> String {
     out
 }
 
+/// An OpenAlex work with a DOI.
+fn openalex_found(w: &Value) -> Option<Found> {
+    let doi = find_doi(&json_str(&w["doi"])?)?;
+    // An arXiv paper is added by its id, so that arXiv's own PDF is fetched.
+    let ident = match find_arxiv(&doi).filter(|_| doi.to_ascii_lowercase().starts_with("10.48550/arxiv.")) {
+        Some(id) => format!("arXiv:{id}"),
+        None => doi.clone(),
+    };
+    let authors: Vec<String> = w["authorships"].as_array().into_iter().flatten().filter_map(|a| json_str(&a["author"]["display_name"])).collect();
+    let source = json_str(&w["primary_location"]["source"]["display_name"]).map(|s| if s.starts_with("arXiv") { "arXiv".into() } else { s });
+    Some(Found {
+        ident,
+        title: strip_tags(&json_str(&w["display_name"])?).trim_end_matches('.').to_string(),
+        authors: authors.join(", "),
+        date: json_str(&w["publication_date"]).unwrap_or_default(),
+        source: source.unwrap_or_default(),
+        abstract_: String::new(),
+        url: format!("https://doi.org/{doi}"),
+        cited: w["cited_by_count"].as_u64().unwrap_or(0),
+    })
+}
+
 fn json_str(v: &Value) -> Option<String> {
     v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
@@ -360,11 +477,44 @@ impl Fetcher {
         Ok(meta)
     }
 
+    /// Papers by title or author, the likeliest first, whatever their age.
+    pub fn find(&self, query: &str, max: usize) -> Result<Vec<Found>> {
+        anyhow::ensure!(!plain_title(query).is_empty(), "Type a title, or some words of it");
+        // OpenAlex ranks titles best and covers nearly everything; arXiv also knows authors.
+        let (open, arxiv) = std::thread::scope(|s| {
+            let arxiv = s.spawn(|| self.arxiv_query(query, "relevance", max));
+            let open = self.find_openalex(query, max).or_else(|_| self.find_europepmc(query, max));
+            (open, arxiv.join().unwrap_or_else(|_| Err(anyhow!("the arXiv search stopped"))))
+        });
+        let found = match (open, arxiv) {
+            (Err(e), Err(_)) => return Err(e.context("Couldn't search for papers")),
+            (a, b) => a.unwrap_or_default().into_iter().chain(b.unwrap_or_default()).collect(),
+        };
+        Ok(rank(query, found, max))
+    }
+
+    fn find_openalex(&self, query: &str, max: usize) -> Result<Vec<Found>> {
+        let v = self.get_json(&format!(
+            "https://api.openalex.org/works?search={}&filter=type:article%7Cconference-paper%7Cpreprint%7Creview%7Cletter%7Creport%7Cbook%7Cbook-chapter%7Cdissertation,has_doi:true&per-page={max}&select=doi,display_name,publication_date,cited_by_count,authorships,primary_location",
+            urlencode(&plain_title(query))
+        ))?;
+        Ok(v["results"].as_array().context("OpenAlex gave no results")?.iter().filter_map(openalex_found).collect())
+    }
+
+    /// Europe PMC's most cited papers with these words in their title.
+    fn find_europepmc(&self, query: &str, max: usize) -> Result<Vec<Found>> {
+        self.europepmc_query(&format!("TITLE:({})", plain_title(query)), "CITED desc", "Journal", max)
+    }
+
     /// The newest arXiv papers matching every word of `query`.
     pub fn search_arxiv(&self, query: &str, max: usize) -> Result<Vec<Found>> {
+        self.arxiv_query(query, "submittedDate", max)
+    }
+
+    fn arxiv_query(&self, query: &str, sort: &str, max: usize) -> Result<Vec<Found>> {
         let terms: Vec<String> = query.split_whitespace().map(|w| format!("all:{}", urlencode(w.trim_matches('"')))).collect();
         anyhow::ensure!(!terms.is_empty(), "nothing to search for");
-        let url = format!("https://export.arxiv.org/api/query?search_query={}&sortBy=submittedDate&sortOrder=descending&max_results={max}", terms.join("+AND+"));
+        let url = format!("https://export.arxiv.org/api/query?search_query={}&sortBy={sort}&sortOrder=descending&max_results={max}", terms.join("+AND+"));
         let xml = self.get_text(&url)?;
         Ok(xml
             .split("<entry>")
@@ -378,6 +528,7 @@ impl Fetcher {
                 source: "arXiv".into(),
                 abstract_: m.abstract_.unwrap_or_default(),
                 url: format!("https://arxiv.org/abs/{id}"),
+                cited: 0,
             })
             .collect())
     }
@@ -385,11 +536,16 @@ impl Fetcher {
     /// The newest Europe PMC records matching `query`: preprints (bioRxiv, medRxiv and others)
     /// with `preprints`, PubMed with `pubmed`.
     pub fn search_europepmc(&self, query: &str, kind: &str, max: usize) -> Result<Vec<Found>> {
-        let src = if kind == "pubmed" { "SRC:MED" } else { "SRC:PPR" };
+        let (src, unnamed) = if kind == "pubmed" { ("SRC:MED", "PubMed") } else { ("SRC:PPR", "Preprint") };
+        self.europepmc_query(&format!("({}) AND {src}", query.trim()), "P_PDATE_D desc", unnamed, max)
+    }
+
+    /// `unnamed`: what to call the source of a record that doesn't say.
+    fn europepmc_query(&self, query: &str, sort: &str, unnamed: &str, max: usize) -> Result<Vec<Found>> {
         let url = format!(
             "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={}&sort={}&format=json&resultType=core&pageSize={max}",
-            urlencode(&format!("({}) AND {src}", query.trim())),
-            urlencode("P_PDATE_D desc")
+            urlencode(query),
+            urlencode(sort)
         );
         let v = self.get_json(&url)?;
         let empty = Vec::new();
@@ -399,7 +555,7 @@ impl Fetcher {
             .iter()
             .filter_map(|r| {
                 let doi = json_str(&r["doi"])?;
-                let source = json_str(&r["bookOrReportDetails"]["publisher"]).or_else(|| json_str(&r["journalInfo"]["journal"]["title"])).unwrap_or_else(|| if kind == "pubmed" { "PubMed".into() } else { "Preprint".into() });
+                let source = json_str(&r["bookOrReportDetails"]["publisher"]).or_else(|| json_str(&r["journalInfo"]["journal"]["title"])).unwrap_or_else(|| unnamed.into());
                 Some(Found {
                     ident: doi.clone(),
                     title: strip_tags(&json_str(&r["title"]).unwrap_or_default()).trim_end_matches('.').to_string(),
@@ -408,6 +564,7 @@ impl Fetcher {
                     source,
                     abstract_: strip_tags(&json_str(&r["abstractText"]).unwrap_or_default()).trim_start_matches("Abstract").trim_start().to_string(),
                     url: format!("https://doi.org/{doi}"),
+                    cited: r["citedByCount"].as_u64().unwrap_or(0),
                 })
             })
             .collect())
@@ -457,6 +614,7 @@ impl Fetcher {
                     date: json_str(&r["date"]).unwrap_or_default(),
                     source: "bioRxiv".into(),
                     abstract_: strip_tags(&abstract_),
+                    cited: 0,
                 });
             }
             if cursor >= total {
@@ -800,6 +958,72 @@ mod tests {
         assert_eq!(find_doi("see doi:10.1101/2023.01.02.522470.").as_deref(), Some("10.1101/2023.01.02.522470"));
         assert_eq!(find_doi("v10.2 then 10.1016/S0140-6736(20)30183-5, next").as_deref(), Some("10.1016/S0140-6736(20)30183-5"));
         assert_eq!(find_doi("no doi here"), None);
+    }
+
+    #[test]
+    fn links_to_a_papers_pages_give_its_doi() {
+        for (link, doi) in [
+            ("https://www.biorxiv.org/content/10.1101/2023.01.02.522470v1", "10.1101/2023.01.02.522470"),
+            ("https://www.biorxiv.org/content/10.1101/2023.01.02.522470v12.full.pdf+html", "10.1101/2023.01.02.522470"),
+            ("https://www.biorxiv.org/content/biorxiv/early/2023/01/02/10.1101/2023.01.02.522470v1.full-text", "10.1101/2023.01.02.522470"),
+            ("10.1101/2023.01.02.522470v2", "10.1101/2023.01.02.522470"),
+            ("https://www.frontiersin.org/articles/10.3389/fgene.2020.00001/full", "10.3389/fgene.2020.00001"),
+            ("https://www.tandfonline.com/doi/full/10.1080/01621459.2020.1712345?needAccess=true", "10.1080/01621459.2020.1712345"),
+            ("https://onlinelibrary.wiley.com/doi/10.1002/sim.1234#references", "10.1002/sim.1234"),
+            ("https://doi.org/10.1038/s41586-020-2649-2&utm_source=x", "10.1038/s41586-020-2649-2"),
+            ("https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0000001&type=printable", "10.1371/journal.pone.0000001"),
+            ("https://example.org/open?doi=10.1016%2FS0140-6736%2820%2930183-5", "10.1016/S0140-6736(20)30183-5"),
+            ("https://iopscience.iop.org/article/10.1088/1361-6560/ab1234/meta", "10.1088/1361-6560/ab1234"),
+            ("https://link.springer.com/content/pdf/10.1186/s13059-014-0550-8.pdf", "10.1186/s13059-014-0550-8"),
+            // Not a version: another publisher's.
+            ("10.1234/conv2", "10.1234/conv2"),
+            ("10.1101/gr.123v", "10.1101/gr.123v"),
+        ] {
+            assert_eq!(parse_input(link).unwrap(), Input::Doi(doi.into()), "{link}");
+        }
+    }
+
+    #[test]
+    fn a_title_is_looked_for_and_an_id_is_added() {
+        let add = |v: &[&str]| Typed::Add(v.iter().map(|s| s.to_string()).collect());
+        assert_eq!(typed(" 1706.03762 "), add(&["1706.03762"]));
+        assert_eq!(typed("10.1186/gb-2014-15-2-r29 arXiv:2312.00752"), add(&["10.1186/gb-2014-15-2-r29", "arXiv:2312.00752"]));
+        assert_eq!(typed("10.1186/gb-2014-15-2-r29\nhttps://arxiv.org/abs/2312.00752\n"), add(&["10.1186/gb-2014-15-2-r29", "https://arxiv.org/abs/2312.00752"]));
+        let cited = "Law et al. voom. Genome Biol 2014. doi:10.1186/gb-2014-15-2-r29";
+        assert_eq!(typed(cited), add(&[cited]));
+        assert_eq!(typed("/no/such/my paper.pdf"), add(&["/no/such/my paper.pdf"]));
+        for title in ["Attention Is All You Need", "DESeq2", "Is RNA-seq/ATAC-seq integration useful?", "The 2017.5 rule"] {
+            assert_eq!(typed(title), Typed::Find(title.into()));
+        }
+        // A title pasted from a PDF comes on two lines.
+        assert_eq!(typed("Attention Is\nAll You Need"), Typed::Find("Attention Is All You Need".into()));
+    }
+
+    #[test]
+    fn the_title_asked_for_comes_first() {
+        let f = |ident: &str, title: &str, authors: &str| Found { ident: ident.into(), title: title.into(), authors: authors.into(), date: String::new(), source: String::new(), abstract_: String::new(), url: String::new(), cited: if ident == "arXiv:1706.03762" { 9 } else { 0 } };
+        let found = || vec![
+            f("a", "Attention in psychology", "Grace Lindsay"),
+            f("c", "Attention is all you need", "Someone Else"),
+            f("b", "Attention is all you need in speech separation", "Cem Subakan"),
+            f("arXiv:1706.03762", "Attention Is All You Need", "Ashish Vaswani, Noam Shazeer"),
+            f("arxiv:1706.03762", "Attention is all you need", "A. Vaswani"),
+            f("10.5555/3295222", "Attention is All You Need", "Ashish Vaswani, Noam Shazeer"),
+        ];
+        let ids = |q: &str| rank(q, found(), 10).into_iter().map(|f| f.ident).collect::<Vec<_>>();
+        assert_eq!(ids("attention is all you need."), ["arXiv:1706.03762", "c", "b", "a"]);
+        assert_eq!(ids("Vaswani attention"), ["arXiv:1706.03762", "a", "c", "b"]);
+    }
+
+    #[test]
+    fn an_openalex_work_is_added_by_its_arxiv_id_or_doi() {
+        let w = serde_json::json!({"doi": "https://doi.org/10.48550/arxiv.1706.03762", "display_name": "Attention Is All You Need", "publication_date": "2017-06-12",
+            "authorships": [{"author": {"display_name": "Ashish Vaswani"}}], "primary_location": {"source": {"display_name": "arXiv (Cornell University)"}}});
+        let f = openalex_found(&w).unwrap();
+        assert_eq!((f.ident.as_str(), f.source.as_str(), f.authors.as_str()), ("arXiv:1706.03762", "arXiv", "Ashish Vaswani"));
+        let f = openalex_found(&serde_json::json!({"doi": "https://doi.org/10.1186/gb-2014-15-2-r29", "display_name": "voom", "primary_location": null})).unwrap();
+        assert_eq!(f.ident, "10.1186/gb-2014-15-2-r29");
+        assert!(openalex_found(&serde_json::json!({"doi": null, "display_name": "x"})).is_none());
     }
 
     #[test]

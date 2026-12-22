@@ -55,7 +55,7 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         )
         .header({
             let unseen = s.unseen_feed_items();
-            nav("New papers", g::RSS, (unseen > 0).then_some(unseen), s.page == Page::Feed, k).on_select(|s: &mut App, _| s.go(Page::Feed)).build(k).key("nav-feed")
+            nav("Following", g::RSS, (unseen > 0).then_some(unseen), s.page == Page::Feed, k).on_select(|s: &mut App, _| s.go(Page::Feed)).build(k).key("nav-feed")
         });
     // Papers that need you show up only while there are some.
     if waiting > 0 || attention {

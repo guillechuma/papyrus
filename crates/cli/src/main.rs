@@ -48,7 +48,7 @@ use papyrus_core::sync::Op;
 use papyrus_core::{Library, Status, default_root};
 
 fn usage() -> ! {
-    eprintln!("usage: papyrus-cli <add|list|show|search|ask|tags|retry|notes|bib|reread|mark|refs|compare|import|export|read|feed|sync|backup|serve> [args]\nlibrary: {}", default_root().display());
+    eprintln!("usage: papyrus-cli <add|find|list|show|search|ask|tags|retry|notes|bib|reread|mark|refs|compare|import|export|read|feed|sync|backup|serve> [args]\nlibrary: {}", default_root().display());
     std::process::exit(2)
 }
 
@@ -116,6 +116,11 @@ fn main() -> Result<()> {
             for id in lib.db.search(&rest.join(" "), 20)? {
                 let p = lib.db.paper(id)?;
                 println!("{:<28} {}", p.key, p.display_title());
+            }
+        }
+        "find" => {
+            for f in lib.find(&rest.join(" "))? {
+                println!("{:<34} {}  {}", f.ident, f.date.get(..4).unwrap_or("    "), f.title);
             }
         }
         "ask" => println!("{}", lib.ask(&rest.join(" "))?),
@@ -282,7 +287,7 @@ fn serve(args: &[String]) -> Result<()> {
         }
     }
     let root = default_root();
-    let config = papyrus_core::Config::load();
+    let config = papyrus_core::Config::read()?;
     let server = papyrus_server::Server::start(papyrus_server::Options { root: root.clone(), address, port, upkeep: true })?;
     eprintln!("Papyrus home base for {}", root.display());
     eprintln!("Reading with {}", config.describe_reader());
@@ -320,7 +325,7 @@ fn backup(args: &[String]) -> Result<()> {
     if daily && age(&folder).is_some_and(|a| a < std::time::Duration::from_secs(20 * 3600)) {
         return Ok(());
     }
-    let setting = papyrus_core::Config::load().home_base;
+    let setting = papyrus_core::Config::read()?.home_base;
     if setting.trim().is_empty() {
         bail!("No home base is set: put its Tailscale name in Settings (home_base)");
     }

@@ -449,6 +449,36 @@ fn failure_text(out: &std::process::Output) -> String {
     text.trim().chars().take(400).collect()
 }
 
+/// A run refused because the plan's allowance is used up, or the service is too busy: nothing is
+/// wrong with the paper, and the same run works later. Holds what the harness said.
+#[derive(Debug)]
+pub struct LimitReached(pub String);
+
+impl std::fmt::Display for LimitReached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LimitReached {}
+
+/// What a failed run said, as an error: [`LimitReached`] when it will pass.
+fn refused(name: &str, why: &str) -> anyhow::Error {
+    let low = why.to_lowercase().replace('’', "'");
+    let has = |all: &[&str]| all.iter().all(|w| low.contains(w));
+    let limit = has(&["hit your", "limit"])
+        || ["usage limit", "spend limit", "rate limit", "rate_limit", "session limit", "weekly limit", "too many requests", "(429)", "temporarily limiting requests", "usage credits ran out", "out of usage credits", "credit balance", "insufficient_quota", "exceeded your current quota", "overloaded"]
+            .iter()
+            .any(|w| low.contains(w));
+    if limit {
+        // Older versions end with the time as a number: "…reached|1766430000".
+        let line = why.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+        let line = line.rsplit_once('|').filter(|(_, t)| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())).map_or(line, |(said, _)| said);
+        return anyhow::Error::new(LimitReached(line.chars().take(200).collect()));
+    }
+    anyhow!("{name}: {}", why.chars().take(600).collect::<String>())
+}
+
 /// Claude Code's `--output-format json`: one object with `result`, `structured_output` and
 /// `modelUsage`, or `is_error`.
 fn claude_reply(out: &std::process::Output) -> Result<Reply> {
@@ -458,7 +488,7 @@ fn claude_reply(out: &std::process::Output) -> Result<Reply> {
         bail!("This Claude Code is too old to be kept to the library's own files. Update it (`claude update`), then try again");
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let v: Value = serde_json::from_str(stdout.trim()).map_err(|_| anyhow!("claude failed ({}): {}", out.status, failure_text(out)))?;
+    let v: Value = serde_json::from_str(stdout.trim()).map_err(|_| refused(&format!("claude failed ({})", out.status), &failure_text(out)))?;
     if v["is_error"] == Value::Bool(true) {
         let why = v["result"].as_str().filter(|r| !r.trim().is_empty()).map(str::to_string).unwrap_or_else(|| {
             let mut o = v.clone();
@@ -467,7 +497,7 @@ fn claude_reply(out: &std::process::Output) -> Result<Reply> {
             }
             o.to_string()
         });
-        bail!("claude: {}", why.chars().take(600).collect::<String>());
+        return Err(refused("claude", &why));
     }
     // The model that wrote the most, not a helper model that ran alongside it.
     let model = v["modelUsage"].as_object().and_then(|m| m.iter().max_by_key(|(_, u)| u["outputTokens"].as_u64().unwrap_or(0)).map(|(k, _)| k.clone()));
@@ -488,12 +518,12 @@ fn pi_reply(out: &std::process::Output) -> Result<Reply> {
         .find(|e| e["type"] == "message_end" && e["message"]["role"] == "assistant")
         .map(|e| e["message"].clone());
     let Some(m) = last else {
-        bail!("pi failed ({}): {}", out.status, failure_text(out));
+        return Err(refused(&format!("pi failed ({})", out.status), &failure_text(out)));
     };
     match m["stopReason"].as_str().unwrap_or_default() {
         "error" | "aborted" => {
             let why = m["errorMessage"].as_str().map(str::to_string).filter(|w| !w.trim().is_empty()).unwrap_or_else(|| failure_text(out));
-            bail!("pi: {}", why.chars().take(600).collect::<String>());
+            return Err(refused("pi", &why));
         }
         "length" => bail!("pi: the reply was cut off at the model's output limit"),
         _ => {}
@@ -693,7 +723,8 @@ impl Agent {
                 }
             }
         };
-        let mut out = out.ok_or_else(|| anyhow!("{} returned no structured summary", self.harness.exe()))?;
+        // Anything else would be saved as a paper read, with nothing in it.
+        let mut out = out.filter(looks_like_summary).ok_or_else(|| anyhow!("{} returned no structured summary", self.harness.exe()))?;
         fix_latex_backslashes(&mut out);
         let mut s: Summary = serde_json::from_value(out).context("reading the summary")?;
         s.model = reply.model.unwrap_or_else(|| if self.model.trim().is_empty() { self.harness.exe().to_string() } else { self.model.clone() });
@@ -788,6 +819,18 @@ mod tests {
         assert_eq!(e.to_string(), super::STOPPED);
         assert!(t.elapsed() < std::time::Duration::from_secs(5), "stopped promptly");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_used_up_plan_is_told_from_a_paper_that_cannot_be_read() {
+        let limit = |why: &str| super::refused("claude", why).downcast_ref::<super::LimitReached>().map(|l| l.0.clone());
+        for why in ["You've hit your session limit · resets 3:45pm", "You’ve hit your weekly limit · resets Dec 24 at 9am (Europe/Paris)", "You've hit your Opus limit · resets 3:45pm", "API Error: Repeated 529 Overloaded errors.", "API Error: Request rejected (429) · this may be a temporary capacity issue.", "Credit balance is too low"] {
+            assert_eq!(limit(why).as_deref(), Some(why));
+        }
+        assert_eq!(limit("Claude AI usage limit reached|1766430000").as_deref(), Some("Claude AI usage limit reached"));
+        for why in ["Prompt is too long", "Invalid API key · Please run /login", "error_max_structured_output_retries"] {
+            assert_eq!(limit(why), None, "{why}");
+        }
     }
 
     /// A fake `pi` in a folder of its own: it saves its arguments and stdin next to itself and
@@ -886,6 +929,21 @@ mod tests {
         std::fs::write(&exe, format!("#!/bin/sh\nd='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$d/args\"\ncat > /dev/null\n{rest}\n", dir.display())).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         (dir, super::Agent { harness: super::Harness::Claude, exe, model: "opus".into(), effort: "low".into() })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_blank_answer_is_not_a_reading() {
+        let ctx = super::LibraryContext { tags: vec![], catalog: vec![] };
+        for (name, answer) in [("blank", r#"{"structured_output": {"title": "A", "tldr": " "}}"#), ("other", r#"{"result": "{\"foo\": 1}"}"#)] {
+            let (dir, agent) = fake_claude(name, &format!("echo '{answer}'"));
+            let e = agent.summarize("text", "", &ctx, &[], &dir).unwrap_err().to_string();
+            assert!(e.contains("no structured summary"), "{e}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let (dir, agent) = fake_pi("blank", &pi_events(r#"{"foo": 1}"#, "stop", None));
+        assert!(agent.summarize("text", "", &ctx, &[], &dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

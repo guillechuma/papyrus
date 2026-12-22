@@ -5,10 +5,14 @@
 //! and `text/<key>.md`. Records are plain, versioned JSON rather than a copy of the database,
 //! so a later Papyrus still reads them and an import merges into a library instead of
 //! replacing it. Importing a paper that is already in the library only adds to it.
+//!
+//! A whole library's export also holds what belongs to no one paper: `library.json` (its
+//! collections and followed topics) and `comparisons/*.md`. A Papyrus from before leaves them.
 
 use crate::db::now;
 use crate::library::{Library, content_hash};
 use crate::model::{Paper, ReadState, Reference, Status, Summary};
+use crate::sync::FeedState;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,6 +27,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 pub const EXTENSION: &str = "papyrus";
 const FORMAT: &str = "papyrus-library";
 const VERSION: u32 = 1;
+const WHOLE: &str = "library.json";
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -33,6 +38,15 @@ struct Manifest {
     /// Whether notes, highlights, stars and reading status are included.
     personal: bool,
     app: String,
+}
+
+/// What an export of the whole library holds besides its papers.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Whole {
+    /// Every collection, the empty ones too.
+    collections: Vec<String>,
+    topics: Vec<FeedState>,
 }
 
 /// One paper as an export holds it, and as the sync sends it.
@@ -126,6 +140,9 @@ pub struct ImportReport {
     /// Papers that came without a reading: they wait, unread, until the person asks Claude to
     /// read them. An import never starts a reading itself.
     pub unread: Vec<i64>,
+    /// Followed topics and comparisons new to the library.
+    pub topics: usize,
+    pub comparisons: usize,
     /// Records that could not be imported, with why.
     pub errors: Vec<String>,
 }
@@ -137,6 +154,11 @@ impl ImportReport {
         let mut s = format!("Imported {}", n(self.added.len()));
         if !self.merged.is_empty() {
             s.push_str(&format!(", merged {} already here", n(self.merged.len())));
+        }
+        for (n, one) in [(self.topics, "topic"), (self.comparisons, "comparison")] {
+            if n > 0 {
+                s.push_str(&format!(", {n} {one}{}", if n == 1 { "" } else { "s" }));
+            }
         }
         if !self.unread.is_empty() {
             s.push_str(&format!("; {} not read yet", self.unread.len()));
@@ -156,7 +178,8 @@ fn safe_key(key: &str) -> String {
 
 impl Library {
     /// Write `ids` (or the whole library, with `None`) to a `.papyrus` file at `out`. With
-    /// `personal` false, notes, highlights, stars and reading status are left out.
+    /// `personal` false, notes, highlights, stars and reading status are left out, and so are the
+    /// whole library's topics, comparisons and empty collections.
     pub fn export_archive(&self, ids: Option<&[i64]>, out: &Path, personal: bool) -> Result<ExportReport> {
         self.export_archive_with(ids, out, personal, &|_| true)
     }
@@ -174,7 +197,7 @@ impl Library {
         ensure!(!papers.is_empty(), "There are no papers to export");
         let by_id: HashMap<i64, &Paper> = all.iter().map(|p| (p.id, p)).collect();
         let tmp = out.with_extension("papyrus-part");
-        let result = self.write_archive(&papers, &by_id, &tmp, personal, with_pdf);
+        let result = self.write_archive(&papers, &by_id, &tmp, personal, ids.is_none() && personal, with_pdf);
         match result {
             Ok(pdfs) => {
                 std::fs::rename(&tmp, out).with_context(|| format!("saving {}", out.display()))?;
@@ -187,7 +210,7 @@ impl Library {
         }
     }
 
-    fn write_archive(&self, papers: &[&Paper], by_id: &HashMap<i64, &Paper>, path: &Path, personal: bool, with_pdf: &dyn Fn(&Paper) -> bool) -> Result<usize> {
+    fn write_archive(&self, papers: &[&Paper], by_id: &HashMap<i64, &Paper>, path: &Path, personal: bool, whole: bool, with_pdf: &dyn Fn(&Paper) -> bool) -> Result<usize> {
         let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
         let mut zip = ZipWriter::new(BufWriter::new(file));
         let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(true);
@@ -214,6 +237,19 @@ impl Library {
             }
             zip.start_file(format!("papers/{}.json", p.key), deflated)?;
             zip.write_all(&serde_json::to_vec_pretty(&r)?)?;
+        }
+        if whole {
+            let topics = self.db.feeds()?.into_iter().map(|f| Ok(FeedState { items: self.db.items_of_feed(f.id)?, query: f.query, sources: f.sources, checked_at: f.checked_at })).collect::<Result<_>>()?;
+            let whole = Whole { collections: self.db.collections()?.into_iter().map(|c| c.name).collect(), topics };
+            zip.start_file(WHOLE, deflated)?;
+            zip.write_all(&serde_json::to_vec_pretty(&whole)?)?;
+            let dir = self.root.join("comparisons");
+            let files = if dir.is_dir() { std::fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()? } else { Vec::new() };
+            for path in files.iter().map(|f| f.path()).filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "md")) {
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+                zip.start_file(format!("comparisons/{name}"), deflated)?;
+                zip.write_all(&std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?)?;
+            }
         }
         zip.finish()?.flush()?;
         Ok(pdfs)
@@ -362,7 +398,54 @@ impl Library {
                 self.write_note(&p)?;
             }
         }
+        // Papers have the keys here that comparisons name them by.
+        let keys: HashMap<String, String> = placed.iter().filter_map(|(old, id)| self.db.paper(*id).ok().map(|p| (old.clone(), p.key))).filter(|(old, new)| old != new).collect();
+        if let Err(e) = self.import_whole(&mut zip, &keys, &mut report) {
+            report.errors.push(format!("topics and comparisons: {e:#}"));
+        }
         Ok(report)
+    }
+
+    /// The collections, topics and comparisons of a whole library's export. Ones that are here
+    /// already stay as they are.
+    fn import_whole<R: Read + std::io::Seek>(&self, zip: &mut ZipArchive<R>, keys: &HashMap<String, String>, report: &mut ImportReport) -> Result<()> {
+        let files: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.into_owned())).collect();
+        if files.iter().any(|n| n == WHOLE) {
+            let whole: Whole = serde_json::from_slice(&read_entry(zip, WHOLE)?).context("reading library.json")?;
+            for name in whole.collections.iter().filter(|n| !n.trim().is_empty()) {
+                self.db.create_collection(name)?;
+            }
+            for t in whole.topics.iter().filter(|t| !t.query.trim().is_empty()) {
+                self.db.transaction(|| {
+                    let id = match self.db.feed_by_query(t.query.trim())? {
+                        Some(f) => f.id,
+                        None => {
+                            report.topics += 1;
+                            self.db.put_feed(&t.query, &t.sources, t.checked_at)?
+                        }
+                    };
+                    let have: HashSet<String> = self.db.items_of_feed(id)?.into_iter().map(|i| i.ident).collect();
+                    for it in t.items.iter().filter(|i| !have.contains(&i.ident)) {
+                        self.db.put_feed_item(&crate::model::FeedItem { feed_id: id, ..it.clone() })?;
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        for file in &files {
+            // Only a plain file name: an export must not write anywhere else.
+            let Some(name) = file.strip_prefix("comparisons/").and_then(|n| n.strip_suffix(".md")) else { continue };
+            if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', ':', '\0']) {
+                continue;
+            }
+            let doc = rename_compared(&String::from_utf8_lossy(&read_entry(zip, file)?), keys);
+            let path = self.comparison_path(name, |have| have == doc)?;
+            if !path.exists() {
+                std::fs::write(path, doc)?;
+                report.comparisons += 1;
+            }
+        }
+        Ok(())
     }
 
     fn find_match(&self, r: &Record, pdf: Option<&[u8]>) -> Result<Option<i64>> {
@@ -613,6 +696,14 @@ fn rename_wikilinks(text: &str, renamed: &HashMap<String, String>) -> String {
     out
 }
 
+/// A comparison with its papers under the keys they have here: its links, and the list at its head.
+fn rename_compared(doc: &str, renamed: &HashMap<String, String>) -> String {
+    let doc = rename_wikilinks(doc, renamed);
+    let Some((head, rest)) = doc.split_once("\npapers: [").and_then(|(before, r)| r.split_once(']').map(|(keys, after)| ((before, keys), after))) else { return doc };
+    let keys: Vec<&str> = head.1.split(", ").map(|k| renamed.get(k).map_or(k, String::as_str)).collect();
+    format!("{}\npapers: [{}]{rest}", head.0, keys.join(", "))
+}
+
 fn rename_in_value(v: &mut Value, renamed: &HashMap<String, String>) {
     match v {
         Value::String(s) => *s = rename_wikilinks(s, renamed),
@@ -749,6 +840,50 @@ mod tests {
         // Not an export at all.
         std::fs::write(b.root.join("bad.papyrus"), b"not a zip").unwrap();
         assert!(b.import_archive(&b.root.join("bad.papyrus")).unwrap_err().to_string().contains("not a Papyrus export"));
+        for l in [a, b] {
+            let _ = std::fs::remove_dir_all(&l.root);
+        }
+    }
+
+    #[test]
+    fn a_whole_library_moves_with_its_topics_and_comparisons() {
+        use crate::model::FeedItem;
+        let a = lib("whole-a");
+        let one = paper(&a, "smith2020x", "10.1/x", "A paper about something long enough", Some(summary("One.", "none")));
+        paper(&a, "jones2021y", "10.1/y", "Another paper about something else", Some(summary("Two.", "none")));
+        a.db.create_collection("Still empty").unwrap();
+        let feed = a.db.put_feed("rna splicing", &["arxiv".into()], Some(500)).unwrap();
+        a.db.put_feed_item(&FeedItem { feed_id: feed, ident: "10.1/new".into(), title: "New".into(), dismissed: true, seen: true, ..FeedItem::default() }).unwrap();
+        a.save_comparison(&a.db.papers().unwrap(), "", "See [[smith2020x]].").unwrap();
+        let out = a.root.join("all.papyrus");
+        a.export_archive(None, &out, true).unwrap();
+
+        // Where one key is taken by another paper, and a topic is followed already.
+        let b = lib("whole-b");
+        paper(&b, "smith2020x", "10.1/other", "Quite a different paper from that one", None);
+        let r = b.import_archive(&out).unwrap();
+        assert_eq!((r.topics, r.comparisons, r.errors.len()), (1, 1, 0), "{:?}", r.errors);
+        assert!(r.line().contains("1 topic, 1 comparison"), "{}", r.line());
+        assert!(b.db.collections().unwrap().iter().any(|c| c.name == "Still empty"));
+        let f = b.db.feed_by_query("rna splicing").unwrap().unwrap();
+        assert_eq!((f.sources.as_slice(), f.checked_at), (&["arxiv".to_string()][..], Some(500)));
+        assert!(b.db.items_of_feed(f.id).unwrap()[0].dismissed, "what was dismissed stays so");
+        let docs = || std::fs::read_dir(b.root.join("comparisons")).unwrap().map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap()).collect::<Vec<_>>();
+        let doc = docs().pop().unwrap();
+        let head = doc.lines().nth(1).unwrap();
+        assert!(doc.contains("See [[smith2020xb]].") && head.contains("smith2020xb") && head.contains("jones2021y"), "{doc}");
+        // Again: nothing twice.
+        let r = b.import_archive(&out).unwrap();
+        assert_eq!((r.topics, r.comparisons, docs().len()), (0, 0, 1));
+
+        // Only the papers, or some of them: nothing of the library's own.
+        for (ids, personal) in [(None, false), (Some(&[one][..]), true)] {
+            a.export_archive(ids, &out, personal).unwrap();
+            let c = lib("whole-c");
+            c.import_archive(&out).unwrap();
+            assert!(c.db.feeds().unwrap().is_empty() && c.db.collections().unwrap().is_empty());
+            let _ = std::fs::remove_dir_all(&c.root);
+        }
         for l in [a, b] {
             let _ = std::fs::remove_dir_all(&l.root);
         }

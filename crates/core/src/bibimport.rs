@@ -10,7 +10,7 @@
 //! the person asks (a large Zotero library would otherwise cost hours of reading at once).
 
 use crate::archive::ImportReport;
-use crate::fetch::{find_arxiv, find_doi};
+use crate::fetch::{find_arxiv, find_doi, pasted_doi};
 use crate::library::{Library, citekey};
 use crate::model::{Paper, Status};
 use anyhow::{Context, Result, bail};
@@ -61,9 +61,11 @@ fn split_keywords(s: &str) -> Vec<String> {
 
 // BibTeX.
 
-/// Every entry of a BibTeX file (`@string`, `@comment` and `@preamble` are skipped).
-pub fn parse_bibtex(src: &str) -> Vec<Entry> {
+/// Every entry of a BibTeX file (`@string`, `@comment` and `@preamble` are skipped), and what is
+/// wrong with those that can't be read. One broken entry takes no other with it.
+pub fn parse_bibtex(src: &str) -> (Vec<Entry>, Vec<String>) {
     let mut out = Vec::new();
+    let mut broken = Vec::new();
     let mut rest = src;
     while let Some(at) = rest.find('@') {
         rest = &rest[at + 1..];
@@ -72,7 +74,16 @@ pub fn parse_bibtex(src: &str) -> Vec<Entry> {
         let Some(open) = after.chars().next().filter(|c| *c == '{' || *c == '(') else { continue };
         let close = if open == '{' { '}' } else { ')' };
         let body_start = &after[1..];
-        let Some(len) = balanced(body_start, open, close) else { break };
+        // An entry that isn't closed ends where a line starts the next one.
+        let until = next_entry(body_start).unwrap_or(body_start.len());
+        let Some(len) = balanced(&body_start[..until], open, close) else {
+            if !matches!(kind.as_str(), "string" | "comment" | "preamble") {
+                let key: String = body_start[..until].chars().take_while(|c| *c != ',' && *c != '\n').take(60).collect();
+                broken.push(format!("{}: its brackets or quotes don't close", if key.trim().is_empty() { "an entry" } else { key.trim() }));
+            }
+            rest = body_start;
+            continue;
+        };
         let body = &body_start[..len];
         rest = &body_start[len..];
         if matches!(kind.as_str(), "string" | "comment" | "preamble") {
@@ -80,7 +91,23 @@ pub fn parse_bibtex(src: &str) -> Vec<Entry> {
         }
         out.push(bib_entry(&bib_fields(body)));
     }
-    out
+    (out, broken)
+}
+
+/// Where the next line that starts an entry (`@article{`) begins.
+fn next_entry(s: &str) -> Option<usize> {
+    let mut at = 0;
+    while let Some(i) = s[at..].find('\n') {
+        at += i + 1;
+        let line = s[at..].trim_start_matches([' ', '\t', '\r']);
+        if let Some(l) = line.strip_prefix('@') {
+            let after = l.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+            if after.len() < l.len() && after.trim_start_matches([' ', '\t']).starts_with(['{', '(']) {
+                return Some(at);
+            }
+        }
+    }
+    None
 }
 
 /// Length of `s` up to the bracket that closes an already-open one.
@@ -277,7 +304,7 @@ fn bib_entry(fields: &[(String, String)]) -> Entry {
         e.arxiv = [get("eprint"), e.venue.as_deref(), e.url.as_deref()].into_iter().flatten().find_map(find_arxiv);
     }
     if e.doi.is_none() {
-        e.doi = e.url.as_deref().and_then(find_doi);
+        e.doi = e.url.as_deref().and_then(pasted_doi);
     }
     if let Some(f) = get("file") {
         e.files = bib_files(f);
@@ -368,7 +395,7 @@ fn ris_entry(f: &[(String, String)]) -> Entry {
         year: one(&["PY", "Y1", "DA"]).as_deref().and_then(first_year),
         venue: one(&["T2", "JO", "JF", "JA", "BT", "PB"]),
         abstract_: one(&["AB", "N2"]),
-        doi: one(&["DO"]).as_deref().and_then(find_doi).or_else(|| urls.iter().find_map(|u| find_doi(u))),
+        doi: one(&["DO"]).as_deref().and_then(find_doi).or_else(|| urls.iter().find_map(|u| pasted_doi(u))),
         url: urls.first().cloned(),
         keywords: all(&["KW"]).iter().flat_map(|k| split_keywords(k)).collect(),
         files: all(&["L1", "L4"]).into_iter().filter(|p| p.to_ascii_lowercase().ends_with(".pdf")).collect(),
@@ -398,12 +425,15 @@ impl Library {
         let src = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let src = String::from_utf8_lossy(&src);
         let ris = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ris"));
-        let entries = if ris { parse_ris(&src) } else { parse_bibtex(&src) };
+        let (entries, broken) = if ris { (parse_ris(&src), Vec::new()) } else { parse_bibtex(&src) };
         if entries.is_empty() {
+            if let Some(b) = broken.first() {
+                bail!("No references could be read in {}: {b}", path.display());
+            }
             bail!("No references found in {}", path.display());
         }
         let base = path.parent().unwrap_or(Path::new("."));
-        let mut report = ImportReport::default();
+        let mut report = ImportReport { errors: broken, ..ImportReport::default() };
         for e in &entries {
             let label = if e.title.is_empty() { e.doi.clone().unwrap_or_else(|| "an untitled entry".into()) } else { e.title.clone() };
             match self.import_entry(e, base, &mut report) {
@@ -546,8 +576,8 @@ mod tests {
   date = {2020-05-01}
 }
 "#;
-        let e = parse_bibtex(bib);
-        assert_eq!(e.len(), 3);
+        let (e, broken) = parse_bibtex(bib);
+        assert_eq!((e.len(), broken.len()), (3, 0));
         assert_eq!(e[0].title, "Moderated estimation of fold change and dispersion for RNA-seq data with DESeq2");
         assert_eq!(e[0].authors, vec!["Michael I. Love", "Wolfgang Huber", "Simon Anders"]);
         assert_eq!(e[0].doi.as_deref(), Some("10.1186/s13059-014-0550-8"));
@@ -560,6 +590,25 @@ mod tests {
         assert_eq!(e[2].title, "Café naïve Ångström & co");
         assert_eq!(e[2].authors, vec!["José Núñez", "The Consortium"]);
         assert_eq!(e[2].year, Some(2020));
+    }
+
+    #[test]
+    fn a_broken_entry_takes_no_other_with_it() {
+        let bib = r#"
+@article{one, title={First}, year={2001}}
+@article{two, title={Never {closed}, year={2002}
+@article{three, title={Third, by me@home.org}, year={2003}}
+@article{four, title="No end quote, year={2004}
+}
+  @misc {five, title="Fifth", year=2005}
+@article{six, title={Last"#;
+        let (e, broken) = parse_bibtex(bib);
+        let titles: Vec<&str> = e.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, vec!["First", "Third, by me@home.org", "Fifth"]);
+        assert_eq!(broken.len(), 3, "{broken:?}");
+        for (b, key) in broken.iter().zip(["two", "four", "six"]) {
+            assert!(b.starts_with(&format!("{key}: ")), "{b}");
+        }
     }
 
     #[test]

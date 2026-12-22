@@ -152,18 +152,39 @@ pub fn config_path() -> PathBuf {
 }
 
 impl Config {
+    /// The settings on disk, or the defaults where there are none yet. Ones that can't be read (a
+    /// slip while editing them by hand) are an error, never the defaults: those name another
+    /// library, and saving them would lose what was set.
+    pub fn read() -> Result<Config> {
+        Config::read_from(&config_path())
+    }
+
+    fn read_from(path: &Path) -> Result<Config> {
+        match std::fs::read_to_string(path) {
+            Ok(s) => serde_json::from_str(&s).map_err(|e| anyhow!("The settings in {} can't be read: {e}. Correct the file, then open Papyrus again", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// [`Config::read`] for what runs already and can't stop: while the settings can't be read, the
+    /// last ones that could.
     pub fn load() -> Config {
-        std::fs::read_to_string(config_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        static LAST: std::sync::Mutex<Option<(PathBuf, Config)>> = std::sync::Mutex::new(None);
+        let path = config_path();
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        match Config::read_from(&path) {
+            Ok(c) => {
+                *last = Some((path, c.clone()));
+                c
+            }
+            Err(_) => last.as_ref().filter(|(p, _)| *p == path).map(|(_, c)| c.clone()).unwrap_or_default(),
+        }
     }
 
     /// Change the settings on disk. Ones that can't be read are left as they are, not replaced.
     pub fn change(with: impl FnOnce(&mut Config)) -> Result<Config> {
-        let path = config_path();
-        let mut c = match std::fs::read_to_string(&path) {
-            Ok(s) => serde_json::from_str(&s).with_context(|| format!("The settings in {} can't be read", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
+        let mut c = Config::read()?;
         with(&mut c);
         c.save()?;
         Ok(c)
@@ -182,6 +203,16 @@ impl Config {
         std::fs::rename(tmp, &path)?;
         Ok(())
     }
+}
+
+/// How often followed topics are looked at, and how long one that failed waits, in seconds.
+const FEEDS_EVERY: i64 = 6 * 3600;
+const FEEDS_RETRY: i64 = 30 * 60;
+
+/// Where the time a topic was last tried is kept. Not with the topic: that would send it to every
+/// device each time.
+pub(crate) fn feed_tried(id: i64) -> String {
+    format!("feed_tried:{id}")
 }
 
 pub struct Library {
@@ -266,6 +297,8 @@ pub fn content_hash(bytes: &[u8]) -> String {
 impl Library {
     pub fn open(root: impl Into<PathBuf>) -> Result<Library> {
         let root = root.into();
+        // First: without its settings, this may not be the library that was meant.
+        let settings = Config::read()?;
         for d in ["notes", "pdfs", "text", "comparisons", "inbox", ".papyrus"] {
             std::fs::create_dir_all(root.join(d)).with_context(|| format!("creating {}", root.join(d).display()))?;
         }
@@ -286,7 +319,7 @@ impl Library {
         let config = if !config_path().exists() && old.exists() {
             std::fs::read_to_string(&old).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
         } else {
-            Config::load()
+            settings
         };
         let lib = Library { root, db, config };
         if !config_path().exists() {
@@ -603,6 +636,12 @@ impl Library {
             && self.db.paper(id).is_ok()
         {
             let msg = format!("{e:#}");
+            if e.is::<crate::agent::LimitReached>() {
+                // It waits to be read later; nothing is wrong with it.
+                self.db.set_status(id, Status::Queued, Some(&msg))?;
+                progress(Status::Queued, &msg);
+                return r;
+            }
             self.db.set_status(id, Status::Failed, Some(&msg))?;
             progress(Status::Failed, &msg);
             if let Ok(p) = self.db.paper(id) {
@@ -842,6 +881,11 @@ impl Library {
         let r = self.read_text(&mut p, &text, &agent, progress);
         if let Err(e) = &r {
             let msg = format!("{e:#}");
+            if e.is::<crate::agent::LimitReached>() {
+                self.db.set_status(id, Status::Queued, Some(&msg))?;
+                progress(Status::Queued, &msg);
+                return r;
+            }
             // A failed re-read leaves the earlier reading in place.
             if had {
                 self.db.set_status(id, Status::Ready, None)?;
@@ -917,26 +961,82 @@ impl Library {
         Ok((md, path))
     }
 
-    /// Save a comparison of `papers` in `comparisons/`.
+    /// Save a comparison of `papers` in `comparisons/`. It replaces only one of the same papers with
+    /// the same focus.
     pub fn save_comparison(&self, papers: &[Paper], focus: &str, md: &str) -> Result<PathBuf> {
         let mut name: String = papers.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join("-vs-");
         name.truncate(120);
-        let path = self.root.join("comparisons").join(format!("{name}.md"));
-        let mut doc = format!("---\npapers: [{}]\ngenerated: {}\n", papers.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join(", "), now());
-        if !focus.trim().is_empty() {
-            doc.push_str(&format!("focus: \"{}\"\n", focus.trim().replace('"', "'")));
+        let of = format!("papers: [{}]", papers.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join(", "));
+        let focus = focus.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'");
+        let focus = (!focus.is_empty()).then(|| format!("focus: \"{focus}\""));
+        let same = |doc: &str| {
+            let head = || doc.lines().skip(1).take_while(|l| *l != "---");
+            head().any(|l| l == of) && head().find(|l| l.starts_with("focus: ")) == focus.as_deref()
+        };
+        let path = self.comparison_path(&name, same)?;
+        let mut doc = format!("---\n{of}\ngenerated: {}\n", now());
+        if let Some(f) = &focus {
+            doc.push_str(&format!("{f}\n"));
         }
         doc.push_str(&format!("---\n\n# {}\n\n{md}\n", papers.iter().map(|p| format!("[[{}]]", p.key)).collect::<Vec<_>>().join(" vs ")));
         std::fs::write(&path, doc)?;
         Ok(path)
     }
 
+    /// Where a comparison called `name` goes: `name.md`, or `name-2.md` and so on where that is
+    /// another one, which `same` tells from what a file says.
+    pub(crate) fn comparison_path(&self, name: &str, same: impl Fn(&str) -> bool) -> Result<PathBuf> {
+        let dir = self.root.join("comparisons");
+        for n in 1.. {
+            let path = dir.join(if n == 1 { format!("{name}.md") } else { format!("{name}-{n}.md") });
+            match std::fs::read(&path) {
+                Ok(doc) if !same(&String::from_utf8_lossy(&doc)) => continue,
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("reading {}", path.display())),
+                _ => return Ok(path),
+            }
+        }
+        unreachable!("an endless range")
+    }
+
+    /// Look for a paper by its title or authors, anywhere.
+    pub fn find(&self, query: &str) -> Result<Vec<crate::fetch::Found>> {
+        crate::fetch::Fetcher::new(Some(self.config.contact_email.clone())).find(query, 12)
+    }
+
+    /// The followed topics to look at now: not looked at for [`FEEDS_EVERY`], nor tried for
+    /// [`FEEDS_RETRY`], so that a source that is down is not asked over and over.
+    pub fn feeds_due(&self) -> Result<Vec<i64>> {
+        let now = now();
+        let mut due = Vec::new();
+        for f in self.db.feeds()?.into_iter().filter(|f| f.checked_at.is_none_or(|t| now - t > FEEDS_EVERY)) {
+            let tried: i64 = self.db.meta(&feed_tried(f.id))?.and_then(|t| t.parse().ok()).unwrap_or(0);
+            // A clock put back must not hold it up.
+            if !(0..FEEDS_RETRY).contains(&(now - tried)) {
+                due.push(f.id);
+            }
+        }
+        Ok(due)
+    }
+
+    /// Look for new papers for the topics that are due.
+    pub fn check_due_feeds(&self) -> Result<usize> {
+        self.check_these_feeds(&self.feeds_due()?)
+    }
+
     /// Look for new papers for every feed (or one). Returns how many new ones were found.
     pub fn check_feeds(&self, only: Option<i64>) -> Result<usize> {
+        match only {
+            Some(id) => self.check_these_feeds(&[id]),
+            None => self.check_these_feeds(&self.db.feeds()?.iter().map(|f| f.id).collect::<Vec<_>>()),
+        }
+    }
+
+    fn check_these_feeds(&self, ids: &[i64]) -> Result<usize> {
         let fetcher = crate::fetch::Fetcher::new(Some(self.config.contact_email.clone()));
         let mut new = 0;
         let mut errors = Vec::new();
-        for feed in self.db.feeds()?.into_iter().filter(|f| only.is_none_or(|o| o == f.id)) {
+        for feed in self.db.feeds()?.into_iter().filter(|f| ids.contains(&f.id)) {
+            self.db.set_meta(&feed_tried(feed.id), &now().to_string())?;
             let mut ok = false;
             for src in &feed.sources {
                 let found = match src.as_str() {
@@ -1127,6 +1227,71 @@ mod tests {
         }
         out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
         out
+    }
+
+    fn lib(name: &str) -> Library {
+        let root = std::env::temp_dir().join(format!("papyrus-library-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["pdfs", "notes", "text", "comparisons"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        Library { db: crate::db::Db::open(&root.join("l.db")).unwrap(), root, config: Config::default() }
+    }
+
+    #[test]
+    fn settings_with_a_slip_in_them_are_an_error() {
+        let lib = lib("settings");
+        let file = lib.root.join("config.json");
+        assert_eq!(Config::read_from(&file).unwrap().library, "", "none yet");
+        std::fs::write(&file, r#"{"library": "~/Elsewhere",}"#).unwrap();
+        let e = Config::read_from(&file).unwrap_err().to_string();
+        assert!(e.contains("config.json can't be read") && e.contains("line 1"), "{e}");
+        std::fs::write(&file, r#"{"library": "~/Elsewhere"}"#).unwrap();
+        assert_eq!(Config::read_from(&file).unwrap().library, "~/Elsewhere");
+        let _ = std::fs::remove_dir_all(&lib.root);
+    }
+
+    #[test]
+    fn a_comparison_replaces_only_the_same_one() {
+        let lib = lib("compare");
+        let of = |keys: &[&str]| keys.iter().map(|k| Paper { key: k.to_string(), ..Paper::default() }).collect::<Vec<_>>();
+        let two = of(&["a2020x", "b2021y"]);
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+        let plain = lib.save_comparison(&two, "", "First.").unwrap();
+        let methods = lib.save_comparison(&two, "the \"methods\"\nused", "Second.").unwrap();
+        let data = lib.save_comparison(&two, "data", "Third.").unwrap();
+        assert!(read(&plain).contains("First.") && read(&methods).contains("Second.") && read(&data).contains("Third."));
+        assert!(plain.ends_with("a2020x-vs-b2021y.md") && methods.ends_with("a2020x-vs-b2021y-2.md"));
+        // The same question again.
+        assert_eq!(lib.save_comparison(&two, " the \"methods\" used", "Again.").unwrap(), methods);
+        assert!(read(&methods).contains("Again.") && read(&plain).contains("First."));
+        // Many papers, whose names are cut to the same one.
+        let long: Vec<String> = (0..12).map(|n| format!("someone{n}averylongkey")).collect();
+        let mut keys: Vec<&str> = long.iter().map(String::as_str).collect();
+        let all = lib.save_comparison(&of(&keys), "", "All.").unwrap();
+        keys.pop();
+        assert_ne!(lib.save_comparison(&of(&keys), "", "Fewer.").unwrap(), all);
+        let _ = std::fs::remove_dir_all(&lib.root);
+    }
+
+    #[test]
+    fn a_topic_that_failed_waits_before_the_next_try() {
+        let lib = lib("topics");
+        let id = lib.db.add_feed("rna", &["arxiv".into()]).unwrap();
+        assert_eq!(lib.feeds_due().unwrap(), vec![id]);
+        let tried = |ago: i64| lib.db.set_meta(&feed_tried(id), &(now() - ago).to_string()).unwrap();
+        tried(60);
+        assert!(lib.feeds_due().unwrap().is_empty(), "just tried");
+        tried(FEEDS_RETRY + 1);
+        assert_eq!(lib.feeds_due().unwrap(), vec![id]);
+        tried(-9999);
+        assert_eq!(lib.feeds_due().unwrap(), vec![id], "the clock was put back");
+        lib.db.set_feed_checked(id).unwrap();
+        assert!(lib.feeds_due().unwrap().is_empty(), "looked at");
+        tried(60);
+        lib.db.set_feeds_due().unwrap();
+        assert_eq!(lib.feeds_due().unwrap(), vec![id], "asked for");
+        let _ = std::fs::remove_dir_all(&lib.root);
     }
 
     #[test]

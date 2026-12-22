@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 /// How many finished readings are remembered.
 const DONE_KEPT: usize = 30;
 
+/// How long a held queue waits before it tries again. A try before the limit resets is refused
+/// at once and costs nothing.
+pub const HELD_FOR: Duration = Duration::from_secs(15 * 60);
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Job {
     Process(i64),
@@ -62,6 +66,8 @@ pub struct View {
     pub waiting: Vec<i64>,
     pub running: Option<Running>,
     pub paused: bool,
+    /// Why reading waits for a usage limit to reset, in the harness's words.
+    pub held: Option<String>,
     pub done: Vec<Done>,
 }
 
@@ -80,6 +86,8 @@ pub struct State {
     pub waiting: VecDeque<Job>,
     pub running: Option<Running>,
     pub paused: bool,
+    /// Why reading waits, and when it is tried again. Kept while it is, until a reading ends.
+    pub held: Option<(String, Instant)>,
     /// Newest first.
     pub done: VecDeque<Done>,
 }
@@ -128,7 +136,9 @@ impl Queue {
     pub fn take(&self, model: impl Fn(&Job) -> (String, String)) -> Job {
         let mut s = self.state();
         loop {
+            let hold = s.held.as_ref().map(|(_, until)| until.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero());
             if !s.paused
+                && hold.is_none()
                 && let Some(job) = s.waiting.pop_front()
             {
                 let (m, e) = model(&job);
@@ -136,17 +146,31 @@ impl Queue {
                 self.stop.store(false, Ordering::Relaxed);
                 return job;
             }
-            s = self.ready.wait(s).unwrap_or_else(|e| e.into_inner());
+            s = match hold.filter(|_| !s.paused && !s.waiting.is_empty()) {
+                Some(d) => self.ready.wait_timeout(s, d).unwrap_or_else(|e| e.into_inner()).0,
+                None => self.ready.wait(s).unwrap_or_else(|e| e.into_inner()),
+            };
         }
     }
 
     /// The running reading ended.
     pub fn finish(&self, outcome: Outcome) {
         let mut s = self.state();
+        s.held = None;
         if let Some(r) = s.running.take() {
             s.done.push_front(Done { id: r.id, took: r.started.elapsed(), model: r.model, effort: r.effort, outcome });
             s.done.truncate(DONE_KEPT);
         }
+        self.stop.store(false, Ordering::Relaxed);
+    }
+
+    /// The running reading met a usage limit: put it back at the front, and read nothing until
+    /// `wait` has passed or someone resumes the queue.
+    pub fn hold(&self, job: Job, why: String, wait: Duration) {
+        let mut s = self.state();
+        s.running = None;
+        s.waiting.push_front(job);
+        s.held = Some((why, Instant::now() + wait));
         self.stop.store(false, Ordering::Relaxed);
     }
 
@@ -192,11 +216,17 @@ impl Queue {
     /// A copy for drawing the window.
     pub fn view(&self) -> View {
         let s = self.state();
-        View { waiting: s.waiting.iter().map(Job::id).collect(), running: s.running.clone(), paused: s.paused, done: s.done.iter().cloned().collect() }
+        View { waiting: s.waiting.iter().map(Job::id).collect(), running: s.running.clone(), paused: s.paused, held: s.held.as_ref().map(|(why, _)| why.clone()), done: s.done.iter().cloned().collect() }
     }
 
+    /// Pause, or go on: also at once from a usage limit's hold.
     pub fn set_paused(&self, paused: bool) {
-        self.state().paused = paused;
+        let mut s = self.state();
+        s.paused = paused;
+        if !paused {
+            s.held = None;
+        }
+        drop(s);
         self.ready.notify_all();
     }
 }
@@ -208,6 +238,8 @@ pub enum Event {
     Progress(i64, Status, String),
     /// A paper's reading ended.
     Finished(i64, Outcome),
+    /// A usage limit stopped it: it waits first in line, and the queue is held. Why.
+    Held(i64, String),
     /// Something went wrong outside any one paper (the library didn't open).
     Error(String),
 }
@@ -258,6 +290,15 @@ pub fn run(root: &Path, queue: &Queue, on: &mut dyn FnMut(Event)) -> ! {
                 Job::Reread(_, model, effort) => lib.reread(id, Some(model), Some(effort), &mut progress),
             }
         }));
+        if let Ok(Err(e)) = &r
+            && let Some(limit) = e.downcast_ref::<crate::agent::LimitReached>()
+            && !queue.stopping()
+        {
+            let why = limit.0.clone();
+            queue.hold(job, why.clone(), HELD_FOR);
+            on(Event::Held(id, why));
+            continue;
+        }
         if r.is_err() {
             let msg = "Papyrus crashed while reading this paper (the PDF may be malformed). Try another copy of the PDF.";
             let _ = lib.db.set_status(id, Status::Failed, Some(msg));
@@ -340,6 +381,35 @@ mod tests {
         assert!(!t.is_finished(), "paused: nothing is taken");
         q.set_paused(false);
         assert_eq!(t.join().unwrap(), Job::Reread(2, "sonnet".into(), "high".into()));
+    }
+
+    #[test]
+    fn a_usage_limit_holds_the_queue_and_loses_nothing() {
+        let q = Queue::new();
+        for id in [1, 2] {
+            q.push(Job::Process(id));
+        }
+        let job = q.take(model);
+        q.hold(job, "limit".into(), Duration::from_millis(150));
+        let v = q.view();
+        assert_eq!((v.waiting, v.running.is_none(), v.held.as_deref(), v.done.len()), (vec![1, 2], true, Some("limit"), 0));
+        // It is tried again by itself, and still says why until a reading ends.
+        let t = Instant::now();
+        assert_eq!(q.take(model), Job::Process(1));
+        assert!(t.elapsed() >= Duration::from_millis(100));
+        assert!(q.view().held.is_some());
+        q.finish(Outcome::Read);
+        assert!(q.view().held.is_none());
+
+        // Resuming doesn't wait.
+        let job = q.take(model);
+        q.hold(job, "limit".into(), Duration::from_secs(600));
+        let q2 = q.clone();
+        let t = std::thread::spawn(move || q2.take(model));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!t.is_finished());
+        q.set_paused(false);
+        assert_eq!(t.join().unwrap(), Job::Process(2));
     }
 
     #[test]

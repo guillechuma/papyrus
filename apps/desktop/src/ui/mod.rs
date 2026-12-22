@@ -52,7 +52,9 @@ fn status_bar(s: &App, k: &Kit) -> El {
         } else {
             String::new()
         };
-        let (glyph, line) = if q.paused && q.running.is_none() { (g::PAUSE, format!("Reading queue paused: {waiting} waiting")) } else { (g::SPIN, format!("{} — {msg}{more}", p.display_title())) };
+        let (glyph, line) = if let Some(why) = q.held.as_ref().filter(|_| q.running.is_none() && !q.paused) {
+            (g::PAUSE, format!("{waiting} waiting to be read. {why}"))
+        } else if q.paused && q.running.is_none() { (g::PAUSE, format!("Reading queue paused: {waiting} waiting")) } else { (g::SPIN, format!("{} — {msg}{more}", p.display_title())) };
         // Click to see and arrange the queue.
         left = left
             .child(icon(glyph, GLYPH_SMALL, c.text_accent, k))
@@ -165,7 +167,7 @@ fn page_title(page: Page) -> &'static str {
         Page::Ask => "Ask the library",
         Page::Tags => "Tags",
         Page::Settings => "Settings",
-        Page::Feed => "New papers",
+        Page::Feed => "Following",
         Page::Compare => "Compare",
         Page::Queue => "Reading queue",
     }

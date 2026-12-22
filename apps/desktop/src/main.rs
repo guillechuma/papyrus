@@ -139,6 +139,13 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         drop(q);
         s.page = Page::Queue;
     }),
+    ("queue-held", |s| {
+        (SCENES.iter().find(|(n, _)| *n == "queue").unwrap().1)(s);
+        s.reading_queue.set_paused(false);
+        let mut q = s.reading_queue.state();
+        q.running = None;
+        q.held = Some(("You've hit your session limit · resets 3:45pm".into(), std::time::Instant::now() + queue::HELD_FOR));
+    }),
     ("home-base", |s| {
         // A made-up home base: reading one paper, another waiting.
         s.staged = true;
@@ -197,6 +204,19 @@ static SCENES: &[(&str, fn(&mut App))] = &[
     }),
     ("drop", |s| s.drop_hover = true),
     ("feed", |s| s.page = Page::Feed),
+    ("find", |s| {
+        let f = |ident: &str, title: &str, authors: &str, date: &str, source: &str| papyrus_core::fetch::Found { ident: ident.into(), title: title.into(), authors: authors.into(), date: date.into(), source: source.into(), abstract_: String::new(), url: String::new(), cited: 0 };
+        s.add = rune::TextEdit::new("moderated estimation of fold change");
+        s.add_open = true;
+        s.find = Some(state::Find {
+            query: s.add.text.clone(),
+            found: Some(Ok(vec![
+                f("10.1186/s13059-014-0550-8", "Moderated estimation of fold change and dispersion for RNA-seq data with DESeq2", "Michael I. Love, Wolfgang Huber, Simon Anders", "2014-12-05", "Genome Biology"),
+                f("10.1093/bioinformatics/btp053", "Testing significance relative to a fold-change threshold is a TREAT", "Davis J. McCarthy, Gordon K. Smyth", "2009-01-28", "Bioinformatics"),
+                f("arXiv:1706.03762", "Attention Is All You Need", "Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones", "2017-06-12", "arXiv"),
+            ])),
+        });
+    }),
     ("to-read", |s| s.set_filter(Filter::Reading(papyrus_core::ReadState::ToRead))),
     ("reread", |s| {
         ready(s);

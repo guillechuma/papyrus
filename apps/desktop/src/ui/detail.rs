@@ -603,7 +603,11 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
             let place = q.place(id);
             let mut msg = s.progress_line(p);
             if let Some(n) = place.filter(|n| *n > 0) {
-                msg = if q.paused { format!("Waiting, {} in line. The queue is paused.", ordinal(n)) } else { format!("Waiting, {} in line.", ordinal(n)) };
+                msg = if q.paused {
+                    format!("Waiting, {} in line. The queue is paused.", ordinal(n))
+                } else if let Some(why) = &q.held {
+                    format!("Waiting, {} in line. {why}. It is read by itself once the limit resets.", ordinal(n))
+                } else { format!("Waiting, {} in line.", ordinal(n)) };
             }
             let small = |label: String, key: &str, cmd: fn(i64) -> Cmd| Button::new(label).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut App| s.send(cmd(id))).build(k).key(key.to_owned());
             let mut actions = row().gap(6.0).items_center();
@@ -1274,10 +1278,17 @@ fn welcome(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let empty = s.snap.papers.is_empty();
     let mut body = col().w_full().max_w(520.0).gap(16.0);
+    if let Some(why) = &s.not_opened {
+        body = body
+            .child(text("Papyrus couldn't open your library").font(crate::theme::title(k)).color(c.text_strong).wrap())
+            .child(text(format!("{why}.")).font(k.ty.ui).color(c.text_base).wrap().selectable(true))
+            .child(text("Nothing was changed.").font(k.ty.ui).color(c.text_muted));
+        return col().key("detail-empty").grow(1.0).h_full().center().px(32.0).child(body);
+    }
     if !empty {
         body = body
             .child(text("Pick a paper from the list").font(crate::theme::title(k)).color(c.text_base))
-            .child(text("Or press Ctrl+K to ask a question across your whole library.").font(k.ty.ui).color(c.text_muted).wrap());
+            .child(text(format!("Or press {}K to ask a question across your whole library.", crate::keys::CMD)).font(k.ty.ui).color(c.text_muted).wrap());
         return col().key("detail-empty").grow(1.0).h_full().center().px(32.0).child(body);
     }
     let step = |glyph: &str, title: &str, how: &str| {
@@ -1296,7 +1307,7 @@ fn welcome(s: &App, k: &Kit) -> El {
                 .w_full()
                 .gap(12.0)
                 .mt(6.0)
-                .child(step(g::LINK, "Paste a DOI, an arXiv id or a link", "In the box at the top of the list. Open-access PDFs are fetched for you."))
+                .child(step(g::LINK, "Type a title, or paste a DOI or link", "In the box at the top of the list. Open-access PDFs are fetched for you."))
                 .child(step(g::PDF, "Drop PDFs on the window", "Any number at once. Duplicates are recognized."))
                 .child(step(g::FOLDER_OPEN, "Or save them to the inbox", "PDFs saved in the inbox folder inside your library are added on their own, then moved in.")),
         )

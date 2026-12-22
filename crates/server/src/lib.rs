@@ -62,7 +62,6 @@ const MAX_IMPORT: u64 = 16 << 30;
 const WHO_KEPT: Duration = Duration::from_secs(300);
 /// How long an edit's id is remembered, in seconds: longer than a device waits to send it again.
 const EDITS_KEPT: i64 = 365 * 86_400;
-const FEEDS_EVERY: i64 = 6 * 3600;
 const UPKEEP_EVERY: Duration = Duration::from_secs(10);
 
 pub struct Options {
@@ -209,6 +208,7 @@ fn log_event(root: &Path, e: Event) {
         Event::Progress(id, status, msg) if matches!(status, Status::Summarizing | Status::Failed | Status::NeedsPdf) => eprintln!("[{}] {}: {msg}", key(id), status.label()),
         Event::Progress(..) => {}
         Event::Finished(id, outcome) => eprintln!("[{}] {}", key(id), match outcome { Outcome::Read => "read", Outcome::Failed => "failed", Outcome::Stopped => "stopped" }),
+        Event::Held(id, why) => eprintln!("[{}] waiting: {why}", key(id)),
         Event::Error(msg) => eprintln!("reading: {msg}"),
     }
 }
@@ -228,8 +228,7 @@ fn upkeep(shared: &Shared) {
                 }
                 Err(e) => eprintln!("inbox: {e:#}"),
             }
-            let stale = lib.db.feeds().unwrap_or_default().iter().any(|f| f.checked_at.is_none_or(|t| papyrus_core::db::now() - t > FEEDS_EVERY));
-            if stale && let Err(e) = lib.check_feeds(None) {
+            if let Err(e) = lib.check_due_feeds() {
                 eprintln!("checking topics: {e:#}");
             }
         }
@@ -534,6 +533,7 @@ fn status(shared: &Shared, lib: &Library, query: &HashMap<String, String>) -> Re
             "reading": view.running.as_ref().and_then(|r| key(r.id)),
             "waiting": view.waiting.len(),
             "paused": view.paused,
+            "held": view.held,
         },
     })))
 }

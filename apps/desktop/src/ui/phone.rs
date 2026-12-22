@@ -38,8 +38,10 @@ pub fn screens(s: &App, cx: &mut Cx<App>, k: &Kit, layer: &mut Vec<El>) -> El {
                     p = p.trailing(
                         crate::theme::gbtn(if s.add_open { g::TIMES } else { g::PLUS }, if s.add_open { "Done adding" } else { "Add papers" }, k)
                             .on_press(|s: &mut App, tx: &mut Tx| {
-                                s.add_open = !s.add_open;
-                                if s.add_open {
+                                let open = !s.add_open;
+                                s.close_find();
+                                s.add_open = open;
+                                if open {
                                     tx.focus("add-input", false);
                                 }
                             })

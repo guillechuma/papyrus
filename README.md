@@ -1,25 +1,52 @@
 # Papyrus
 
-A scientific paper reader, summarizer and knowledge base. Give it a DOI, an arXiv id, a link
-or a PDF. Claude reads the paper and files a structured digest: TL;DR, key findings with
-evidence, methods, datasets, statistics, results, limitations, significance and a glossary.
-It also pulls out the key equations (rendered as math, in the app and in Obsidian), tags the
-paper from your existing vocabulary, and links it to related papers already in your library.
-Copy a BibTeX entry from any paper, or run `papyrus-cli bib` for the whole library.
+A scientific paper reader, summarizer and knowledge base, for the Mac and iPhone. Give it a DOI, an
+arXiv id, a link or a PDF. Claude reads the paper and files a structured digest: a one-sentence
+summary, key findings with their evidence and page, methods, datasets, statistics, limitations, key
+equations and a glossary. It tags the paper and links it to related ones in your library.
 
-Around the reading:
+![A paper open in Papyrus](docs/papyrus.png)
+
+Everything stays in a folder of your own, as Markdown notes and PDFs that also open in Obsidian.
+
+## Start
+
+You need:
+
+- A Mac with [Rust](https://rustup.rs) and the Xcode command line tools (`xcode-select --install`).
+  It is written to run on Linux and Windows too, but is used and tested on macOS.
+- [Claude Code](https://claude.com/claude-code), logged in (run `claude` once), or
+  [pi](https://pi.dev). Papyrus uses your own login; there is no API key to set.
+
+Then:
+
+1. Run `scripts/install-macos.sh`. It builds Papyrus and puts it in `~/Applications`, and installs
+   `papyrus-cli`.
+2. Open Papyrus and type a paper's title, paste a DOI or a link, or drop a PDF on the window. The reading
+   takes a minute or more, and its digest appears when it is done.
+3. In Settings, add a contact e-mail: it lets Papyrus ask Unpaywall for free copies of papers.
+4. Press **?** to see the keys, and **⌘P** to go to anything.
+
+To read on several devices, see [Home base](#home-base) and [iPhone and iPad](#iphone-and-ipad).
+
+## What it does
 
 - **Reading status.** Mark papers to read, reading or read, and filter by status in the sidebar or with the list's filter button.
 - **Read it again.** Re-read a paper with another model or thinking level. Papyrus reuses the
   saved text, and earlier readings are kept so you can restore one.
+- **Ask.** Press ⌘K to ask a question across your library; the answer cites the papers.
+- **BibTeX.** Copy a paper's entry with ⇧Y, or run `papyrus-cli bib` for the whole library.
 - **Citations.** Each paper's reference list comes from Crossref. References already in your
   library are linked both ways ("cites" and "cited by", also in the notes), and the others can
   be added with one click.
 - **Highlights.** Select text in the PDF and press H to save a highlight with a comment. Highlights
   go into the paper's note and are included in search.
 - **Compare.** Pick papers in the list with the columns button, optionally give a focus, and get
-  a side-by-side comparison table, saved to `comparisons/`.
-- **New papers.** Follow topics to get recent papers from arXiv, bioRxiv/medRxiv (via Europe PMC)
+  a side-by-side comparison table, saved to `comparisons/`. Another focus makes another file.
+- **Find a paper.** Type a title, or some words of it and an author, in the box above the list:
+  the matches show there, and one click adds the paper. A DOI, an arXiv id or a link is added
+  straight away.
+- **Following.** Follow topics to get recent papers from arXiv, bioRxiv/medRxiv (via Europe PMC)
   and, optionally, PubMed, or follow everything new in a bioRxiv subject (Genomics,
   Neuroscience…), narrowed by words if you like. Checked every six hours.
 - **Figures.** Each paper's figures are cut from its PDF as images with their captions: on the
@@ -44,19 +71,21 @@ Around the reading:
 - **Export and import.** Export the whole library, the papers in the list, or one paper as a
   single `.papyrus` file: papers, Claude's readings (and earlier ones), tags, collections,
   links, PDFs and extracted text, plus, unless you untick it in Settings, your notes,
-  highlights, stars and reading status. Importing one (Settings, or drop it on the window)
+  highlights, stars and reading status. The whole library's file also has your followed topics,
+  comparisons and empty collections. Importing one (Settings, or drop it on the window)
   merges it: papers already in the library gain what the file adds and nothing is
   overwritten; new papers arrive already read, so no Claude time is spent on them again.
 - **Coming from Zotero, Mendeley or EndNote.** Import a BibTeX (`.bib`) or RIS (`.ris`) export.
   PDFs come from the file paths in it when they are on this computer, otherwise they are
   fetched by DOI or arXiv id. Keywords become tags. Papers already in the library only gain
-  tags. Imported papers are marked **Not read yet**: Claude reads one when you press
+  tags, and an entry that can't be read is named without stopping the others. Imported papers are marked **Not read yet**: Claude reads one when you press
   *Read with Claude* on it, or all of them with *Read all* in the sidebar's "Needs attention"
   view. An import never spends Claude time on its own.
-- **Claude's queue.** Claude reads one paper at a time. Its page (click
+- **Reading queue.** Papers are read one at a time. The queue's page (click
   the status bar, or press G then Q) shows the paper being read, how long it has taken and with
   which model, and the papers waiting. Pause the queue, stop a reading, read a paper next, or
-  take papers out (they go back to Not read yet). Papers that couldn't be read are listed with
+  take papers out (they go back to Not read yet). When your Claude plan's limit is reached, the
+  papers wait: the queue says so, tries again every 15 minutes, and goes on by itself. Papers that couldn't be read are listed with
   Try again, and the readings finished this session with their times.
 - **Page references.** Claude cites the PDF page for each finding, number and claim, as
   (p. 5). Click one to open the PDF at that page; in the Obsidian note it links into the PDF.
@@ -72,21 +101,7 @@ highlights.
 Built with [Rune](https://github.com/anomalyco/rune). PDFs are read and shown with
 [Darkline](https://github.com/anomalyco/darkline). Set in OpenMono Nerd.
 
-## Run
-
-```sh
-cargo run --release -p papyrus            # the app
-cargo run --release -p papyrus-cli -- add 10.1186/s13059-014-0550-8 arXiv:1303.3997 ~/paper.pdf
-```
-
-On macOS, `scripts/install-macos.sh` builds both and installs `~/Applications/Papyrus.app`
-with its icon. The icon is drawn in `apps/desktop/assets/icon/papyrus.svg`; its `build.sh`
-renders `Papyrus.icns` from it.
-
-The CLI (`papyrus-cli help`) also has `list`, `show <key>`, `ask`, `bib`, `reread <key> [model] [effort]`,
-`mark <key> to-read|reading|read`, `refs <key>`, `compare <k1> <k2>… [-- focus]`,
-`import <folder>`, `import <file.papyrus|file.bib|file.ris>`, `read [key…]`,
-`export <file.papyrus> [keys…] [--papers-only]`, `feed add <words>|check|list` and `serve`.
+## Who reads, and what it can see
 
 Papyrus reads papers with a coding agent you are already logged in to, run headless with
 your own login. Choose it under Reader in Settings:
@@ -105,53 +120,32 @@ can't keep it to the library's files.
 Choose the thinking level (default medium) in Settings too. In `config.json` these are
 `harness` (`claude` or `pi`), `model`, `pi_model`, `effort`, `claude_path` and `pi_path`.
 
-## Home base (in progress)
+## Home base
 
-`papyrus-cli serve` makes a library a home base: one always-on machine holds the library and
-reads papers, and the other devices sync with it over [Tailscale](https://tailscale.com). It
-listens only on the machine's Tailscale address (found with `tailscale ip -4` when it starts;
-`--port` sets the port, 7420 by default) and answers only devices that belong to the same
-Tailscale user as the machine. Requests from web pages are refused, and so is any name for the
-machine other than its Tailscale name or address. `--address 127.0.0.1` runs it for this machine alone, to try it.
-Nothing about your tailnet is stored in Papyrus.
+One always-on computer, a Raspberry Pi for example, can hold the library and read the papers for all
+your devices. They sync with it over [Tailscale](https://tailscale.com).
 
-```
-GET  /v1/status?since=N&run=ID   version, reader, queue, latest change, whether a backup was put back
-GET  /v1/changes?since=N          records changed after N, as they are now (sync pull)
-POST /v1/ops                      {"ops": [...], "ids": [...]}: a device's edits and requests (sync push)
-GET  /v1/files/<path>             a paper's PDF, text or figure (ETag: its content hash)
-PUT  /v1/pdfs/<key>               the PDF for a paper; POST /v1/pdfs?name=… adds a new one
-PUT  /v1/reading                  {"model", "effort", "show_figures"}: how it reads from now on
-GET  /v1/queue                    what is being read and what waits
-GET  /v1/papers                   which papers it has (key, DOI, PDF hash)
-GET  /v1/backup                   every file, for a backup; …/library.db and …/file?path= give them
-POST /v1/import                   a .papyrus file: papers from a library that joins
-POST /v1/ask, /v1/compare         start a question or comparison; GET /v1/jobs/<id> for it
-```
-
-On macOS the firewall asks whether `papyrus-cli` may accept incoming connections the first
-time it serves; allow it, or other devices can't reach it.
-
-A device syncs with the home base set in Settings, under **Home base** (its Tailscale name,
-`name:port`, or a URL; `home_base` in the settings file). From then on nothing is read on the
-device: papers and PDFs you add, readings, questions and comparisons go to the home base. Its
-queue shows under **Reading queue**, and results arrive as they are ready. The device keeps a
-full copy, so everything stays readable away from the home base. Edits (tags, notes, highlights,
-shelves) show at once; they and any PDFs you add wait on the device until the home base can be
-reached. Questions and comparisons need it to answer. The last edit to reach the home base wins,
-except in your notes: edits made on two devices are merged line by line, and where both changed the
-same lines, both versions stay.
+1. Put `papyrus-cli` on that computer, with Claude Code or pi logged in and Tailscale running.
+2. Run `papyrus-cli serve` there, as a service so that it starts with the computer. On a Mac, let
+   it accept incoming connections when the firewall asks.
+3. On each device, put the computer's Tailscale name in Settings, under **Home base**.
 
 The first sync joins the two libraries: papers only this device has are added to the home base,
-readings and PDFs included, and nothing already there is overwritten. Clear the field to read
-papers on the device again; its copy stays.
+readings and PDFs included, and nothing already there is overwritten. From then on:
 
-The home base's model, thinking level and whether it looks at figures are set from any device, under
-**Reading** in Settings, and apply from the next paper on.
+- Nothing is read on the device. Papers you add, readings, questions and comparisons go to the home
+  base, and results arrive as they are ready.
+- The device keeps a copy, so everything stays readable away from the home base. Edits and new PDFs
+  wait on the device until it can be reached; questions and comparisons need it to answer.
+- The last edit to arrive wins, except in your notes: those are merged line by line, and where two
+  devices changed the same lines, both versions stay.
+- The model, the thinking level and whether figures are looked at are set from any device.
 
-`papyrus-cli sync` does one sync without the app, for a daily job. With a home base set, the
-other commands go through it too: `add`, `import`, `read`, `retry`, `reread`, `mark`, `feed`,
-`ask` and `compare`.
+Clear the field to read papers on the device again; its copy stays. `papyrus-cli sync` does one sync
+without the app.
+
+It answers only devices of the same Tailscale user, and only on its Tailscale address.
+[docs/home-base.md](docs/home-base.md) has the details and the HTTP requests.
 
 ### Backups
 
@@ -175,7 +169,9 @@ scripts/ios.sh --device --sign "Apple Development: …" --provisioning-profile F
 ```
 
 A real iPhone or iPad needs your own signing identity and provisioning profile, for the bundle id
-in `PAPYRUS_BUNDLE_ID` (`app.papyrus.reader` by default), and the Tailscale app, connected.
+in `PAPYRUS_BUNDLE_ID` (`app.papyrus.reader` by default), and the Tailscale app, connected. With a
+free Apple account the profile lasts 7 days: after that the app doesn't open until it is signed and
+installed again. Its data stays.
 
 An iPhone, and an iPad held upright, show one screen at a time; an iPad on its side shows the
 desktop's three panes. Share a PDF to Papyrus from another app to add it. iOS stops apps in the
@@ -195,6 +191,7 @@ is self-contained and portable, and it opens as an Obsidian vault:
 
 ```
 notes/<key>.md            one note per paper: front matter, #tags, [[links]], your notes
+                          (Papyrus writes these: see below)
 pdfs/<key>.pdf
 inbox/                    drop PDFs here: they are added, then removed from the inbox (one that
                           could not be added stays)
@@ -205,6 +202,13 @@ comparisons/<a>-vs-<b>.md saved comparisons
                           of changes that a home base's devices sync from
 .papyrus/ui.json          where you left off (paper, tab, scroll, PDF page)
 ```
+
+**Write your notes in Papyrus, not in these files.** Papyrus writes a paper's note again whenever the
+paper changes, and anything typed into the file elsewhere, in Obsidian for example, is lost. Notes
+of your own in other files are left alone, and can link to papers with `[[key]]`.
+
+If `config.json` has a mistake in it, Papyrus says where and doesn't open the library, rather than
+starting with other settings.
 
 To move a library to another computer, export it and import it there. Syncing the folder
 itself with iCloud Drive or Dropbox is not a good idea: a sync service can corrupt the SQLite
@@ -239,7 +243,7 @@ The palette shows each command's key, and if nothing matches it asks the library
 | Go to: G, then | |
 |---|---|
 | A / S | All papers / Starred |
-| N / Q | New papers / Claude's queue |
+| N / Q | Following (new papers) / Reading queue |
 | W / U / P | Needs attention / Not read yet / Needs PDF |
 | T / R / D | To read / Reading / Read |
 | K / C / , | Ask / Compare / Settings |
@@ -261,14 +265,53 @@ The palette shows each command's key, and if nothing matches it asks the library
 | H | Highlight the selected PDF text (PDF tab) |
 | ⌘⌫ | Remove from the library (you can undo it) |
 
-On **New papers**, J and K move through the list, A or Enter adds the paper, X dismisses it and
-O opens it in the browser. In **Claude's queue**, P pauses or resumes.
+On **Following**, J and K move through the list, A or Enter adds the paper, X dismisses it and
+O opens it in the browser. In the **Reading queue**, P pauses or resumes.
 
-## Headless checks
+## From the terminal
 
 ```sh
-cargo test -p papyrus-core
+papyrus-cli find attention is all you need   # look a paper up by its title
+papyrus-cli add 10.1186/s13059-014-0550-8 arXiv:1303.3997 ~/paper.pdf
+```
+
+| | |
+|---|---|
+| `add <doi, arXiv id, link or PDF>…` | Add and read papers |
+| `list`, `show <key>`, `tags` | The papers, one's note, the tags in use |
+| `search <words>`, `ask <question>` | Search the full text; ask the library |
+| `read [key…]`, `retry <key>` | Read imported papers; try one again |
+| `reread <key> [model] [effort]` | Read again from the saved text |
+| `mark <key> to-read\|reading\|read\|none` | Set the reading status |
+| `refs <key>`, `bib [key…]` | A paper's references; BibTeX |
+| `compare <key> <key>… [-- focus]` | Compare papers |
+| `import <folder or file>` | PDFs in a folder, or a `.papyrus`, `.bib` or `.ris` file |
+| `export <file.papyrus> [key…] [--papers-only]` | Export the library, or some papers |
+| `feed add <words>`, `feed subject <name>`, `feed check`, `feed list` | Followed topics |
+| `figures <key>…`, `notes` | Cut the figures again; write every note again |
+| `sync`, `backup <folder>`, `serve` | See [Home base](#home-base) |
+
+## Working on Papyrus
+
+```sh
+cargo run --release -p papyrus     # the app
+cargo test --workspace             # every test
+```
+
+`apps/desktop` is the app, for macOS and iOS; `crates/core` the library, reading and sync;
+`crates/server` the home base; `crates/cli` the terminal program. The icon is
+`apps/desktop/assets/icon/Papyrus.icon`; `build.sh` there makes the files the Mac app needs, and
+`render.js` is the 3D model it was drawn from.
+
+Screens can be drawn without a window:
+
+```sh
 target/debug/papyrus --list-scenes
 target/debug/papyrus --snap out.png --scene methods --settle --theme dark
 target/debug/papyrus --snap pdf.png --scene pdf --realtime --at 4
 ```
+
+## Licence
+
+[MIT](LICENSE). The OpenMono Nerd font in `apps/desktop/assets/fonts` has its own licence, the SIL
+Open Font License (`OFL.txt` beside it).

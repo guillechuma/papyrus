@@ -497,7 +497,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     .items_center()
                     .child(
                         TextInput::new(&s.feed_query)
-                            .placeholder(if s.feed_subject.is_some() { "Optional words to narrow it, e.g. single cell" } else { "Follow a topic, e.g. spatial transcriptomics deconvolution" })
+                            .placeholder(if s.feed_subject.is_some() { "Optional words to narrow it, e.g. single cell" } else { "A topic to follow, e.g. spatial transcriptomics" })
                             .on_edit(|s: &mut App| &mut s.feed_query)
                             .on_submit(|s: &mut App, _: &mut Tx| {
                                 let q = s.feed_query.text.clone();
@@ -515,7 +515,16 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     .build(k)
                     .key("feed-follow")),
             )
-            .child(sources.child(menu.build(k, layer))),
+            .child(sources.child(menu.build(k, layer)))
+            .child(
+                row().w_full().gap(6.0).flex_wrap().items_center().child(text("Looking for one paper?").font(k.ty.small).color(c.text_muted)).child(
+                    text("Add it by its title").font(k.ty.small_medium).color(c.text_accent).role("button").focusable(true).on_press(|s: &mut App, tx: &mut Tx| {
+                        s.go(Page::Library);
+                        s.add_open = true;
+                        tx.focus("add-input", true);
+                    }).key("feed-to-add"),
+                ),
+            ),
     );
 
     // Suggestions: the library's main tags not followed yet.
@@ -625,7 +634,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         let words = topic.map(|f| crate::theme::terms(&f.query)).unwrap_or_default();
         body = body.child(crate::theme::mark(card, &words, k).key(format!("item-{iid}")));
     }
-    page(s, "New papers", "Recent papers on the topics you follow. Add what's worth reading.", body, k)
+    page(s, "Following", "New papers on the topics you follow. Add what's worth reading.", body, k)
 }
 
 /// The latest comparison.
@@ -742,7 +751,22 @@ pub fn queue(s: &App, k: &Kit) -> El {
 
     // Pause or go on.
     let pending = q.waiting.len() + usize::from(q.running.is_some());
-    if pending > 0 || q.paused {
+    if let Some(why) = q.held.as_ref().filter(|_| !q.paused && q.running.is_none() && pending > 0) {
+        let n = q.waiting.len();
+        let papers = if n == 1 { "One paper waits".to_string() } else { format!("{n} papers wait") };
+        body = body.child(
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(Callout::warning().title(why.clone()).description(format!("{papers}, and nothing is lost. Papyrus tries again every {} minutes and goes on by itself once it can.", papyrus_core::queue::HELD_FOR.as_secs() / 60)).build(k))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(small(format!("{}  Try now", g::REFRESH), ButtonVariant::Outline).on_press(|s: &mut App| s.send(Cmd::Pause(false))).build(k).key("queue-try"))
+                        .child(small(format!("{}  Pause", g::PAUSE), ButtonVariant::Ghost).on_press(|s: &mut App| s.send(Cmd::Pause(true))).build(k).key("queue-pause")),
+                ),
+        );
+    } else if pending > 0 || q.paused {
         let what = match (q.running.is_some(), q.waiting.len()) {
             (true, 0) => "Reading one paper.".to_string(),
             (true, n) => format!("Reading one paper, {n} waiting."),

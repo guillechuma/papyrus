@@ -63,7 +63,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("g a", "All papers"),
             ("g s", "Starred"),
-            ("g n", "New papers"),
+            ("g n", "Following"),
             ("g q", "Reading queue"),
             ("g w", "Needs attention"),
             ("g u", "Not read yet"),
@@ -101,7 +101,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "New papers",
+        "Following",
         &[("j k or ↓ ↑", "Next or previous paper"), ("a or Enter", "Add it to the library"), ("x", "Dismiss it"), ("o", "Open it in the browser")],
     ),
     ("Reading queue", &[("p", "Pause or resume")]),
@@ -174,7 +174,7 @@ fn everything(s: &App) -> Vec<Item> {
     v.extend([
         item("All papers", "Go to", Act::Filter(Filter::All)),
         item("Starred", "Go to", Act::Filter(Filter::Starred)),
-        item("New papers", "Go to", Act::Page(Page::Feed)),
+        item("Following", "Go to", Act::Page(Page::Feed)),
         item("Reading queue", "Go to", Act::Page(Page::Queue)),
         item("Needs attention", "Go to", Act::Filter(Filter::Attention)),
         item("Not read yet", "Go to", Act::Filter(Filter::Unread)),
@@ -214,9 +214,9 @@ fn everything(s: &App) -> Vec<Item> {
     v.push(item("Add a paper", "Library", Act::Add));
     v.push(item("Search the library", "Library", Act::Search));
     if !s.snap.feeds.is_empty() {
-        v.push(item("Check for new papers now", "New papers", Act::CheckFeeds));
+        v.push(item("Check for new papers now", "Following", Act::CheckFeeds));
         if s.unseen_feed_items() > 0 {
-            v.push(item("Mark all new papers seen", "New papers", Act::FeedsSeen));
+            v.push(item("Mark all new papers seen", "Following", Act::FeedsSeen));
         }
     }
     let paused = s.queue().paused;
@@ -406,6 +406,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
         Act::Add => {
             s.page = Page::Library;
             s.reading = false;
+            s.add_open = true;
             tx.focus("add-input", true);
         }
         Act::Search => {
@@ -582,6 +583,8 @@ fn back(s: &mut App) -> bool {
         s.collection_menu = false;
     } else if s.reading {
         s.set_reading(false);
+    } else if s.find.is_some() {
+        s.close_find();
     } else if !s.search.text.is_empty() {
         crate::ui::list::clear_search(s);
     } else if s.page == Page::Feed && s.feed_at.is_some() {

@@ -247,6 +247,9 @@ impl Op {
 #[serde(default)]
 pub struct QueueState {
     pub paused: bool,
+    /// Why reading waits for a usage limit to reset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
     pub reading: Option<QueueEntry>,
     /// In the order they will be read.
     pub waiting: Vec<QueueEntry>,
@@ -603,6 +606,7 @@ impl Library {
         let entry = |id: i64| self.db.paper(id).ok().map(|p| QueueEntry { key: p.key.clone(), title: p.display_title().to_string(), ..QueueEntry::default() });
         QueueState {
             paused: view.paused,
+            held: view.held.clone(),
             reading: view.running.as_ref().and_then(|r| Some(QueueEntry { model: r.model.clone(), effort: r.effort.clone(), seconds: r.started.elapsed().as_secs(), ..entry(r.id)? })),
             waiting: view.waiting.iter().filter_map(|id| entry(*id)).collect(),
             done: view.done.iter().filter_map(|d| Some(QueueEntry { model: d.model.clone(), effort: d.effort.clone(), seconds: d.took.as_secs(), outcome: Some(d.outcome), ..entry(d.id)? })).collect(),
@@ -615,6 +619,7 @@ impl Library {
         let now = Instant::now();
         View {
             paused: q.paused,
+            held: q.held.clone(),
             running: q.reading.as_ref().and_then(|e| {
                 let started = now.checked_sub(Duration::from_secs(e.seconds)).unwrap_or(now);
                 Some(Running { id: id(e)?, started, model: e.model.clone(), effort: e.effort.clone() })

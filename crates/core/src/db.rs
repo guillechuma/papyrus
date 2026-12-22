@@ -1187,12 +1187,14 @@ impl Db {
 
     pub fn delete_feed(&self, id: i64) -> Result<()> {
         self.conn.execute("DELETE FROM feeds WHERE id=?1", [id])?;
+        self.conn.execute("DELETE FROM sync_meta WHERE key=?1", [crate::library::feed_tried(id)])?;
         Ok(())
     }
 
     /// Have every topic looked at again at the next check.
     pub fn set_feeds_due(&self) -> Result<()> {
         self.conn.execute("UPDATE feeds SET checked_at=NULL", [])?;
+        self.conn.execute("DELETE FROM sync_meta WHERE key LIKE 'feed_tried:%'", [])?;
         Ok(())
     }
 
