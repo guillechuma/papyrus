@@ -28,11 +28,13 @@
     <true/>
     <key>UIApplicationSupportsIndirectInputEvents</key>
     <true/>
-    <!-- Rune's bundler makes these sizes from icon.png. -->
+    <!-- Rune's bundler makes these sizes from icon.png; newer iOS uses Papyrus.icon, by name. -->
     <key>CFBundleIcons</key>
     <dict>
         <key>CFBundlePrimaryIcon</key>
         <dict>
+            <key>CFBundleIconName</key>
+            <string>Papyrus</string>
             <key>CFBundleIconFiles</key>
             <array>
                 <string>AppIcon60x60</string>
@@ -43,6 +45,8 @@
     <dict>
         <key>CFBundlePrimaryIcon</key>
         <dict>
+            <key>CFBundleIconName</key>
+            <string>Papyrus</string>
             <key>CFBundleIconFiles</key>
             <array>
                 <string>AppIcon60x60</string>

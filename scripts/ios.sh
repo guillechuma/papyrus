@@ -44,5 +44,30 @@ IPHONEOS_DEPLOYMENT_TARGET=$min cargo build "${flags[@]}"
 args=(-p papyrus --name Papyrus --bundle-id "$bundle" --version "$version" --deployment-target "$min" --target "$mode"
   --binary "target/$target/$profile/papyrus" --info-plist "$out/Info.plist" --out "$out/$mode")
 [ -f apps/desktop/ios/icon.png ] && args+=(--icon apps/desktop/ios/icon.png)
-[ "$install" = 1 ] && args+=(--install)
 "$rune/scripts/ios-app" "${args[@]}" ${extra[@]+"${extra[@]}"}
+
+# The layered icon follows the light or dark setting. Rune's bundler doesn't know the format, so
+# it goes in afterwards, and the app is signed again as the bundler signed it.
+app="$out/$mode/Papyrus.app"
+platform=iphonesimulator sign=-
+if [ "$mode" = device ]; then
+  platform=iphoneos sign=
+  for ((i = 0; i < ${#extra[@]}; i++)); do
+    [ "${extra[i]}" = --sign ] && sign="${extra[i + 1]:-}"
+  done
+fi
+icon="$PWD/$out/icon" # actool wants whole paths
+mkdir -p "$icon"
+xcrun actool "$PWD/apps/desktop/assets/icon/Papyrus.icon" --compile "$icon" --platform "$platform" \
+  --minimum-deployment-target "$min" --target-device iphone --target-device ipad \
+  --app-icon Papyrus --output-partial-info-plist "$icon/icon.plist" >/dev/null
+cp "$icon/Assets.car" "$app/Assets.car"
+if [ -n "$sign" ]; then
+  codesign --force --sign "$sign" --preserve-metadata=identifier,entitlements,flags "$app"
+  codesign --verify --strict "$app"
+fi
+
+if [ "$install" = 1 ]; then
+  xcrun simctl install booted "$app"
+  xcrun simctl launch booted "$bundle"
+fi
