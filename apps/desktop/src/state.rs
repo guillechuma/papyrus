@@ -99,6 +99,10 @@ pub struct App {
     /// Papers waiting for Claude, shared with the worker.
     pub reading_queue: std::sync::Arc<crate::queue::Queue>,
     pub sidebar: PaneState,
+    /// The window's width, as last drawn.
+    pub width: std::cell::Cell<f32>,
+    /// While the window is too narrow for three panes: whether the sidebar was open before.
+    pub sidebar_was: Option<bool>,
     pub page: Page,
     pub filter: Filter,
     pub sort: Sort,
@@ -257,6 +261,8 @@ impl App {
             sent_at: f64::MIN,
             reading_queue: crate::queue::Queue::new(),
             sidebar: PaneState::new(248.0).range(200.0, 360.0),
+            width: std::cell::Cell::new(f32::INFINITY),
+            sidebar_was: None,
             page: Page::Library,
             filter: Filter::All,
             sort: Sort::Added,
@@ -658,6 +664,24 @@ impl App {
     /// Who reads papers, as people see it in a sentence: "Claude", "pi".
     pub fn reader(&self) -> &'static str {
         self.reading_harness().name()
+    }
+
+    /// Called when the window's width changes: one too narrow for three panes puts the sidebar away, and brings
+    /// it back once it is wide again. It can still be opened by hand meanwhile.
+    pub fn keep_sidebar(&mut self, width: f32) {
+        const THREE_PANES: f32 = 1300.0;
+        let narrow = width < THREE_PANES;
+        match (narrow, self.sidebar_was) {
+            (true, None) => {
+                self.sidebar_was = Some(self.sidebar.is_open());
+                self.sidebar.set_open(false);
+            }
+            (false, Some(open)) => {
+                self.sidebar_was = None;
+                self.sidebar.set_open(open || self.sidebar.is_open());
+            }
+            _ => {}
+        }
     }
 
     /// What edits a paper opens under its title, which the PDF has no room for.
@@ -1207,6 +1231,28 @@ mod tests {
         s.save_notes();
         let sent: Vec<_> = cmds.try_iter().filter_map(|c| if let Cmd::SaveNotes(id, text, base) = c { Some((id, text, base)) } else { None }).collect();
         assert_eq!(sent, [(2, "typing".into(), "".into())]);
+    }
+
+    #[test]
+    fn a_narrow_window_puts_the_sidebar_away_and_back() {
+        let (mut s, _evs, _cmds) = app(vec![]);
+        assert!(s.sidebar.is_open());
+        s.keep_sidebar(1360.0);
+        assert!(s.sidebar.is_open());
+        s.keep_sidebar(900.0);
+        assert!(!s.sidebar.is_open());
+        s.sidebar.toggle();
+        s.keep_sidebar(950.0);
+        assert!(s.sidebar.is_open(), "opened by hand, it stays");
+        s.sidebar.toggle();
+        s.keep_sidebar(1300.0);
+        assert!(s.sidebar.is_open());
+
+        // Closed before, closed after.
+        s.sidebar.toggle();
+        s.keep_sidebar(900.0);
+        s.keep_sidebar(1300.0);
+        assert!(!s.sidebar.is_open());
     }
 
     #[test]

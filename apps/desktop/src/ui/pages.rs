@@ -1,7 +1,7 @@
 //! Full-width pages: ask the library, new papers, a comparison, tags, settings.
 
 use crate::state::{App, Filter, Page};
-use crate::theme::{ago, chip, g, gbtn, icon, style};
+use crate::theme::{GLYPH, GLYPH_SMALL, glyph, ago, chip, g, gbtn, icon};
 use crate::ui::detail::{markdown, wikilinks, wikilinks_short};
 use crate::ui::list::el_spacer;
 use crate::worker::Cmd;
@@ -15,17 +15,17 @@ fn page(s: &App, title: &str, subtitle: &str, body: El, k: &Kit) -> El {
     let compact = s.compact.get();
     let mut head = col().gap(6.0);
     if !compact {
-        head = head.child(text(title.to_owned()).font(style(k.ty.body_medium, 22.0, 650.0)).color(k.c.text_strong));
+        head = head.child(text(title.to_owned()).font(crate::theme::title(k)).color(k.c.text_strong));
     }
     col().grow(1.0).h_full().min_h(0.0).child(
         col().key("page-scroll").w_full().grow(1.0).min_h(0.0).items_center().scroll(ScrollSpec::default()).child(
             col()
                 .w_full()
                 .max_w(820.0)
-                .px(if compact { 18.0 } else { 36.0 })
-                .pt(if compact { 16.0 } else { 28.0 })
+                .px(if compact { 16.0 } else { 32.0 })
+                .pt(if compact { 16.0 } else { 24.0 })
                 .pb(40.0)
-                .gap(18.0)
+                .gap(16.0)
                 .child(head.child(text(subtitle.to_owned()).font(k.ty.ui).color(k.c.text_muted).wrap()))
                 .child(body),
         ),
@@ -44,7 +44,7 @@ pub fn ask(s: &App, k: &Kit) -> El {
     let ready = s.snap.papers.iter().filter(|p| p.status == papyrus_core::Status::Ready).count();
     let mut thread = col().w_full().gap(16.0);
     if s.qa.is_empty() {
-        let mut ex = col().gap(6.0).child(text("Try asking").font(k.ty.small_medium).color(c.text_faint));
+        let mut ex = col().gap(6.0).child(crate::theme::heading("Try asking", k));
         for (i, e) in EXAMPLES.iter().enumerate() {
             ex = ex.child(
                 row()
@@ -60,7 +60,7 @@ pub fn ask(s: &App, k: &Kit) -> El {
                         s.question = TextEdit::new(EXAMPLES[i]);
                         tx.focus("ask-input", false);
                     })
-                    .child(icon(g::COMMENTS, 11.0, c.icon_faint, k))
+                    .child(icon(g::COMMENTS, GLYPH_SMALL, c.icon_faint, k))
                     .child(text(*e).font(k.ty.ui).color(c.text_muted).wrap().shrink())
                     .key(format!("example-{i}")),
             );
@@ -74,15 +74,8 @@ pub fn ask(s: &App, k: &Kit) -> El {
             Some(Err(e)) => Callout::danger().title("Couldn't answer").description(e.clone()).build(k),
         };
         thread = thread.child(
-            col()
-                .w_full()
-                .gap(12.0)
-                .px(18.0)
-                .py(16.0)
-                .radius(k.radius.lg)
-                .fill(c.layer_01)
-                .border(1.0, c.border_weak)
-                .child(row().gap(10.0).child(icon(g::COMMENTS, 12.0, c.text_accent, k)).child(text(qa.question.clone()).font(k.ty.ui_medium).color(c.text_base).wrap().shrink().selectable(true)))
+            crate::theme::card(col(), k)
+                .child(row().gap(10.0).child(icon(g::COMMENTS, GLYPH, c.text_accent, k)).child(text(qa.question.clone()).font(k.ty.ui_medium).color(c.text_base).wrap().shrink().selectable(true)))
                 .child(answer)
                 .key(format!("qa-{}", qa.id)),
         );
@@ -110,7 +103,7 @@ pub fn ask(s: &App, k: &Kit) -> El {
         if ready == 1 { "" } else { "s" },
         if k.touch_controls() { "open." } else { "click. Return sends, Shift+Return adds a line." }
     );
-    page(s, "Ask the library", &subtitle, col().w_full().gap(18.0).child(composer).child(thread), k)
+    page(s, "Ask the library", &subtitle, col().w_full().gap(16.0).child(composer).child(thread), k)
 }
 
 pub fn tags(s: &App, k: &Kit) -> El {
@@ -170,7 +163,7 @@ pub fn tags(s: &App, k: &Kit) -> El {
 /// Settings, in groups. Picks are saved at once and typed ones on leaving the field, but for the
 /// library folder and the home base, which have a button.
 pub fn settings(s: &App, k: &Kit) -> El {
-    let mut body = col().w_full().gap(30.0).child(reading_group(s, k)).child(home_base_group(s, k)).child(adding_group(s, k));
+    let mut body = col().w_full().gap(32.0).child(reading_group(s, k)).child(home_base_group(s, k)).child(adding_group(s, k));
     if !crate::phone::MOBILE {
         body = body.child(library_group(s, k));
     }
@@ -183,15 +176,21 @@ fn group(title: &str, fields: Vec<El>, k: &Kit) -> El {
     col()
         .w_full()
         .gap(10.0)
-        .child(text(title.to_owned()).font(style(k.ty.body_medium, 16.0, 650.0)).color(c.text_strong))
-        .child(col().w_full().gap(22.0).px(18.0).py(18.0).radius(k.radius.lg).border(1.0, c.border_weak).children(fields))
+        .child(crate::theme::heading(title, k))
+        .child(col().w_full().gap(24.0).px(16.0).py(16.0).radius(k.radius.lg).border(1.0, c.border_weak).children(fields))
         .key(format!("group-{title}"))
 }
 
 /// A setting: its name, its control, and what it does.
 fn field(label: &str, hint: &str, input: El, k: &Kit) -> El {
-    let el = col().w_full().gap(7.0).child(text(label.to_owned()).font(k.ty.ui_medium).color(k.c.text_base)).child(input);
+    let el = col().w_full().gap(8.0).child(text(label.to_owned()).font(k.ty.ui_medium).color(k.c.text_base)).child(input);
     if hint.is_empty() { el } else { el.child(text(hint.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap()) }
+}
+
+/// A checkbox and what it does, under its words.
+fn hinted(check: El, hint: &str, k: &Kit) -> El {
+    // A finger's checkbox is a tall row already.
+    col().w_full().gap(if k.touch_controls() { 0.0 } else { 4.0 }).child(check).child(text(hint.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap().pl(28.0))
 }
 
 /// A setting that is typed: saved with Enter, or on leaving it.
@@ -203,7 +202,7 @@ fn typed(edit: &TextEdit, of: fn(&mut App) -> &mut TextEdit, placeholder: &str, 
 pub fn model_picker(model: &str, key: &str, k: &Kit, pick: fn(&mut App, String)) -> El {
     let at = model_parts(model);
     let names: Vec<&str> = FAMILIES.iter().map(|f| f.name).collect();
-    let family = SegmentedControl::new(&names, at.as_ref().map(|(i, _)| *i)).fit().on_pick(move |s: &mut App, i, _: &mut Tx| pick(s, FAMILIES[i.min(FAMILIES.len() - 1)].alias.into())).build(k).key(format!("{key}-family"));
+    let family = SegmentedControl::new(&names, at.as_ref().map(|(i, _)| *i)).fit().on_pick(move |s: &mut App, i, _: &mut Tx| pick(s, FAMILIES[i.min(FAMILIES.len() - 1)].alias.into())).build(k).key(format!("{key}-family")).self_start();
     let out = col().gap(8.0).child(family);
     let Some((i, version)) = at else {
         return out.child(text(format!("Set to {}", model.trim())).font(k.ty.small).color(k.c.text_muted)).key(key.to_owned());
@@ -216,7 +215,7 @@ pub fn model_picker(model: &str, key: &str, k: &Kit, pick: fn(&mut App, String))
     labels.extend(other);
     let chosen = version.as_deref().map_or(Some(0), |v| labels.iter().position(|l| *l == v));
     let ids: Vec<String> = std::iter::once(f.alias.to_string()).chain(labels[1..].iter().map(|v| f.id(v))).collect();
-    out.child(SegmentedControl::new(&labels, chosen).fit().on_pick(move |s: &mut App, i, _: &mut Tx| pick(s, ids[i.min(ids.len() - 1)].clone())).build(k).key(format!("{key}-version"))).key(key.to_owned())
+    out.child(SegmentedControl::new(&labels, chosen).fit().on_pick(move |s: &mut App, i, _: &mut Tx| pick(s, ids[i.min(ids.len() - 1)].clone())).build(k).key(format!("{key}-version")).self_start()).key(key.to_owned())
 }
 
 /// The thinking levels; a phone has no room for "Medium".
@@ -263,7 +262,7 @@ fn reading_group(s: &App, k: &Kit) -> El {
         fields.push(field(
             "Reader",
             if harness == Harness::Pi { "pi reads with the models you are signed in to in pi. Papyrus can't keep pi to the library's own files: a PDF with hidden instructions could try to have it open others." } else { "Uses your own Claude login. Claude can open only the library's own files." },
-            SegmentedControl::new(&["Claude Code", "pi"], Harness::ALL.iter().position(|h| *h == harness)).fit().on_pick(|s: &mut App, i, _: &mut Tx| s.pick_harness(Harness::ALL[i.min(1)])).build(k).key("set-harness"),
+            SegmentedControl::new(&["Claude Code", "pi"], Harness::ALL.iter().position(|h| *h == harness)).fit().on_pick(|s: &mut App, i, _: &mut Tx| s.pick_harness(Harness::ALL[i.min(1)])).build(k).key("set-harness").self_start(),
             k,
         ));
     }
@@ -274,16 +273,17 @@ fn reading_group(s: &App, k: &Kit) -> El {
     });
     let effort = SegmentedControl::new(&effort_names(s), EFFORTS.iter().position(|e| *e == now.effort)).on_pick(|s: &mut App, i, _: &mut Tx| s.set_reading_to(|r| r.effort = EFFORTS[i.min(4)].into()));
     // Five levels need a phone's whole width.
-    let effort = if s.compact.get() { effort.width(None) } else { effort.fit() };
-    fields.push(field("Thinking", "Higher levels read more carefully, take longer and use more of your plan. Medium suits most papers.", effort.build(k).key("set-effort"), k));
-    fields.push(
+    let effort = if s.compact.get() { effort.width(None).build(k) } else { effort.fit().build(k).self_start() };
+    fields.push(field("Thinking", "Higher levels read more carefully, take longer and use more of your plan. Medium suits most papers.", effort.key("set-effort"), k));
+    fields.push(hinted(
         rune_kit::Checkbox::new(now.show_figures)
             .label(format!("Let {reader} look at the figures"))
-            .description("It then sees the plots, not only their captions. Takes longer and uses more of your plan.")
             .on_toggle(|s: &mut App| s.set_reading_to(|r| r.show_figures = !r.show_figures))
             .build(k)
             .key("set-show-figures"),
-    );
+        "It then sees the plots, not only their captions. Takes longer and uses more of your plan.",
+        k,
+    ));
     if !home {
         let (label, edit, of, key): (_, _, fn(&mut App) -> &mut TextEdit, _) = match harness {
             Harness::Claude => ("Claude Code program", &s.settings_claude, |s| &mut s.settings_claude, "set-claude"),
@@ -324,22 +324,23 @@ fn home_base_group(s: &App, k: &Kit) -> El {
             0,
             match &h.error {
                 Some(e) => Callout::warning().title(if h.reached { "The last sync failed" } else { "Can't reach the home base" }).description(format!("{e}\n{}. Papyrus keeps trying.", crate::home::synced(h))).build(k),
-                None if h.reached => line(icon(g::CHECK, 12.0, c.success.icon, k), format!("Connected, {papers} paper{}. {}.", if papers == 1 { "" } else { "s" }, crate::home::synced(h))),
+                None if h.reached => line(icon(g::CHECK, GLYPH, c.success.icon, k), format!("Connected, {papers} paper{}. {}.", if papers == 1 { "" } else { "s" }, crate::home::synced(h))),
                 None => line(Spinner::new().build(k), "Connecting…".into()),
             }
             .key("home-status"),
         );
-        fields.push(
+        fields.push(hinted(
             rune_kit::Checkbox::new(s.snap.config.keeps_all_files())
                 .label(if s.compact.get() { "Keep every PDF and figure" } else { "Keep every PDF and figure on this device" })
-                .description("When off, only those of papers you are reading, starred or added lately are kept, and the rest are fetched when you open them. Readings and notes are always here.")
                 .on_toggle(|s: &mut App| {
                     s.snap.config.keep_files = if s.snap.config.keeps_all_files() { "some" } else { "all" }.into();
                     s.save_settings();
                 })
                 .build(k)
                 .key("keep-files"),
-        );
+            "When off, only those of papers you are reading, starred or added lately are kept, and the rest are fetched when you open them. Readings and notes are always here.",
+            k,
+        ));
     }
     group("Home base", fields, k)
 }
@@ -418,9 +419,9 @@ fn library_group(s: &App, k: &Kit) -> El {
 fn moving_group(s: &App, k: &Kit) -> El {
     let n = s.snap.papers.len();
     let small = |label: String| Button::new(label).variant(ButtonVariant::Outline).control_size(ControlSize::Small);
+    let what = if s.compact.get() { "Notes, highlights, stars and reading status." } else { "Turn this off to share only the papers and their readings." };
     let personal = rune_kit::Checkbox::new(s.export_personal)
         .label(if s.compact.get() { "Include what is mine" } else { "Include my notes, highlights, stars and reading status" })
-        .description(if s.compact.get() { "Notes, highlights, stars and reading status." } else { "Turn this off to share only the papers and their readings." })
         .on_toggle(|s: &mut App| s.export_personal = !s.export_personal)
         .build(k)
         .key("export-personal");
@@ -440,7 +441,7 @@ fn moving_group(s: &App, k: &Kit) -> El {
         small(format!("{} Import…", g::UPLOAD)).on_press(|s: &mut App, tx: &mut Tx| s.import_dialog(tx)).build(k).key("import-file").self_start(),
         k,
     );
-    group("Export and import", vec![export, personal, import], k)
+    group("Export and import", vec![export, hinted(personal, what, k), import], k)
 }
 
 const SOURCES: [(&str, &str); 3] = [("arXiv", "arxiv"), ("bioRxiv / medRxiv", "preprints"), ("PubMed", "pubmed")];
@@ -542,7 +543,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             let label = if f.unseen > 0 { format!("{} {}  {}", g::RSS, f.query, f.unseen) } else { format!("{} {}", g::RSS, f.query) };
             let checked = f.checked_at.map(|t| format!("checked {}", ago(t))).unwrap_or_else(|| "not checked yet".into());
             let query = f.query.clone();
-            let x = text(g::TIMES).font(style(k.ty.ui, 9.0, 400.0)).color(c.text_faint).help("Stop following").role("button").label(format!("Stop following {}", f.query)).on_press(move |s: &mut App| {
+            let x = text(g::TIMES).font(glyph(GLYPH_SMALL, k)).color(c.text_faint).help("Stop following").role("button").label(format!("Stop following {}", f.query)).on_press(move |s: &mut App| {
                 s.remove(crate::undo::Undoable::Feed(id), format!("Stopped following “{query}”"));
                 if s.feed_only == Some(id) {
                     s.feed_only = None;
@@ -588,12 +589,12 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         let url = it.url.clone();
         // The one the keys act on (j/k, a, x, o) is outlined.
         let border = if s.feed_at == Some(iid) { (2.0, c.text_accent) } else if it.seen { (1.0, c.border_weak) } else { (1.0, c.border_base) };
-        let mut card = col().w_full().gap(6.0).px(16.0).py(14.0).radius(k.radius.md).fill(c.layer_01).border(border.0, border.1);
+        let mut card = crate::theme::card(col(), k).border(border.0, border.1);
         let mut head = row().w_full().gap(8.0);
         if !it.seen {
-            head = head.child(rune::el().w(7.0).h(7.0).radius(4.0).fill(c.text_accent).mt(6.0));
+            head = head.child(rune::el().w(7.0).h(7.0).radius(k.radius.sm).fill(c.text_accent).mt(6.0));
         }
-        head = head.child(text(it.title.clone()).font(style(k.ty.ui_medium, 13.5, 600.0)).color(c.text_base).wrap().selectable(true).shrink().grow(1.0));
+        head = head.child(text(it.title.clone()).font(crate::theme::item(k)).color(c.text_base).wrap().selectable(true).shrink().grow(1.0));
         card = card
             .child(head)
             .child(text(it.authors.clone()).font(k.ty.small).color(c.text_muted).truncate())
@@ -658,13 +659,8 @@ pub fn compare(s: &App, k: &Kit) -> El {
     match &run.result {
         None => {
             body = body.child(
-                row()
-                    .gap(10.0)
+                crate::theme::card(row(), k)
                     .items_center()
-                    .px(14.0)
-                    .py(12.0)
-                    .radius(k.radius.md)
-                    .fill(c.layer_01)
                     .child(Spinner::new().build(k))
                     .child(text(format!("{} is reading the {} papers and comparing them. This takes a minute or two.", s.reader(), run.ids.len())).font(k.ty.ui).color(c.text_muted).wrap().shrink()),
             );
@@ -719,11 +715,11 @@ pub fn queue(s: &App, k: &Kit) -> El {
             s.open_paper_from(id, Page::Queue);
         })
     };
-    let heading = |label: String| text(label).font(k.ty.small_medium).color(c.text_faint);
+    let heading = |label: String| crate::theme::heading(label, k);
     let small = |label: String, variant: ButtonVariant| Button::new(label).variant(variant).control_size(ControlSize::Small);
-    let card = || col().w_full().gap(8.0).px(16.0).py(14.0).radius(k.radius.lg).fill(c.layer_01).border(1.0, c.border_weak);
+    let card = || crate::theme::card(col(), k);
     let failed: Vec<&papyrus_core::Paper> = s.snap.papers.iter().filter(|p| p.status == papyrus_core::Status::Failed).collect();
-    let mut body = col().w_full().gap(22.0);
+    let mut body = col().w_full().gap(24.0);
 
     // The home base, while something is amiss or waits for it.
     if s.on_home_base() {
@@ -735,12 +731,12 @@ pub fn queue(s: &App, k: &Kit) -> El {
             const SHOWN: usize = 12;
             let mut rows = col().w_full().gap(4.0);
             for (i, line) in h.waiting.iter().take(SHOWN).enumerate() {
-                rows = rows.child(row().w_full().gap(10.0).px(10.0).items_center().child(icon(g::UPLOAD, 10.0, c.icon_faint, k)).child(text(line.clone()).font(k.ty.ui).color(c.text_muted).truncate().shrink()).key(format!("sending-{i}")));
+                rows = rows.child(row().w_full().gap(10.0).px(10.0).items_center().child(icon(g::UPLOAD, GLYPH_SMALL, c.icon_faint, k)).child(text(line.clone()).font(k.ty.ui).color(c.text_muted).truncate().shrink()).key(format!("sending-{i}")));
             }
             if h.waiting.len() > SHOWN {
                 rows = rows.child(text(format!("and {} more", h.waiting.len() - SHOWN)).font(k.ty.small).color(c.text_faint).px(10.0));
             }
-            body = body.child(col().w_full().gap(8.0).child(heading(format!("Waiting to be sent  {}", h.waiting.len()))).child(rows));
+            body = body.child(col().w_full().gap(8.0).child(heading(format!("Waiting to be sent ({})", h.waiting.len()))).child(rows));
         }
     }
 
@@ -775,7 +771,7 @@ pub fn queue(s: &App, k: &Kit) -> El {
                         .child(Spinner::new().build(k))
                         .child(
                             col()
-                                .gap(3.0)
+                                .gap(4.0)
                                 .shrink()
                                 .grow(1.0)
                                 .min_w(0.0)
@@ -813,7 +809,7 @@ pub fn queue(s: &App, k: &Kit) -> El {
             col()
                 .w_full()
                 .gap(8.0)
-                .child(row().w_full().items_center().child(heading(format!("Waiting  {}", q.waiting.len()))).child(el_spacer()).child(
+                .child(row().w_full().items_center().child(heading(format!("Waiting ({})", q.waiting.len()))).child(el_spacer()).child(
                     small("Don't read any of them".into(), ButtonVariant::Ghost).on_press(move |s: &mut App| s.send(Cmd::Unqueue(all.clone()))).build(k).key("queue-clear"),
                 ))
                 .child(rows)
@@ -834,12 +830,12 @@ pub fn queue(s: &App, k: &Kit) -> El {
                     .px(10.0)
                     .py(6.0)
                     .items_center()
-                    .child(icon(g::WARN, 11.0, c.danger.icon, k))
+                    .child(icon(g::WARN, GLYPH_SMALL, c.danger.icon, k))
                     .child(col().gap(2.0).shrink().grow(1.0).min_w(0.0).child(link(id, k.ty.ui)).child(text(why.lines().next().unwrap_or("").to_owned()).font(k.ty.small).color(c.text_muted).truncate()))
                     .child(small(format!("{}  Try again", g::REFRESH), ButtonVariant::Outline).on_press(move |s: &mut App| s.send(Cmd::Retry(id))).build(k).key(format!("retry-{id}"))),
             );
         }
-        body = body.child(col().w_full().gap(8.0).child(heading(format!("Couldn't read  {}", failed.len()))).child(rows));
+        body = body.child(col().w_full().gap(8.0).child(heading(format!("Couldn't read ({})", failed.len()))).child(rows));
     }
 
     // Done this session.
@@ -858,7 +854,7 @@ pub fn queue(s: &App, k: &Kit) -> El {
                     .gap(10.0)
                     .px(10.0)
                     .items_center()
-                    .child(icon(glyph, 10.0, color, k))
+                    .child(icon(glyph, GLYPH_SMALL, color, k))
                     .child(link(d.id, k.ty.ui).grow(1.0))
                     .child(text(format!("{what} in {} · {}, {}", duration(d.took), papyrus_core::agent::model_name(&d.model), d.effort)).font(k.ty.small).color(c.text_faint)),
             );

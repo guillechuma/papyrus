@@ -42,7 +42,7 @@ pub fn lightbox(s: &App, k: &Kit, window: (f32, f32), reduced_motion: bool, safe
     // the figure alone.
     let compact = s.compact.get();
     layer.push(rune::el().absolute(0.0, 0.0).w_full().h_full().fill(if compact { c.page } else { c.scrim }).key("lightbox-scrim"));
-    let image = rune::el().pixels(&f.pixels).fill(rune::Color::WHITE).radius(4.0).key(format!("lightbox-{i}"));
+    let image = rune::el().pixels(&f.pixels).fill(rune::Color::WHITE).radius(k.radius.sm).key(format!("lightbox-{i}"));
     let preview = Preview::new(|s: &mut App| &mut s.zoom, [w as f32, h as f32], image).label(f.figure.label.clone());
     // Beside the zoom buttons there is no room for the rest on a phone: it goes on top.
     let (preview, above) = if compact {

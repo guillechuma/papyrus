@@ -2,20 +2,20 @@
 
 use crate::keys::{self, Act, SHORTCUTS};
 use crate::state::App;
-use crate::theme::{g, icon, style};
+use crate::theme::{GLYPH, GLYPH_SMALL, g, icon, style};
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Dialog, Kit, TextInput};
 
 /// A key drawn as a keycap: "g a" is two caps.
 pub fn kbd(keys: &str, k: &Kit) -> El {
     let c = &k.c;
-    let mut r = row().gap(3.0).items_center();
+    let mut r = row().gap(4.0).items_center();
     for (i, part) in keys::shown(keys).split(" or ").enumerate() {
         if i > 0 {
             r = r.child(text("or").font(k.ty.small).color(c.text_faint));
         }
         for cap in part.split(' ').filter(|p| !p.is_empty()) {
-            r = r.child(text(cap.to_string()).font(style(k.ty.small, 11.0, 500.0)).color(c.text_muted).px(5.0).py(1.0).min_w(18.0).center().radius(4.0).fill(c.layer_02).border(1.0, c.border_weak));
+            r = r.child(text(cap.to_string()).font(style(k.ty.small, 11.0, 500.0)).color(c.text_muted).px(6.0).py(1.0).min_w(18.0).center().radius(k.radius.sm).fill(c.layer_02).border(1.0, c.border_weak));
         }
     }
     r
@@ -64,7 +64,7 @@ pub fn palette(s: &App, k: &Kit, layer: &mut Vec<El>) {
         })
         .build(k)
         .key("palette-input");
-    let mut list = col().w_full().gap(1.0);
+    let mut list = col().w_full().gap(2.0);
     let mut last_group = "";
     for (i, it) in items.iter().enumerate() {
         let on = i == at;
@@ -72,7 +72,7 @@ pub fn palette(s: &App, k: &Kit, layer: &mut Vec<El>) {
         // A heading where the commands' groups change, when nothing is typed.
         let group = if paper { "Papers" } else { it.detail.as_str() };
         if s.palette_query.text.trim().is_empty() && group != last_group {
-            list = list.child(text(group.to_string()).font(k.ty.small_medium).color(c.text_faint).px(10.0).pt(if i == 0 { 2.0 } else { 10.0 }).pb(3.0));
+            list = list.child(text(group.to_string()).font(k.ty.small_medium).color(c.text_faint).px(10.0).pt(if i == 0 { 2.0 } else { 10.0 }).pb(4.0));
             last_group = if paper { "Papers" } else { &it.detail };
         }
         let glyph = glyph(&it.act);
@@ -81,10 +81,10 @@ pub fn palette(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .gap(10.0)
             .items_center()
             .px(10.0)
-            .py(7.0)
+            .py(8.0)
             .radius(k.radius.md)
             .hover_fill(c.layer_01)
-            .child(icon(glyph, 11.0, if on { c.text_accent } else { c.text_faint }, k))
+            .child(icon(glyph, GLYPH_SMALL, if on { c.text_accent } else { c.text_faint }, k))
             .child(text(it.title.clone()).font(if on { k.ty.ui_medium } else { k.ty.ui }).color(c.text_base).truncate().shrink());
         if paper || !s.palette_query.text.trim().is_empty() {
             r = r.child(text(it.detail.clone()).font(k.ty.small).color(c.text_faint).truncate().shrink());
@@ -100,13 +100,13 @@ pub fn palette(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     let footer = row()
         .w_full()
-        .gap(14.0)
+        .gap(12.0)
         .items_center()
-        .child(row().gap(5.0).items_center().child(kbd("↑ ↓", k)).child(text("move").font(k.ty.small).color(c.text_faint)))
-        .child(row().gap(5.0).items_center().child(kbd("Enter", k)).child(text("open").font(k.ty.small).color(c.text_faint)))
-        .child(row().gap(5.0).items_center().child(kbd("Esc", k)).child(text("close").font(k.ty.small).color(c.text_faint)))
+        .child(row().gap(6.0).items_center().child(kbd("↑ ↓", k)).child(text("move").font(k.ty.small).color(c.text_faint)))
+        .child(row().gap(6.0).items_center().child(kbd("Enter", k)).child(text("open").font(k.ty.small).color(c.text_faint)))
+        .child(row().gap(6.0).items_center().child(kbd("Esc", k)).child(text("close").font(k.ty.small).color(c.text_faint)))
         .child(crate::ui::list::el_spacer())
-        .child(row().gap(5.0).items_center().child(kbd("?", k)).child(text("all keys").font(k.ty.small).color(c.text_faint)));
+        .child(row().gap(6.0).items_center().child(kbd("?", k)).child(text("all keys").font(k.ty.small).color(c.text_faint)));
     Dialog::new("palette", "Go to anything")
         .header(false)
         .width(640.0)
@@ -118,9 +118,9 @@ pub fn palette(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(
             col()
                 .w_full()
-                .child(row().w_full().gap(10.0).items_center().px(14.0).py(10.0).border_sides([0.0, 0.0, 1.0, 0.0], c.border_weak).child(icon(g::SEARCH, 13.0, c.text_faint, k)).child(input.grow(1.0)))
+                .child(row().w_full().gap(10.0).items_center().px(12.0).py(10.0).border_sides([0.0, 0.0, 1.0, 0.0], c.border_weak).child(icon(g::SEARCH, GLYPH, c.text_faint, k)).child(input.grow(1.0)))
                 .child(col().key("palette-list").w_full().h(420.0).px(6.0).py(6.0).scroll(ScrollSpec::default()).child(list))
-                .child(footer.px(14.0).py(8.0).border_sides([1.0, 0.0, 0.0, 0.0], c.border_weak)),
+                .child(footer.px(12.0).py(8.0).border_sides([1.0, 0.0, 0.0, 0.0], c.border_weak)),
         )
         .open(true)
         .build(k, layer);
@@ -174,7 +174,7 @@ pub fn help(s: &App, k: &Kit, layer: &mut Vec<El>) {
     // Three columns: what works anywhere (and on the other pages), where g goes, the paper.
     let mut cols: Vec<El> = (0..3).map(|_| col().gap(16.0).grow(1.0).flex_basis(0.0).min_w(0.0)).collect();
     for (i, (group, keys)) in SHORTCUTS.iter().enumerate() {
-        let mut g = col().w_full().gap(5.0).child(text(group.to_string()).font(k.ty.small_medium).color(c.text_faint).pb(2.0));
+        let mut g = col().w_full().gap(6.0).child(text(group.to_string()).font(k.ty.small_medium).color(c.text_faint).pb(2.0));
         for (key, what) in keys.iter() {
             g = g.child(row().w_full().gap(10.0).items_center().child(text(what.to_string()).font(k.ty.small).color(c.text_base).wrap().shrink().grow(1.0)).child(kbd(key, k)));
         }
@@ -185,7 +185,7 @@ pub fn help(s: &App, k: &Kit, layer: &mut Vec<El>) {
         };
         cols[at] = std::mem::replace(&mut cols[at], col()).child(g);
     }
-    let mut grid = row().w_full().gap(28.0).items_start().px(26.0).pt(4.0).pb(22.0);
+    let mut grid = row().w_full().gap(24.0).items_start().px(24.0).pt(4.0).pb(24.0);
     for c in cols {
         grid = grid.child(c);
     }
@@ -213,8 +213,8 @@ pub fn hint(s: &App, k: &Kit) -> El {
     let c = &k.c;
     if s.g_pending {
         let mut r = row().gap(8.0).items_center().child(text("Go to:").font(k.ty.small_medium).color(c.text_accent));
-        for (key, what) in [("a", "all"), ("s", "starred"), ("n", "new"), ("q", "queue"), ("u", "unread"), ("t", "to read"), ("d", "read"), ("k", "ask"), (",", "settings")] {
-            r = r.child(row().gap(3.0).items_center().child(kbd(key, k)).child(text(what).font(k.ty.small).color(c.text_muted)));
+        for (key, what) in [("a", "all"), ("s", "starred"), ("n", "new"), ("q", "queue"), ("w", "attention"), ("t", "to read"), ("d", "read"), ("k", "ask"), (",", "settings")] {
+            r = r.child(row().gap(4.0).items_center().child(kbd(key, k)).child(text(what).font(k.ty.small).color(c.text_muted)));
         }
         return r;
     }

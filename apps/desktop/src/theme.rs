@@ -143,6 +143,49 @@ pub fn style(base: TextStyle, size: f32, weight: f32) -> TextStyle {
     TextStyle { size, weight, line_height: (size * 1.35).round(), ..base }
 }
 
+// The text roles. Everything else is the kit's: `ui` for words, `small` for captions, and their
+// medium weights for the names of things.
+
+/// What a page or a paper is called.
+pub fn title(k: &Kit) -> TextStyle {
+    style(k.ty.body_medium, if k.touch_controls() { 20.0 } else { 22.0 }, 660.0)
+}
+
+/// The name of a section.
+pub fn section(k: &Kit) -> TextStyle {
+    style(k.ty.ui_medium, 15.0, 650.0)
+}
+
+/// A paper's title where papers are listed.
+pub fn item(k: &Kit) -> TextStyle {
+    style(k.ty.ui_medium, 13.0, 600.0)
+}
+
+/// A paper in one sentence: read first, so larger than the text.
+pub fn lead(k: &Kit) -> TextStyle {
+    style(k.ty.body, 15.0, 500.0)
+}
+
+/// Glyphs come in three sizes: beside small words, beside or as a control, and alone on an
+/// empty page.
+pub const GLYPH_SMALL: f32 = 10.0;
+pub const GLYPH: f32 = 12.0;
+pub const GLYPH_LARGE: f32 = 28.0;
+
+pub fn glyph(size: f32, k: &Kit) -> TextStyle {
+    style(k.ty.ui, size, 400.0)
+}
+
+/// A section's heading.
+pub fn heading(words: impl Into<String>, k: &Kit) -> El {
+    text(words.into()).font(section(k)).color(k.c.text_strong)
+}
+
+/// The sheet that sets something apart, laid out by `el` (a row or a column).
+pub fn card(el: El, k: &Kit) -> El {
+    el.w_full().gap(8.0).px(16.0).py(16.0).radius(k.radius.lg).fill(k.c.layer_01).border(1.0, k.c.border_weak)
+}
+
 /// An icon glyph in a fixed square so rows line up.
 pub fn icon(glyph: &str, size: f32, color: Color, k: &Kit) -> El {
     row().size(size + 4.0, size + 4.0).center().child(text(glyph.to_owned()).font(style(k.ty.ui, size, 400.0)).color(color))

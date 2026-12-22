@@ -1,13 +1,16 @@
 //! The middle column: add a paper, search, and the list of papers.
 
 use crate::state::{App, Filter, Page, Sort};
-use crate::theme::{citation, g, gbtn, icon, read_glyph, status_look, style};
+use crate::theme::{GLYPH, GLYPH_LARGE, GLYPH_SMALL, glyph, citation, g, gbtn, icon, read_glyph, status_look};
 use papyrus_core::{Paper, ReadState, Status};
 use rune_kit::{Combobox, ComboboxOption};
 use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
-pub const WIDTH: f32 = 390.0;
+/// The list gives way to the paper in a narrow window.
+fn width(s: &App) -> f32 {
+    (s.width.get() * 0.34).clamp(310.0, 390.0)
+}
 
 fn add_bar(s: &App, k: &Kit) -> El {
     let submit = |s: &mut App, tx: &mut Tx| {
@@ -63,18 +66,18 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
     let id = p.id;
     let picking = s.compare_mode;
     let picked = s.compare_sel.contains(&p.id);
-    let title = text(p.display_title().to_owned()).font(style(k.ty.ui_medium, 13.0, 600.0)).color(c.text_base).wrap().max_lines(2);
+    let title = text(p.display_title().to_owned()).font(crate::theme::item(k)).color(c.text_base).wrap().max_lines(2);
     let mut top = row().w_full().gap(6.0);
     if picking {
-        top = top.child(text(if picked { g::CHECK_SQUARE } else { g::SQUARE_O }).font(style(k.ty.ui, 13.0, 400.0)).color(if picked { c.text_accent } else { c.icon_muted }).mt(1.0));
+        top = top.child(text(if picked { g::CHECK_SQUARE } else { g::SQUARE_O }).font(glyph(GLYPH, k)).color(if picked { c.text_accent } else { c.icon_muted }).mt(1.0));
     }
     top = top.child(col().grow(1.0).shrink().child(title));
     if p.starred {
-        top = top.child(text(g::STAR).font(style(k.ty.ui, 11.0, 400.0)).color(c.text_accent));
+        top = top.child(text(g::STAR).font(glyph(GLYPH_SMALL, k)).color(c.text_accent));
     }
     // Reading and read are worth a glance; "to read" is the default and would be noise.
     if matches!(p.read_state, ReadState::Reading | ReadState::Read) {
-        top = top.child(text(read_glyph(p.read_state)).font(style(k.ty.ui, 11.0, 400.0)).color(if p.read_state == ReadState::Reading { c.text_accent } else { c.icon_faint }).help(p.read_state.label()));
+        top = top.child(text(read_glyph(p.read_state)).font(glyph(GLYPH_SMALL, k)).color(if p.read_state == ReadState::Reading { c.text_accent } else { c.icon_faint }).help(p.read_state.label()));
     }
     // Faint ink is too faint on the selected row's fill.
     let quiet = if picked || selected && !picking { c.text_muted } else { c.text_faint };
@@ -82,7 +85,7 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
     if p.status != Status::Ready {
         let (color, glyph) = status_look(p.status, k);
         let label = if p.status.busy() { s.progress_line(p) } else { p.status.label().to_string() };
-        foot = foot.child(icon(glyph, 10.0, color, k)).child(text(label).font(k.ty.small).color(color).truncate().shrink());
+        foot = foot.child(icon(glyph, GLYPH_SMALL, color, k)).child(text(label).font(k.ty.small).color(color).truncate().shrink());
     } else {
         // Tags as plain words: the list is for scanning titles, not for chrome.
         let shown: Vec<String> = p.tags.iter().take(3).map(|t| format!("#{t}")).collect();
@@ -96,7 +99,7 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         .w_full()
         .px(12.0)
         .py(10.0)
-        .gap(3.0)
+        .gap(4.0)
         .radius(k.radius.sm)
         .fill(if selected && !picking || picked { crate::theme::selected(k) } else { rune::Color::TRANSPARENT })
         .hover_fill(if selected && !picking || picked { crate::theme::selected(k) } else { c.hover })
@@ -140,7 +143,7 @@ fn empty(s: &App, k: &Kit) -> El {
         .px(24.0)
         .gap(8.0)
         .items_center()
-        .child(text(g::SCROLL).font(style(k.ty.ui, 28.0, 400.0)).color(k.c.text_faint))
+        .child(text(g::SCROLL).font(glyph(GLYPH_LARGE, k)).color(k.c.text_faint))
         .child(text(title).font(k.ty.ui_medium).color(k.c.text_muted))
         .child(text(hint).font(k.ty.small).color(k.c.text_faint).wrap().align(rune::Align::Center))
 }
@@ -197,10 +200,10 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .items_center()
         .px(6.0)
         .h(if k.touch_controls() { 44.0 } else { 21.0 })
-        .radius(4.0)
+        .radius(k.radius.sm)
         .hover_fill(c.layer_01)
         .child(text(label).font(k.ty.small).color(c.text_faint))
-        .child(text(g::SORT).font(style(k.ty.small, 9.0, 400.0)).color(c.text_faint))
+        .child(text(g::SORT).font(glyph(GLYPH_SMALL, k)).color(c.text_faint))
         .role("button")
         .help("Change the order: date added, year, title")
         .on_press(move |s: &mut App| s.sort = next)
@@ -210,7 +213,7 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .items_center()
         .gap(if s.compact.get() { 2.0 } else { 4.0 })
         // On a phone the bar above names the list.
-        .children((!s.compact.get()).then(|| text(s.filter_title()).font(style(k.ty.ui_medium, 15.0, 650.0)).color(c.text_base).truncate().shrink()))
+        .children((!s.compact.get()).then(|| text(s.filter_title()).font(crate::theme::section(k)).color(c.text_base).truncate().shrink()))
         .child(text(if s.compact.get() { format!("{} paper{}", papers.len(), if papers.len() == 1 { "" } else { "s" }) } else { papers.len().to_string() }).font(k.ty.small).color(c.text_faint))
         // A filter the sidebar has no row for is cleared here.
         .children(matches!(s.filter, Filter::Tag(_) | Filter::Reading(ReadState::Read) | Filter::NeedsPdf | Filter::Unread).then(|| gbtn(g::TIMES, "Show all papers", k).on_press(|s: &mut App| s.set_filter(Filter::All)).key("filter-clear")))
@@ -267,11 +270,11 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let compact = s.compact.get();
     let pane = col().key("list-pane").h_full().min_h(0.0);
     // A phone's list fills it, and adding is behind the bar's + once there are papers.
-    let pane = if compact { pane.w_full() } else { pane.w(WIDTH).border_sides([0.0, 1.0, 0.0, 0.0], c.border_weak) };
+    let pane = if compact { pane.w_full() } else { pane.w(width(s)).border_sides([0.0, 1.0, 0.0, 0.0], c.border_weak) };
     let adding = !compact || s.add_open || s.snap.papers.is_empty();
     let mut pane = pane
-        .child(col().w_full().px(14.0).pt(14.0).pb(10.0).gap(10.0).children(adding.then(|| add_bar(s, k))).child(search_bar(s, k)).child(heading))
-        .child(col().key("paper-list").w_full().grow(1.0).min_h(0.0).px(8.0).pb(12.0).scroll(ScrollSpec::default()).child(rows));
+        .child(col().w_full().px(12.0).pt(12.0).pb(10.0).gap(10.0).children(adding.then(|| add_bar(s, k))).child(search_bar(s, k)).child(heading))
+        .child(col().key("paper-list").w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).scroll(ScrollSpec::default()).child(rows));
     if s.compare_mode {
         pane = pane.child(compare_bar(s, k));
     }
@@ -290,12 +293,12 @@ fn compare_bar(s: &App, k: &Kit) -> El {
     col()
         .key("compare-bar")
         .w_full()
-        .px(14.0)
+        .px(12.0)
         .py(10.0)
         .gap(8.0)
         .fill(c.layer_01)
         .border_sides([1.0, 0.0, 0.0, 0.0], c.border_weak)
-        .child(row().w_full().gap(8.0).items_center().child(icon(g::COLUMNS, 12.0, c.text_accent, k)).child(text(hint).font(k.ty.ui_medium).color(c.text_base).truncate().shrink()))
+        .child(row().w_full().gap(8.0).items_center().child(icon(g::COLUMNS, GLYPH, c.text_accent, k)).child(text(hint).font(k.ty.ui_medium).color(c.text_base).truncate().shrink()))
         .child(
             TextInput::new(&s.compare_focus)
                 .placeholder("Focus (optional), e.g. small sample sizes")

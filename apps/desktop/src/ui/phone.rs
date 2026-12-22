@@ -3,7 +3,7 @@
 
 use crate::phone::{MOBILE, Screen};
 use crate::state::{App, Page};
-use crate::theme::{g, icon, style};
+use crate::theme::{GLYPH, g, icon};
 use crate::ui::{detail, list, palette, sidebar};
 use crate::worker::Cmd;
 use papyrus_core::Status;
@@ -87,7 +87,7 @@ fn menu(s: &App, k: &Kit) -> El {
                 .role("button")
                 .label("Sync now")
                 .on_press(|s: &mut App| s.send(Cmd::SyncNow))
-                .child(icon(glyph, 12.0, if wrong { c.warning.icon } else { c.icon_muted }, k))
+                .child(icon(glyph, GLYPH, if wrong { c.warning.icon } else { c.icon_muted }, k))
                 .child(text(line).font(k.ty.ui).color(if wrong { c.text_base } else { c.text_muted }).truncate().shrink())
                 .child(list::el_spacer())
                 .child(text(crate::home::synced(&s.home)).font(k.ty.small).color(c.text_faint))
@@ -101,7 +101,7 @@ fn menu(s: &App, k: &Kit) -> El {
 fn strip(s: &App, k: &Kit) -> Option<El> {
     let c = &k.c;
     let line = |glyph: &str, color, words: String| {
-        row().w_full().min_h(44.0).py(8.0).gap(8.0).items_center().fill(c.bg_base).border_sides([1.0, 0.0, 0.0, 0.0], c.border_weak).key("strip").child(icon(glyph, 12.0, color, k)).child(
+        row().w_full().min_h(44.0).py(8.0).gap(8.0).items_center().fill(c.bg_base).border_sides([1.0, 0.0, 0.0, 0.0], c.border_weak).key("strip").child(icon(glyph, GLYPH, color, k)).child(
             text(words).font(k.ty.ui).color(c.text_base).wrap().max_lines(2).shrink().grow(1.0),
         )
     };
@@ -146,8 +146,8 @@ pub fn connect(s: &App, cx: &mut Cx<App>, k: &Kit) -> El {
     let card = col()
         .w_full()
         .max_w(520.0)
-        .gap(18.0)
-        .child(text("Connect to your home base").font(style(k.ty.body_medium, 22.0, 680.0)).color(c.text_strong).wrap())
+        .gap(16.0)
+        .child(text("Connect to your home base").font(crate::theme::title(k)).color(c.text_strong).wrap())
         .child(text("Papyrus reads papers on a computer of yours that is always on. This device keeps a copy of your library and sends it what you add.").font(k.ty.ui).color(c.text_muted).wrap())
         .child(
             col()

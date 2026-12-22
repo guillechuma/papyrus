@@ -2,7 +2,7 @@
 //! filters are in the list's own filter menu.
 
 use crate::state::{App, Filter, Page};
-use crate::theme::{g, gbtn, icon, read_glyph};
+use crate::theme::{GLYPH, g, gbtn, icon, read_glyph};
 use crate::worker::Cmd;
 use papyrus_core::ReadState;
 use rune::{El, TextEdit, Tx};
@@ -15,7 +15,7 @@ fn row_height(k: &Kit) -> f32 {
 }
 
 fn nav(label: &str, glyph: &str, count: Option<usize>, selected: bool, k: &Kit) -> SidebarRow {
-    let mut r = SidebarRow::new(label).avatar(icon(glyph, 12.0, if selected { k.c.text_accent } else { k.c.icon_muted }, k)).height(row_height(k)).selected(selected);
+    let mut r = SidebarRow::new(label).avatar(icon(glyph, GLYPH, if selected { k.c.text_accent } else { k.c.icon_muted }, k)).height(row_height(k)).selected(selected);
     if let Some(n) = count {
         r = r.detail(n.to_string());
     }

@@ -10,7 +10,7 @@ pub mod preview;
 pub mod sidebar;
 
 use crate::state::{App, Page};
-use crate::theme::{self, g, icon, style};
+use crate::theme::{GLYPH_LARGE, GLYPH_SMALL, glyph, self, g, icon};
 use crate::worker::Cmd;
 use papyrus_core::Status;
 use rune::{Cx, El, Tx, col, row, text};
@@ -23,14 +23,14 @@ fn status_bar(s: &App, k: &Kit) -> El {
     let mut left = row().gap(8.0).items_center().shrink();
     if let Some(p) = &s.undo {
         left = left
-            .child(icon(g::TRASH, 10.0, c.text_muted, k))
+            .child(icon(g::TRASH, GLYPH_SMALL, c.text_muted, k))
             .child(text(p.label.clone()).font(k.ty.small).color(c.text_base).truncate().shrink())
             .child(
                 row()
                     .gap(6.0)
                     .items_center()
                     .px(6.0)
-                    .radius(4.0)
+                    .radius(k.radius.sm)
                     .hover_fill(c.layer_02)
                     .child(text("Undo").font(k.ty.small_medium).color(c.text_accent))
                     .child(palette::kbd("⌘Z", k))
@@ -40,7 +40,7 @@ fn status_bar(s: &App, k: &Kit) -> El {
             );
     } else if let Some((msg, error)) = &s.toast {
         let color = if *error { c.danger.icon } else { c.success.icon };
-        left = left.child(icon(if *error { g::WARN } else { g::CHECK }, 10.0, color, k)).child(text(msg.clone()).font(k.ty.small).color(c.text_base).truncate().shrink());
+        left = left.child(icon(if *error { g::WARN } else { g::CHECK }, GLYPH_SMALL, color, k)).child(text(msg.clone()).font(k.ty.small).color(c.text_base).truncate().shrink());
     } else if let Some(p) = busy.iter().find(|p| p.status != Status::Queued).or(busy.first()) {
         let q = s.queue();
         let msg = s.progress_line(p);
@@ -55,10 +55,10 @@ fn status_bar(s: &App, k: &Kit) -> El {
         let (glyph, line) = if q.paused && q.running.is_none() { (g::PAUSE, format!("Reading queue paused: {waiting} waiting")) } else { (g::SPIN, format!("{} — {msg}{more}", p.display_title())) };
         // Click to see and arrange the queue.
         left = left
-            .child(icon(glyph, 10.0, c.text_accent, k))
+            .child(icon(glyph, GLYPH_SMALL, c.text_accent, k))
             .child(text(line).font(k.ty.small).color(c.text_muted).truncate().shrink())
             .hover_fill(c.layer_01)
-            .radius(4.0)
+            .radius(k.radius.sm)
             .px(4.0)
             .on_press(|s: &mut App| s.go(Page::Queue));
     } else {
@@ -70,7 +70,7 @@ fn status_bar(s: &App, k: &Kit) -> El {
         .key("status-bar")
         .w_full()
         .h(26.0)
-        .px(14.0)
+        .px(12.0)
         .items_center()
         .gap(10.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], c.border_weak)
@@ -92,12 +92,12 @@ fn home_base(s: &App, k: &Kit) -> El {
         .gap(4.0)
         .items_center()
         .px(4.0)
-        .radius(4.0)
+        .radius(k.radius.sm)
         .hover_fill(c.layer_01)
         .role("button")
         .help(help)
         .on_press(|s: &mut App| s.go(Page::Queue))
-        .child(icon(glyph, 10.0, if wrong { c.warning.icon } else { c.icon_faint }, k))
+        .child(icon(glyph, GLYPH_SMALL, if wrong { c.warning.icon } else { c.icon_faint }, k))
         .child(text(line).font(k.ty.small).color(if wrong { c.text_base } else { c.text_faint }))
         .key("home-base")
 }
@@ -131,14 +131,14 @@ fn drop_veil(s: &App, k: &Kit) -> Option<El> {
             .fill(k.c.scrim)
             .child(
                 col()
-                    .px(36.0)
-                    .py(28.0)
+                    .px(32.0)
+                    .py(24.0)
                     .gap(10.0)
                     .items_center()
                     .radius(k.radius.xl)
                     .fill(k.c.surface_raised)
                     .border(2.0, k.c.text_accent)
-                    .child(text(g::PDF).font(style(k.ty.ui, 32.0, 400.0)).color(k.c.text_accent))
+                    .child(text(g::PDF).font(glyph(GLYPH_LARGE, k)).color(k.c.text_accent))
                     .child(text(msg).font(k.ty.ui_medium).color(k.c.text_base)),
             )
             .key("drop-veil"),
@@ -175,6 +175,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let window = cx.window_size();
     let compact = crate::phone::compact(window);
     s.compact.set(compact);
+    s.width.set(window.0);
     let k = theme::kit(cx.system_dark()).with_touch_controls(compact || cx.touch_controls()).with_fill_fields(compact);
     let mut layer: Vec<El> = Vec::new();
     let mut root = if phone::needs_home(s) {
@@ -186,6 +187,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     .key("root")
     .fill(k.c.page)
+    .on_layout(|s: &mut App, [_, _, w, _]: [f32; 4]| s.keep_sidebar(w))
     .on_drop_files(|s: &mut App, paths: &[std::path::PathBuf], _: &mut Tx| {
         s.drop_hover = false;
         let target = s.selected_paper().filter(|p| matches!(p.status, Status::NeedsPdf | Status::Failed) || p.status == Status::Unread && p.pdf.is_none()).map(|p| p.id);

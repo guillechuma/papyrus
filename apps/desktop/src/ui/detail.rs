@@ -1,7 +1,7 @@
 //! The selected paper: header, tags and collections, then the agent's reading in tabs.
 
 use crate::state::{App, Filter, Tab};
-use crate::theme::{ago, chip, g, gbtn, icon, marker, read_glyph, status_look, style};
+use crate::theme::{GLYPH, GLYPH_LARGE, GLYPH_SMALL, glyph, ago, chip, g, gbtn, icon, marker, read_glyph, status_look};
 use crate::ui::list::el_spacer;
 use crate::undo::Undoable;
 use crate::worker::Cmd;
@@ -102,9 +102,9 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
     for name in &p.collections {
         let cid = s.snap.collections.iter().find(|x| &x.name == name).map(|x| x.id);
         let mut e = row()
-            .gap(5.0)
+            .gap(6.0)
             .items_center()
-            .child(text(g::FOLDER).font(style(k.ty.ui, 10.0, 400.0)).color(c.icon_muted))
+            .child(text(g::FOLDER).font(glyph(GLYPH_SMALL, k)).color(c.icon_muted))
             .child(text(name.clone()).font(k.ty.small_medium).color(c.text_base))
             .role("link")
             .help("Show this collection")
@@ -116,7 +116,7 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
     }
     for t in p.tags.iter().take(shown) {
         let tag = t.clone();
-        let mut e = row().gap(3.0).items_center().child(
+        let mut e = row().gap(4.0).items_center().child(
             text(format!("#{t}"))
                 .font(k.ty.small)
                 .color(c.text_muted)
@@ -128,9 +128,9 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
             let tag2 = t.clone();
             e = e.child(
                 text(g::TIMES)
-                    .font(style(k.ty.ui, 9.0, 400.0))
+                    .font(glyph(GLYPH_SMALL, k))
                     .color(c.text_faint)
-                    .px(3.0)
+                    .px(4.0)
                     .help("Remove tag")
                     .role("button")
                     .label(format!("Remove {t}"))
@@ -141,7 +141,7 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
     }
     if folded {
         let rest = p.tags[shown..].iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ");
-        r = r.child(text(format!("+{}", p.tags.len() - shown)).font(k.ty.small_medium).color(c.text_faint).px(5.0).radius(4.0).hover_fill(c.layer_01).role("button").help(rest).on_press(|s: &mut App| s.tags_all = true).key("tags-more"));
+        r = r.child(text(format!("+{}", p.tags.len() - shown)).font(k.ty.small_medium).color(c.text_faint).px(6.0).radius(k.radius.sm).hover_fill(c.layer_01).role("button").help(rest).on_press(|s: &mut App| s.tags_all = true).key("tags-more"));
     }
     if s.tag_adding {
         r = r.child(
@@ -259,7 +259,7 @@ fn reading_control(p: &Paper, k: &Kit) -> El {
             .label(st.label())
             .help(if on { "Click again to clear" } else { "Mark it" })
             .on_press(move |s: &mut App| s.send(Cmd::SetReadState(id, if on { ReadState::None } else { st })))
-            .child(text(read_glyph(st)).font(style(k.ty.ui, 10.5, 400.0)).color(if on { c.text_accent } else { c.icon_faint }))
+            .child(text(read_glyph(st)).font(glyph(GLYPH_SMALL, k)).color(if on { c.text_accent } else { c.icon_faint }))
             .child(text(st.label()).font(k.ty.small_medium).color(if on { c.text_strong } else { c.text_muted }))
             .key(format!("read-{}", st.as_str()));
         if i > 0 {
@@ -278,13 +278,13 @@ fn read_by(model: &str) -> String {
 /// Read the paper again, perhaps with another model or effort, and earlier readings.
 fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
     let c = &k.c;
-    let mut panel = col().w_full().gap(12.0).px(16.0).py(14.0).radius(k.radius.lg).fill(c.layer_01).border(1.0, c.border_weak).key("reread-panel");
+    let mut panel = crate::theme::card(col(), k).key("reread-panel");
     let current = p.summary.as_ref().map(|sm| {
         let effort = if sm.effort.is_empty() { String::new() } else { format!(", {} effort", sm.effort) };
         format!("Current reading: {}{effort}, {}", read_by(&sm.model), ago(sm.generated_at))
     });
     panel = panel
-        .child(row().gap(8.0).items_center().child(icon(g::REFRESH, 12.0, c.text_accent, k)).child(text("Read it again").font(k.ty.ui_medium).color(c.text_base)))
+        .child(row().gap(8.0).items_center().child(icon(g::REFRESH, GLYPH, c.text_accent, k)).child(text("Read it again").font(k.ty.ui_medium).color(c.text_base)))
         .child(text(current.unwrap_or_else(|| "Not read yet".into())).font(k.ty.small).color(c.text_muted));
     // pi's models are whatever pi is signed in to: it reads with the one in Settings.
     let model_pick = match s.reading_harness() {
@@ -333,7 +333,7 @@ fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
     );
     let versions = s.history.get(&p.id).cloned().unwrap_or_default();
     if !versions.is_empty() {
-        panel = panel.child(row().gap(6.0).items_center().mt(4.0).child(icon(g::HISTORY, 11.0, c.icon_muted, k)).child(text("Earlier readings").font(k.ty.ui_medium).color(c.text_base)));
+        panel = panel.child(row().gap(6.0).items_center().mt(4.0).child(icon(g::HISTORY, GLYPH_SMALL, c.icon_muted, k)).child(crate::theme::heading("Earlier readings", k)));
         for v in versions {
             let vid = v.id;
             let tldr = v.summary.tldr.clone();
@@ -377,12 +377,9 @@ pub fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
                 .key("reading-btn"),
         );
     }
-    if let Some(pdf) = p.pdf.as_ref().map(|rel| s.root.join(rel)) {
-        if MOBILE {
-            r = r.child(gbtn(g::SHARE, "Share the PDF", k).on_press(move |s: &mut App, tx: &mut Tx| s.share_pdf(id, tx)).key("share-pdf"));
-        } else {
-            r = r.child(gbtn(g::EXTERNAL, "Open the PDF in another app", k).on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_path(&pdf); }).key("open-pdf"));
-        }
+    let pdf = p.pdf.as_ref().map(|rel| s.root.join(rel));
+    if MOBILE && pdf.is_some() {
+        r = r.child(gbtn(g::SHARE, "Share the PDF", k).on_press(move |s: &mut App, tx: &mut Tx| s.share_pdf(id, tx)).key("share-pdf"));
     }
     let note_path = s.root.join("notes").join(format!("{}.md", p.key));
     let text_path = s.root.join("text").join(format!("{}.md", p.key));
@@ -441,6 +438,12 @@ pub fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
         }));
     }
     let title = p.display_title().to_owned();
+    if let Some(pdf) = pdf.filter(|_| !MOBILE) {
+        menu = menu.item(rune_kit::MenuItem::new("Open the PDF in another app").on_select_tx(move |s: &mut App, tx: &mut Tx| {
+            s.more_open = false;
+            let _ = tx.open_path(&pdf);
+        }));
+    }
     menu = menu.separator().item(rune_kit::MenuItem::new("Remove from library").description("Its PDF, reading and notes; you can undo it").danger(true).on_select(move |s: &mut App| {
         s.more_open = false;
         s.remove(Undoable::Paper(id), format!("Removed “{}”", short(&title)));
@@ -525,15 +528,8 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                 buttons = buttons.child(choose_pdf("Choose the PDF…", ButtonVariant::Outline));
             }
             Some(
-                col()
-                    .w_full()
-                    .gap(10.0)
-                    .px(18.0)
-                    .py(16.0)
-                    .radius(k.radius.lg)
-                    .fill(c.layer_01)
-                    .border(1.0, c.border_weak)
-                    .child(row().gap(8.0).items_center().child(icon(g::SQUARE_O, 13.0, c.text_muted, k)).child(text("Not read yet").font(k.ty.ui_medium).color(c.text_strong)))
+                crate::theme::card(col(), k)
+                    .child(row().gap(8.0).items_center().child(icon(g::SQUARE_O, GLYPH, c.text_muted, k)).child(text("Not read yet").font(k.ty.ui_medium).color(c.text_strong)))
                     .child(text(format!("Imported with its details only. {} reads it when you ask. {source}", s.reader())).font(k.ty.ui).color(c.text_muted).wrap())
                     .child(buttons)
                     .key("unread"),
@@ -565,15 +561,8 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                         .build(k),
                 );
             }
-            let mut card = col()
-                .w_full()
-                .gap(10.0)
-                .px(18.0)
-                .py(16.0)
-                .radius(k.radius.lg)
-                .fill(c.layer_01)
-                .border(1.0, c.border_weak)
-                .child(row().gap(8.0).items_center().child(icon(g::PDF, 13.0, c.warning.icon, k)).child(text("Papyrus needs the PDF").font(k.ty.ui_medium).color(c.text_strong)))
+            let mut card = crate::theme::card(col(), k)
+                .child(row().gap(8.0).items_center().child(icon(g::PDF, GLYPH, c.warning.icon, k)).child(text("Papyrus needs the PDF").font(k.ty.ui_medium).color(c.text_strong)))
                 .child(text(if k.touch_controls() {
                     format!("No open-access copy was found. Download the PDF from the publisher (or through your library), then choose it here or share it to Papyrus: it finds its paper by DOI and {} reads it right away.", s.reader())
                 } else {
@@ -592,12 +581,12 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                 col()
                     .w_full()
                     .gap(10.0)
-                    .px(18.0)
+                    .px(16.0)
                     .py(16.0)
                     .radius(k.radius.lg)
                     .fill(c.danger.bg)
                     .border(1.0, c.danger.border)
-                    .child(row().gap(8.0).items_center().child(icon(g::WARN, 13.0, c.danger.icon, k)).child(text("Reading stopped before the end").font(k.ty.ui_medium).color(c.text_strong)))
+                    .child(row().gap(8.0).items_center().child(icon(g::WARN, GLYPH, c.danger.icon, k)).child(text("Reading stopped before the end").font(k.ty.ui_medium).color(c.text_strong)))
                     .child(text(detail).font(k.ty.small).color(c.text_muted).wrap().max_lines(6).selectable(true))
                     .child(
                         row()
@@ -626,17 +615,9 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                 actions = actions.child(small(format!("{}  {label}", if place == Some(0) { g::STOP } else { g::TIMES }), "stop-reading", Cmd::Stop));
             }
             Some(
-                row()
-                    .w_full()
-                    .gap(10.0)
-                    .items_center()
-                    .px(16.0)
-                    .py(14.0)
-                    .radius(k.radius.lg)
-                    .fill(c.layer_01)
-                    .border(1.0, c.border_weak)
+                crate::theme::card(row(), k).items_center()
                     .child(if st == Status::Queued { row().w(16.0) } else { Spinner::new().build(k) })
-                    .child(icon(glyph, 12.0, color, k))
+                    .child(icon(glyph, GLYPH, color, k))
                     .child(col().gap(2.0).shrink().grow(1.0).child(text(st.label()).font(k.ty.ui_medium).color(c.text_base)).child(text(msg).font(k.ty.small).color(c.text_muted).wrap()))
                     .child(actions)
                     .key("progress-card"),
@@ -683,8 +664,8 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
         }
     }
     let compact = s.compact.get();
-    let title = text(p.display_title().to_owned()).font(style(k.ty.body_medium, if compact { 20.0 } else { 23.0 }, 680.0)).color(c.text_strong).wrap().selectable(true).key("paper-title");
-    let mut byline = col().gap(5.0);
+    let title = text(p.display_title().to_owned()).font(crate::theme::title(k)).color(c.text_strong).wrap().selectable(true).key("paper-title");
+    let mut byline = col().gap(6.0);
     if !p.authors.is_empty() {
         byline = byline.child(text(p.authors.join(", ")).font(k.ty.ui).color(c.text_muted).wrap().max_lines(2).selectable(true));
     }
@@ -709,7 +690,7 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
     byline = byline.child(meta_row);
     let mut out = col()
         .w_full()
-        .gap(14.0)
+        .gap(12.0)
         .child(row().w_full().child(kicker))
         .child(col().w_full().gap(10.0).child(title).child(byline))
         .child(filing_row(s, p, k));
@@ -735,7 +716,7 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
                     .pr(12.0)
                     .py(4.0)
                     .border_sides([0.0, 0.0, 0.0, 3.0], ink)
-                    .child(text(sm.tldr.clone()).font(style(k.ty.body, 15.5, 500.0)).color(c.text_strong).wrap().selectable(true))
+                    .child(text(sm.tldr.clone()).font(crate::theme::lead(k)).color(c.text_strong).wrap().selectable(true))
                     .key("tldr"),
             );
         }
@@ -744,16 +725,23 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
 }
 
 /// The tabs. They look the same everywhere, and scroll sideways where there is no room for all.
+/// Whether the bar is drawn closer together, so that all seven tabs fit beside the list in the
+/// smallest window.
+fn tight(s: &App, k: &Kit) -> bool {
+    !k.touch_controls() && s.width.get() < 1100.0
+}
+
 fn tabs(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let touch = k.touch_controls();
-    let mut r = row().gap(if touch { 4.0 } else { 2.0 }).items_center();
+    let tight = tight(s, k);
+    let mut r = row().gap(if touch { 4.0 } else if tight { 0.0 } else { 2.0 }).items_center();
     for (i, label) in Tab::LABELS.iter().enumerate() {
         let on = i == s.tab.index();
         r = r.child(
             row()
                 .h(if touch { 44.0 } else { BAR_HEIGHT })
-                .px(if touch { 10.0 } else { 8.0 })
+                .px(if touch { 10.0 } else if tight { 6.0 } else { 8.0 })
                 .items_center()
                 .border_sides([0.0, 0.0, 2.0, 0.0], if on { c.text_accent } else { rune::Color::TRANSPARENT })
                 .role("tab")
@@ -774,22 +762,14 @@ fn connections(s: &App, p: &Paper, k: &Kit) -> El {
     let c = &k.c;
     let mut out = col().w_full().gap(10.0);
     let links = s.snap.links.get(&p.id).cloned().unwrap_or_default();
-    out = out.child(text("Linked papers").font(k.ty.ui_medium).color(c.text_base));
+    out = out.child(crate::theme::heading("Linked papers", k));
     if links.is_empty() {
         out = out.child(text(format!("No links yet. As more papers are read, {} links this one to related work in your library.", s.reader())).font(k.ty.small).color(c.text_muted).wrap());
     }
     for l in &links {
         let key = l.other_key.clone();
         out = out.child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .px(14.0)
-                .py(12.0)
-                .radius(k.radius.md)
-                .fill(c.layer_01)
-                .hover_fill(c.layer_02)
-                .border(1.0, c.border_weak)
+            crate::theme::card(col(), k).hover_fill(c.layer_02)
                 .role("link")
                 .label(l.other_title.clone())
                 .on_press(move |s: &mut App| s.open_key(&key))
@@ -815,7 +795,7 @@ fn connections(s: &App, p: &Paper, k: &Kit) -> El {
         .collect();
     shared.sort_by(|a, b| b.0.cmp(&a.0));
     if !shared.is_empty() {
-        out = out.child(text("Shares topics with").font(k.ty.ui_medium).color(c.text_base).mt(10.0));
+        out = out.child(crate::theme::heading("Shares topics with", k).mt(10.0));
         for (n, o) in shared.into_iter().take(10) {
             let key = o.key.clone();
             out = out.child(
@@ -861,7 +841,6 @@ fn paper_link(s: &App, id: i64, k: &Kit) -> Option<El> {
 
 /// Citations between this paper and others in the library.
 fn citations(s: &App, p: &Paper, k: &Kit) -> El {
-    let c = &k.c;
     let cites: Vec<i64> = s.snap.citations.iter().filter(|(a, _)| *a == p.id).map(|(_, b)| *b).collect();
     let cited_by: Vec<i64> = s.snap.citations.iter().filter(|(_, b)| *b == p.id).map(|(a, _)| *a).collect();
     let mut out = col().w_full().gap(4.0).mt(10.0);
@@ -869,7 +848,7 @@ fn citations(s: &App, p: &Paper, k: &Kit) -> El {
         return out;
     }
     if !cites.is_empty() {
-        out = out.child(text(format!("Cites in your library ({})", cites.len())).font(k.ty.ui_medium).color(c.text_base));
+        out = out.child(crate::theme::heading(format!("Cites in your library ({})", cites.len()), k));
         for id in cites {
             if let Some(e) = paper_link(s, id, k) {
                 out = out.child(e);
@@ -877,7 +856,7 @@ fn citations(s: &App, p: &Paper, k: &Kit) -> El {
         }
     }
     if !cited_by.is_empty() {
-        out = out.child(text(format!("Cited by in your library ({})", cited_by.len())).font(k.ty.ui_medium).color(c.text_base).mt(6.0));
+        out = out.child(crate::theme::heading(format!("Cited by in your library ({})", cited_by.len()), k).mt(6.0));
         for id in cited_by {
             if let Some(e) = paper_link(s, id, k) {
                 out = out.child(e);
@@ -891,7 +870,7 @@ fn citations(s: &App, p: &Paper, k: &Kit) -> El {
 fn references(s: &App, p: &Paper, k: &Kit) -> El {
     let c = &k.c;
     let id = p.id;
-    let mut head = row().w_full().gap(8.0).items_center().mt(10.0).child(text("References").font(k.ty.ui_medium).color(c.text_base));
+    let mut head = row().w_full().gap(8.0).items_center().mt(10.0).child(crate::theme::heading("References", k));
     let mut out = col().w_full().gap(6.0);
     match s.refs.get(&p.id) {
         None => {
@@ -959,7 +938,7 @@ fn references(s: &App, p: &Paper, k: &Kit) -> El {
 fn highlights(s: &App, p: &Paper, k: &Kit) -> El {
     let c = &k.c;
     let hs = s.snap.highlights.get(&p.id).cloned().unwrap_or_default();
-    let mut out = col().w_full().gap(10.0).child(row().gap(8.0).items_center().child(icon(g::BRUSH, 11.0, c.icon_muted, k)).child(text(format!("Highlights ({})", hs.len())).font(k.ty.ui_medium).color(c.text_base)));
+    let mut out = col().w_full().gap(10.0).child(crate::theme::heading(format!("Highlights ({})", hs.len()), k));
     if hs.is_empty() {
         return out.child(text("Select a passage on the PDF tab and press Highlight (or H) to keep it here, in the note, and in search.").font(k.ty.small).color(c.text_muted).wrap());
     }
@@ -968,14 +947,8 @@ fn highlights(s: &App, p: &Paper, k: &Kit) -> El {
         let page = h.page;
         let quote = h.quote.clone();
         let editing = s.editing_highlight.as_ref().filter(|(e, _)| *e == hid);
-        let mut card = col()
-            .w_full()
-            .gap(8.0)
-            .px(14.0)
-            .py(12.0)
-            .radius(k.radius.md)
-            .fill(c.layer_01)
-            .child(text(h.quote.clone()).font(style(k.ty.body, 13.5, 450.0)).color(marker(k).1).wrap().selectable(true).px(6.0).py(3.0).radius(2.0).fill(marker(k).0));
+        let mut card = crate::theme::card(col(), k)
+            .child(text(h.quote.clone()).font(k.ty.ui).color(marker(k).1).wrap().selectable(true).px(6.0).py(4.0).radius(k.radius.xs).fill(marker(k).0));
         card = match editing {
             Some((_, edit)) => card.child(
                 row()
@@ -1101,7 +1074,7 @@ fn notes_tab(s: &App, k: &Kit) -> El {
         .gap(10.0)
         .children(hl)
         .child(rune::el().w_full().h(1.0).fill(k.c.border_weak).my(6.0))
-        .child(text("My notes").font(k.ty.ui_medium).color(k.c.text_base))
+        .child(crate::theme::heading("My notes", k))
         .child(text("Your notes are saved into the paper's Markdown note under “My notes”.").font(k.ty.small).color(k.c.text_muted).wrap())
         .child(
             TextArea::new(&s.notes)
@@ -1152,7 +1125,7 @@ fn body(s: &App, p: &Paper, k: &Kit) -> El {
 
 fn pdf_pane(s: &App, p: &Paper, k: &Kit) -> El {
     if p.pdf.is_none() {
-        return col().grow(1.0).center().gap(8.0).child(text(g::PDF).font(style(k.ty.ui, 30.0, 400.0)).color(k.c.text_faint)).child(text("No PDF for this paper").font(k.ty.ui).color(k.c.text_muted));
+        return col().grow(1.0).center().gap(8.0).child(text(g::PDF).font(glyph(GLYPH_LARGE, k)).color(k.c.text_faint)).child(text("No PDF for this paper").font(k.ty.ui).color(k.c.text_muted));
     }
     if !s.root.join(p.pdf.as_deref().unwrap_or_default()).is_file() && s.on_home_base() {
         let id = p.id;
@@ -1191,7 +1164,8 @@ pub fn shows_header(s: &App, p: &Paper) -> bool {
 
 /// The bar over the paper, the same on every tab: the tabs, and what you do with the paper.
 fn bar(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
-    let mut bar = row().w_full().h(if k.touch_controls() { 44.0 } else { BAR_HEIGHT }).pl(28.0).pr(16.0).gap(8.0).items_center().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
+    let tight = tight(s, k);
+    let mut bar = row().w_full().h(if k.touch_controls() { 44.0 } else { BAR_HEIGHT }).pl(24.0).pr(if tight { 8.0 } else { 16.0 }).gap(if tight { 2.0 } else { 8.0 }).items_center().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
     bar = if has_tabs(p) { bar.child(tabs(s, k)) } else { bar.child(el_spacer()) };
     if s.tab == Tab::Pdf && p.pdf.is_some() {
         // Lit once a passage is selected.
@@ -1210,7 +1184,7 @@ fn phone_bar(s: &App, k: &Kit) -> El {
 fn phone_pdf_bar(s: &App, k: &Kit) -> El {
     let picked = s.highlight_draft.is_none() && s.pdf.selected_text().is_some_and(|t| !t.trim().is_empty());
     col().w_full().child(phone_bar(s, k)).children(picked.then(|| {
-        row().w_full().px(14.0).py(4.0).items_center().fill(k.c.layer_01).child(text("Keep this passage?").font(k.ty.ui).color(k.c.text_muted)).child(el_spacer()).child(
+        row().w_full().px(12.0).py(4.0).items_center().fill(k.c.layer_01).child(text("Keep this passage?").font(k.ty.ui).color(k.c.text_muted)).child(el_spacer()).child(
             Button::new(format!("{} Highlight", g::BRUSH)).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(highlight).build(k).key("highlight-btn"),
         )
     }))
@@ -1260,8 +1234,8 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let content = col()
         .w_full()
         .max_w(780.0)
-        .px(if compact { 18.0 } else { 36.0 })
-        .pt(if compact { 16.0 } else { 26.0 })
+        .px(if compact { 16.0 } else { 32.0 })
+        .pt(if compact { 16.0 } else { 24.0 })
         .pb(56.0)
         .gap(20.0)
         .children(shows_header(s, p).then(|| header(s, p, k)));
@@ -1302,25 +1276,25 @@ fn welcome(s: &App, k: &Kit) -> El {
     let mut body = col().w_full().max_w(520.0).gap(16.0);
     if !empty {
         body = body
-            .child(text("Pick a paper from the list").font(style(k.ty.body_medium, 18.0, 650.0)).color(c.text_base))
+            .child(text("Pick a paper from the list").font(crate::theme::title(k)).color(c.text_base))
             .child(text("Or press Ctrl+K to ask a question across your whole library.").font(k.ty.ui).color(c.text_muted).wrap());
-        return col().key("detail-empty").grow(1.0).h_full().center().px(36.0).child(body);
+        return col().key("detail-empty").grow(1.0).h_full().center().px(32.0).child(body);
     }
     let step = |glyph: &str, title: &str, how: &str| {
         row()
             .w_full()
-            .gap(14.0)
-            .child(icon(glyph, 14.0, c.text_accent, k).mt(1.0))
-            .child(col().gap(3.0).shrink().child(text(title.to_owned()).font(k.ty.ui_medium).color(c.text_base)).child(text(how.to_owned()).font(k.ty.small).color(c.text_muted).wrap()))
+            .gap(12.0)
+            .child(icon(glyph, GLYPH, c.text_accent, k).mt(1.0))
+            .child(col().gap(4.0).shrink().child(text(title.to_owned()).font(k.ty.ui_medium).color(c.text_base)).child(text(how.to_owned()).font(k.ty.small).color(c.text_muted).wrap()))
     };
     let (fill, ink) = marker(k);
     body = body
-        .child(text("Start your library").font(style(k.ty.body_medium, 22.0, 680.0)).color(c.text_strong))
+        .child(text("Start your library").font(crate::theme::title(k)).color(c.text_strong))
         .child(text(format!("Give Papyrus a paper and {} reads it for you: the question, how it was done, what was found, how far to trust it. Everything is filed as notes you keep.", s.reader())).font(k.ty.ui).color(c.text_muted).wrap())
         .child(
             col()
                 .w_full()
-                .gap(14.0)
+                .gap(12.0)
                 .mt(6.0)
                 .child(step(g::LINK, "Paste a DOI, an arXiv id or a link", "In the box at the top of the list. Open-access PDFs are fetched for you."))
                 .child(step(g::PDF, "Drop PDFs on the window", "Any number at once. Duplicates are recognized."))
@@ -1338,7 +1312,7 @@ fn welcome(s: &App, k: &Kit) -> El {
                         .color(ink)
                         .px(6.0)
                         .py(2.0)
-                        .radius(2.0)
+                        .radius(k.radius.xs)
                         .fill(fill)
                         .role("button")
                         .help("Adds 10.1186/s13059-014-0550-8")
@@ -1349,5 +1323,5 @@ fn welcome(s: &App, k: &Kit) -> El {
                         .key("try-sample"),
                 ),
         );
-    col().key("detail-empty").grow(1.0).h_full().center().px(36.0).child(body)
+    col().key("detail-empty").grow(1.0).h_full().center().px(32.0).child(body)
 }
