@@ -333,3 +333,194 @@ fn a_pdf_the_home_base_does_not_keep_goes_back_to_the_inbox() {
     assert!(!mac.has_waiting().unwrap());
     server.stop();
 }
+
+fn serve(root: PathBuf) -> (Server, HomeBase) {
+    common::stand_in_reader();
+    let server = Server::start(Options { root, address: Some("127.0.0.1".parse().unwrap()), port: 0, upkeep: false }).unwrap();
+    let home = HomeBase::new(&format!("http://{}", server.addr())).unwrap();
+    (server, home)
+}
+
+/// Run SQL on a library behind Papyrus's back.
+fn sql(root: &std::path::Path, q: &str) {
+    assert!(std::process::Command::new("sqlite3").arg(root.join(".papyrus/library.db")).arg(q).status().unwrap().success());
+}
+
+#[test]
+fn edits_wait_out_a_passing_problem_in_order() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("later");
+    let base = Library::open(dir.join("home")).unwrap();
+    add(&base, "k2020", None, "A study of something quite particular");
+    let (server, home) = serve(dir.join("home"));
+    let phone = Library::open(dir.join("phone")).unwrap();
+    phone.sync(&home).unwrap();
+    phone.send(Op::Star { key: "gone2020".into(), on: true }).unwrap_err();
+    phone.send(Op::SetNotes { key: "k2020".into(), notes: "an hour of thinking".into() }).unwrap();
+    phone.send(Op::Star { key: "k2020".into(), on: true }).unwrap();
+
+    // The home base can't write its notes for now.
+    let notes = base.note_path("k2020").parent().unwrap().to_path_buf();
+    let _ = std::fs::remove_file(base.note_path("k2020"));
+    let allow = |mode| std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o555);
+    let r = phone.sync(&home);
+    allow(0o755);
+    let r = r.unwrap();
+    assert!(r.rejected.is_empty() && r.errors.len() == 1 && r.errors[0].contains("again later"), "{r:?}");
+    assert_eq!(phone.outbox().unwrap().len(), 2, "it and what follows wait");
+    assert_eq!(paper(&phone, "k2020").unwrap().user_notes, "an hour of thinking");
+
+    let r = phone.sync(&home).unwrap();
+    assert_eq!((r.sent, r.errors.len()), (2, 0), "{r:?}");
+    let p = paper(&base, "k2020").unwrap();
+    assert_eq!((p.user_notes.as_str(), p.starred), ("an hour of thinking", true));
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn waiting_edits_follow_their_paper_when_joining_renames_it() {
+    let dir = folder("readdress");
+    let base = Library::open(dir.join("home")).unwrap();
+    add(&base, "smith2020", None, "A study of something quite particular");
+    add(&base, "old2001", None, "Not to be removed by a stranger's edit");
+    let (server, home) = serve(dir.join("home"));
+    let mac = Library::open(dir.join("mac")).unwrap();
+    let mine = add(&mac, "smith2020", None, "An entirely different study by another Smith");
+    let gone = add(&mac, "old2001", None, "Removed before this device had a home base");
+    mac.send(Op::SetNotes { key: "smith2020".into(), notes: "about mine".into() }).unwrap();
+    mac.send(Op::AddTag { key: "smith2020".into(), tag: "to-cite".into() }).unwrap();
+    mac.send(Op::RemovePaper { key: "old2001".into() }).unwrap();
+    assert!(mac.db.paper(gone).is_err());
+    let pdf = dir.join("mine.pdf");
+    std::fs::write(&pdf, common::pdf()).unwrap();
+    mac.send_pdf(Some("smith2020"), &pdf).unwrap();
+
+    let r = mac.sync(&home).unwrap();
+    assert!(r.rejected.is_empty() && r.errors.is_empty(), "{r:?}");
+    let theirs = paper(&base, "smith2020").unwrap();
+    assert_eq!((theirs.user_notes.as_str(), theirs.tags.len(), &theirs.pdf), ("", 0, &None), "the home base's own paper is as it was");
+    let p = mac.db.paper(mine).unwrap();
+    assert_ne!(p.key, "smith2020");
+    let there = base.db.find_by_any_key(&p.key).unwrap().unwrap();
+    assert_eq!((there.user_notes.as_str(), there.tags.contains(&"to-cite".to_string()), there.pdf.is_some()), ("about mine", true, true));
+    assert!(paper(&base, "old2001").is_some() && paper(&mac, "old2001").is_some());
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Copy a library's folder, as a backup does.
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(to);
+    assert!(std::process::Command::new("cp").arg("-R").arg(from).arg(to).status().unwrap().success());
+}
+
+#[test]
+fn a_home_base_put_back_from_a_backup_gets_what_it_lost_from_its_devices() {
+    let dir = folder("restored");
+    let (root, backup) = (dir.join("home"), dir.join("backup"));
+    let base = Library::open(&root).unwrap();
+    add(&base, "k2020", None, "T");
+    let (server, home) = serve(root.clone());
+    let mac = Library::open(dir.join("mac")).unwrap();
+    mac.sync(&home).unwrap();
+    server.stop();
+    drop(base);
+    copy(&root, &backup);
+
+    // More happens than the backup knows, and the device sees it.
+    let (server, home) = serve(root.clone());
+    let base = Library::open(&root).unwrap();
+    add(&base, "l2021", None, "Added after the backup was made");
+    mac.send(Op::SetNotes { key: "k2020".into(), notes: "written after the backup".into() }).unwrap();
+    mac.sync(&home).unwrap();
+    assert!(paper(&mac, "l2021").is_some());
+    server.stop();
+    drop(base);
+    copy(&backup, &root);
+
+    // Put back, and changed since by so much that its log is longer than the device's mark.
+    let base = Library::open(&root).unwrap();
+    let (server, home) = serve(root.clone());
+    for n in 0..30 {
+        base.db.set_starred(1, n % 2 == 0).unwrap();
+    }
+    add(&base, "m2022", None, "Added after the backup was put back");
+    mac.send(Op::AddTag { key: "l2021".into(), tag: "to-cite".into() }).unwrap();
+    let r = mac.sync(&home).unwrap();
+    assert!(r.went_back && r.errors.is_empty() && r.rejected.is_empty(), "{r:?}");
+    assert_eq!(keys(&mac), ["k2020", "l2021", "m2022"]);
+    assert_eq!(keys(&base), ["k2020", "l2021", "m2022"]);
+    assert_eq!(paper(&base, "k2020").unwrap().user_notes, "written after the backup");
+    assert_eq!(paper(&base, "l2021").unwrap().tags, ["to-cite"]);
+    let r = mac.sync(&home).unwrap();
+    assert!(!r.went_back && r.received == 0, "once: {r:?}");
+
+    // An ordinary restart is no such thing.
+    server.stop();
+    let (server, home) = serve(root.clone());
+    assert!(!mac.sync(&home).unwrap().went_back);
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn papers_the_home_base_could_not_take_are_sent_again() {
+    let dir = folder("again");
+    let base = Library::open(dir.join("home")).unwrap();
+    let (server, home) = serve(dir.join("home"));
+    let mac = Library::open(dir.join("mac")).unwrap();
+    let mine = add(&mac, "k2020", Some("10.1000/k"), "Mine");
+    mac.db.set_user_notes(mine, "notes").unwrap();
+    sql(&dir.join("home"), "CREATE TRIGGER full BEFORE INSERT ON papers BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END");
+    let r = mac.sync(&home).unwrap();
+    assert!(r.joined == 0 && r.errors.len() == 1, "{r:?}");
+    sql(&dir.join("home"), "DROP TRIGGER full");
+
+    // Before it goes again, another paper takes its key there, and this device stars its own.
+    mac.db.set_meta("papers_retry_at", &i64::MAX.to_string()).unwrap();
+    assert!(!mac.has_waiting().unwrap(), "it waits a while");
+    let other = add(&base, "k2020", None, "Somebody else's paper");
+    mac.send(Op::Star { key: "k2020".into(), on: true }).unwrap();
+    let r = mac.sync_waiting(&home).unwrap();
+    assert!(r.rejected.is_empty(), "{r:?}");
+    assert_eq!(mac.db.paper(mine).unwrap().user_notes, "notes", "it is not written over");
+    assert_eq!(paper(&mac, "k2020").unwrap().title, "Somebody else's paper");
+    base.remove(other).unwrap();
+
+    let r = mac.sync(&home).unwrap();
+    assert_eq!((r.joined, r.errors.len()), (1, 0), "{r:?}");
+    let p = mac.db.paper(mine).unwrap();
+    let there = paper(&base, &p.key).unwrap();
+    assert_eq!((there.title.as_str(), there.user_notes.as_str(), there.starred), ("Mine", "notes", true));
+    assert_eq!((keys(&mac), mac.sync(&home).unwrap().joined), (keys(&base), 0));
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn leaving_a_home_base_keeps_what_waited_for_it() {
+    let dir = folder("leave");
+    let mac = Library::open(dir.join("mac")).unwrap();
+    let id = add(&mac, "k2020", None, "Mine");
+    let pdf = dir.join("new paper.pdf");
+    std::fs::write(&pdf, common::pdf()).unwrap();
+    mac.send_pdf(None, &pdf).unwrap();
+    let own = dir.join("own.pdf");
+    std::fs::write(&own, common::pdf_saying("The paper's own PDF")).unwrap();
+    mac.send_pdf(Some("k2020"), &own).unwrap();
+    mac.send(Op::AddPaper { input: "10.1000/xyz".into() }).unwrap();
+    mac.send(Op::AddPaper { input: "no such thing".into() }).unwrap();
+    mac.send(Op::Star { key: "k2020".into(), on: true }).unwrap();
+
+    let (read, errors) = mac.leave_home_base().unwrap();
+    assert_eq!((read.len(), errors.len()), (3, 1), "{errors:?}");
+    assert!(errors[0].contains("no such thing"));
+    let p = mac.db.paper(id).unwrap();
+    assert!(p.starred && mac.holds(id, &own).unwrap());
+    assert!(mac.db.find_by_doi("10.1000/xyz").unwrap().is_some());
+    assert!(mac.db.papers().unwrap().iter().any(|p| mac.holds(p.id, &pdf).unwrap()));
+    assert!(mac.waiting_for_home().unwrap().is_empty() && !mac.has_waiting().unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}

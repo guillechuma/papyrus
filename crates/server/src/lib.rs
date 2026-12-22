@@ -7,7 +7,8 @@
 //! browser on one of those devices is refused too: it is not the owner asking.
 //!
 //! ```text
-//! GET  /v1/status                  version, reader, queue, latest change
+//! GET  /v1/status?since=N&run=ID   version, reader, queue, latest change; and whether the library
+//!                                  went back to a backup since a device synced up to N
 //! GET  /v1/changes?since=N&limit=M records changed after N, as they are now (sync pull)
 //! POST /v1/ops                     {"ops": [...]}: a device's edits and requests (sync push)
 //! GET  /v1/files/<path>            a paper's PDF, text or figure; ETag is its content hash
@@ -137,7 +138,7 @@ impl Server {
         let lib = Library::open(&opts.root)?;
         lib.db.compact_changes()?;
         // A mark of this run, by which a device pointed at its own library notices.
-        let serving = lib.db.new_uid()?;
+        let serving = lib.begin_run()?;
         lib.db.set_meta("serving", &serving)?;
         let queue = Queue::new();
         // Papers left mid-reading when the home base last stopped are read again.
@@ -311,11 +312,12 @@ fn handle(shared: &Shared, lib: &Library, req: &mut Request) -> Response {
 fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: &str, query: &HashMap<String, String>) -> Result<Reply, Fail> {
     let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match (method, segs.as_slice()) {
-        ("GET", ["v1", "status"]) => status(shared, lib),
+        ("GET", ["v1", "status"]) => status(shared, lib, query),
         ("GET", ["v1", "changes"]) => {
             let since = query.get("since").map_or(Ok(0), |s| s.parse::<i64>()).map_err(|_| bad("since must be a number"))?;
             let limit = query.get("limit").and_then(|s| s.parse::<usize>().ok()).unwrap_or(PAGE).clamp(1, PAGE);
-            Ok(Reply::Json(serde_json::to_value(lib.changes(since, limit)?).map_err(anyhow::Error::from)?))
+            let changes = sync::Changes { run: shared.serving.clone(), ..lib.changes(since, limit)? };
+            Ok(Reply::Json(serde_json::to_value(changes).map_err(anyhow::Error::from)?))
         }
         ("POST", ["v1", "ops"]) => {
             #[derive(Deserialize)]
@@ -324,6 +326,9 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
             }
             let body: Body = json_body(req)?;
             let results = sync::apply_all(lib, &shared.queue, &body.ops);
+            if let Some((op, r)) = body.ops.iter().zip(&results).find(|(_, r)| r.later) {
+                eprintln!("{}: {}; the device sends it again", op.line(), r.error.as_deref().unwrap_or_default());
+            }
             Ok(Reply::Json(json!({ "results": results, "latest": lib.db.latest_change()? })))
         }
         ("GET", ["v1", "files", rest @ ..]) => {
@@ -423,7 +428,9 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
     }
 }
 
-fn status(shared: &Shared, lib: &Library) -> Result<Reply, Fail> {
+fn status(shared: &Shared, lib: &Library, query: &HashMap<String, String>) -> Result<Reply, Fail> {
+    let since = query.get("since").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let went_back = lib.went_back(query.get("run").map_or("", String::as_str), since)?;
     let config = Config::load();
     let view = shared.queue.view();
     let key = |id: i64| lib.db.paper(id).map(|p| p.key).ok();
@@ -432,6 +439,7 @@ fn status(shared: &Shared, lib: &Library) -> Result<Reply, Fail> {
         "version": env!("CARGO_PKG_VERSION"),
         "library": lib.db.library_id()?,
         "serving": shared.serving,
+        "went_back": went_back,
         "reader": config.describe_reader(),
         "harness": config.harness().as_str(),
         "model": config.reading_model(),

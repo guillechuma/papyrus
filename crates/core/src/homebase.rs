@@ -21,7 +21,7 @@ use crate::sync::{self, Applied, Change, Changes, FeedState, FileRef, Op, PROTOC
 use anyhow::{Context, Result, bail, ensure};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -64,6 +64,8 @@ pub struct BaseStatus {
     /// Changes each time the home base starts: a device whose own library holds the same mark
     /// is looking at itself.
     pub serving: String,
+    /// The library went back to an earlier state, a backup say, since this device last synced.
+    pub went_back: bool,
     /// "Claude (opus, medium effort)", and its parts.
     pub reader: String,
     pub harness: String,
@@ -131,8 +133,9 @@ impl HomeBase {
         serde_json::from_value(v).context("reading the home base's answer")
     }
 
-    pub fn status(&self) -> Result<BaseStatus> {
-        let s: BaseStatus = self.answer(self.news.get(format!("{}/v1/status", self.base)).call())?;
+    /// What the home base says to a device that synced with it up to change `since`, in its `run`.
+    fn status(&self, run: &str, since: i64) -> Result<BaseStatus> {
+        let s: BaseStatus = self.answer(self.news.get(format!("{}/v1/status?since={since}&run={}", self.base, encode(run))).call())?;
         ensure!(s.protocol == PROTOCOL, "The home base runs Papyrus {} (protocol {}), this device protocol {PROTOCOL}: update both to the same Papyrus", s.version, s.protocol);
         Ok(s)
     }
@@ -242,6 +245,8 @@ pub struct SyncReport {
     /// Files fetched, and their size.
     pub files: usize,
     pub bytes: u64,
+    /// The home base had gone back to a backup, and this device joined it again.
+    pub went_back: bool,
     /// Papers of this device's own that were merged into the home base's library.
     pub joined: usize,
     /// Papers added at this device's request: (what was asked for, the paper here if it has
@@ -262,6 +267,9 @@ impl SyncReport {
         if self.joined > 0 {
             parts.push(format!("added {} of this device's to the home base", n(self.joined, "paper", "papers")));
         }
+        if self.went_back {
+            parts.push("joined the home base again, which had gone back to an earlier state".into());
+        }
         if !self.rejected.is_empty() {
             parts.push(format!("{} not applied", n(self.rejected.len(), "edit", "edits")));
         }
@@ -272,6 +280,9 @@ impl SyncReport {
         s
     }
 }
+
+/// How long papers the home base couldn't take wait before they are sent again, in seconds.
+const PAPERS_AGAIN: i64 = 600;
 
 /// What a paper sent to be read says until the home base says otherwise.
 const SENT: &str = "Sent to the home base";
@@ -451,7 +462,15 @@ impl Library {
                 keys.push(key);
             }
         }
+        self.db.set_meta("papers_retry_at", "0")?;
         self.db.set_meta("papers_to_send", &serde_json::to_string(&keys)?)
+    }
+
+    /// Whether papers of this device's are to be sent now: ones the home base couldn't take wait
+    /// a while, since they go whole.
+    fn papers_due(&self) -> Result<bool> {
+        let at = self.db.meta("papers_retry_at")?.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+        Ok(at <= crate::db::now() && !self.papers_to_send()?.is_empty())
     }
 
     fn papers_to_send(&self) -> Result<Vec<String>> {
@@ -460,22 +479,80 @@ impl Library {
 
     /// Whether anything here waits for the home base.
     pub fn has_waiting(&self) -> Result<bool> {
-        Ok(!self.db.outbox()?.is_empty() || !self.outgoing().is_empty() || !self.papers_to_send()?.is_empty() || !self.pending_files().is_empty())
+        Ok(!self.db.outbox()?.is_empty() || !self.outgoing().is_empty() || self.papers_due()? || !self.pending_files().is_empty())
     }
 
-    /// Stand alone again. Papers waiting for the home base go back as they were, and joining a
-    /// home base later starts anew.
-    pub fn leave_home_base(&self) -> Result<()> {
+    /// Stand alone again. Papers waiting for the home base to read them go back as they were, and
+    /// what was to be added there is added here. Returns the papers now to be read, and what
+    /// could not be added. Edits are in this copy already. Joining a home base later starts anew.
+    pub fn leave_home_base(&self) -> Result<(Vec<i64>, Vec<String>)> {
         for p in self.db.papers()?.iter().filter(|p| p.status.busy()) {
             settle(self, p.id);
         }
-        self.db.set_meta("home_library", "")
+        self.db.set_meta("home_library", "")?;
+        self.db.set_meta("papers_to_send", "[]")?;
+        let (mut read, mut errors) = (Vec::new(), Vec::new());
+        for o in self.outgoing() {
+            let r = (|| {
+                if let Some(p) = o.key.as_deref().map(|k| self.db.find_by_any_key(k)).transpose()?.flatten() {
+                    self.attach_pdf(p.id, &o.pdf)?;
+                    return Ok(Some(p.id));
+                }
+                let (id, here) = self.add(&o.pdf.to_string_lossy())?;
+                match self.not_kept(id, &o.pdf)? {
+                    Some(why) => bail!(why),
+                    None => Ok((!here).then_some(id)),
+                }
+            })();
+            match r {
+                Ok(id) => read.extend(id),
+                Err(e) => {
+                    errors.push(format!("{}: {e:#}", o.name()));
+                    self.keep_in_inbox(&o.pdf)?;
+                }
+            }
+            std::fs::remove_dir_all(&o.dir).with_context(|| format!("removing {}", o.dir.display()))?;
+        }
+        for (seq, json) in self.db.outbox()? {
+            if let Ok(Op::AddPaper { input }) = serde_json::from_str(&json) {
+                match self.add(&input) {
+                    Ok((id, here)) => read.extend((!here).then_some(id)),
+                    Err(e) => errors.push(format!("{input}: {e:#}")),
+                }
+            }
+            self.db.outbox_replace(seq, None)?;
+        }
+        Ok((read, errors))
+    }
+
+    /// The home base's status, as it concerns this device.
+    fn status_of(&self, home: &HomeBase) -> Result<BaseStatus> {
+        let since = self.db.meta("since")?.and_then(|s| s.parse().ok()).unwrap_or(0);
+        let run = self.db.meta("run")?.unwrap_or_default();
+        let status = home.status(&run, since)?;
+        // Nothing was lost up to here, so the same goes for the run it is in now.
+        if !status.went_back && run != status.serving && self.joined(&status)? {
+            self.db.set_meta("run", &status.serving)?;
+        }
+        Ok(status)
+    }
+
+    /// Whether this device has joined the library this home base serves.
+    fn joined(&self, status: &BaseStatus) -> Result<bool> {
+        Ok(self.db.meta("home_library")?.as_deref() == Some(status.library.as_str()))
     }
 
     /// Send what waits, then take in every change since the last sync, then fetch the files
     /// that changed. What a home base that can't be reached was to get goes on waiting.
     pub fn sync(&self, home: &HomeBase) -> Result<SyncReport> {
-        let status = home.status()?;
+        // Asked for: papers it couldn't take before are tried at once.
+        self.db.set_meta("papers_retry_at", "0")?;
+        self.sync_waiting(home)
+    }
+
+    /// A sync that leaves papers the home base couldn't take until their time comes.
+    pub fn sync_waiting(&self, home: &HomeBase) -> Result<SyncReport> {
+        let status = self.status_of(home)?;
         self.sync_with(home, &status)
     }
 
@@ -487,21 +564,33 @@ impl Library {
         let mut report = SyncReport::default();
 
         // 1. Papers of this device's own: all of them on the first sync with this home base,
-        // then those imported here since.
-        let first = self.db.meta("home_library")?.as_deref() != Some(status.library.as_str());
+        // then those imported here since. Of a home base that went back to a backup, this device
+        // may have what it lost: they join again.
+        let joined = self.joined(status)?;
+        report.went_back = joined && status.went_back;
+        let first = !joined || report.went_back;
         let own: Vec<Paper> = if first {
             self.db.papers()?
-        } else {
+        } else if self.papers_due()? {
             let keys = self.papers_to_send()?;
             keys.iter().filter_map(|k| self.db.find_by_any_key(k).transpose()).collect::<Result<_>>()?
+        } else {
+            Vec::new()
         };
         if !own.is_empty() {
-            self.merge_into(home, &own, &mut report)?;
+            let (renamed, left) = self.merge_into(home, &own, &mut report)?;
+            self.readdress(&renamed, !joined)?;
+            if !left.is_empty() {
+                self.db.set_meta("papers_retry_at", &(crate::db::now() + PAPERS_AGAIN).to_string())?;
+            }
+            self.db.set_meta("papers_to_send", &serde_json::to_string(&left)?)?;
+        } else if !joined {
+            self.readdress(&HashMap::new(), true)?;
         }
-        self.db.set_meta("papers_to_send", "[]")?;
         if first {
             self.db.transaction(|| {
                 self.db.set_meta("since", "0")?;
+                self.db.set_meta("run", "")?;
                 self.db.set_meta("home_library", &status.library)
             })?;
         }
@@ -510,7 +599,12 @@ impl Library {
         // was to be a new paper; one it couldn't take this time (its disk is full, say) stays,
         // and holds up nothing else.
         let mut asked: Vec<(String, String, bool)> = Vec::new();
+        let unsent: HashSet<String> = self.papers_to_send()?.into_iter().collect();
         for o in self.outgoing() {
+            // Its paper goes first.
+            if o.key.as_ref().is_some_and(|k| unsent.contains(k)) {
+                continue;
+            }
             match home.send_pdf(o.key.as_deref(), &o.pdf) {
                 Ok(key) => {
                     report.sent += 1;
@@ -537,12 +631,34 @@ impl Library {
             std::fs::remove_dir_all(&o.dir).with_context(|| format!("removing {}", o.dir.display()))?;
         }
 
-        // 3. The outbox, in order.
+        // 3. The outbox, in order. At an edit it couldn't make this time, the rest waits too. A
+        // paper still to be sent takes its edits with it: the home base doesn't know it.
+        if !unsent.is_empty() {
+            for (seq, json) in self.db.outbox()? {
+                let Ok(op) = serde_json::from_str::<Op>(&json) else { continue };
+                let mut rest = op.clone();
+                if !rest.map_keys(&mut |k| (!unsent.contains(k)).then(|| k.to_string())) {
+                    self.db.outbox_replace(seq, None)?;
+                } else if rest != op {
+                    self.db.outbox_replace(seq, Some(&serde_json::to_string(&rest)?))?;
+                }
+            }
+            for k in &unsent {
+                self.db.find_by_key(k)?.iter().for_each(|p| self.unsend(p));
+            }
+        }
         let waiting = self.db.outbox()?;
-        for chunk in waiting.chunks(BATCH) {
-            let ops: Vec<Op> = chunk.iter().filter_map(|(_, json)| serde_json::from_str(json).ok()).collect();
+        'outbox: for chunk in waiting.chunks(BATCH) {
+            let (seqs, ops): (Vec<i64>, Vec<Op>) = chunk.iter().filter_map(|(seq, json)| Some((*seq, serde_json::from_str::<Op>(json).ok()?))).unzip();
             let results = home.push(&ops)?;
-            for (op, r) in ops.iter().zip(&results) {
+            ensure!(results.len() == ops.len(), "The home base answered {} of {} edits", results.len(), ops.len());
+            for ((seq, op), r) in seqs.iter().zip(&ops).zip(&results) {
+                if r.later {
+                    report.errors.push(format!("{}: {}. It is sent again later", op.line(), r.error.clone().unwrap_or_default()));
+                    self.db.outbox_sent(seq - 1)?;
+                    break 'outbox;
+                }
+                report.sent += r.ok as usize;
                 if !r.ok {
                     report.rejected.push(format!("{}: {}", op.line(), r.error.clone().unwrap_or_default()));
                     if let Op::Read { keys } = op {
@@ -558,7 +674,6 @@ impl Library {
                     asked.push((input.clone(), key.clone(), here));
                 }
             }
-            report.sent += results.iter().filter(|r| r.ok).count();
             self.db.outbox_sent(chunk.last().map_or(0, |(seq, _)| *seq))?;
         }
 
@@ -568,9 +683,10 @@ impl Library {
         let mut files: Vec<(String, Vec<FileRef>)> = self.pending_files();
         loop {
             let page = home.changes(since)?;
+            let unsent = self.make_way(&page.changes)?;
             self.db.transaction(|| {
                 self.receive_new_keys(&page.changes)?;
-                for c in &page.changes {
+                for c in page.changes.iter().filter(|c| !(c.deleted && c.kind == "paper" && unsent.contains(&c.id))) {
                     self.receive(c, &mut links, &mut files)?;
                 }
                 Ok(())
@@ -578,7 +694,10 @@ impl Library {
             report.received += page.changes.len();
             report.deleted += page.changes.iter().filter(|c| c.deleted).count();
             since = page.latest;
-            self.db.set_meta("since", &since.to_string())?;
+            self.db.transaction(|| {
+                self.db.set_meta("since", &since.to_string())?;
+                self.db.set_meta("run", &page.run)
+            })?;
             self.save_pending_files(&files)?;
             if !page.more {
                 break;
@@ -621,9 +740,79 @@ impl Library {
         }
     }
 
+    /// Point what waits to be sent at the keys its papers have now: `renamed`, or those they were
+    /// given earlier. A device `joining` a home base knows none of its papers, so what waits for
+    /// a paper no longer here (its removal, say) goes: it would hit another of the same key.
+    fn readdress(&self, renamed: &HashMap<String, String>, joining: bool) -> Result<()> {
+        let key_now = |k: &str| -> Result<Option<String>> {
+            Ok(match renamed.get(k) {
+                Some(new) => Some(new.clone()),
+                None => self.db.find_by_any_key(k)?.map(|p| p.key).or_else(|| (!joining).then(|| k.to_string())),
+            })
+        };
+        self.db.transaction(|| {
+            for (seq, json) in self.db.outbox()? {
+                let Ok(op) = serde_json::from_str::<Op>(&json) else { continue };
+                let mut now = op.clone();
+                let mut failed = None;
+                let left = now.map_keys(&mut |k| key_now(k).unwrap_or_else(|e| { failed = Some(e); None }));
+                if let Some(e) = failed {
+                    return Err(e);
+                }
+                if !left {
+                    self.db.outbox_replace(seq, None)?;
+                } else if now != op {
+                    self.db.outbox_replace(seq, Some(&serde_json::to_string(&now)?))?;
+                }
+            }
+            Ok(())
+        })?;
+        for o in self.outgoing() {
+            let Some(k) = &o.key else { continue };
+            match key_now(k)? {
+                Some(now) if now == *k => {}
+                Some(now) => std::fs::write(o.dir.join("key"), now)?,
+                None => std::fs::remove_dir_all(&o.dir)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Papers of this device's own that are still to be sent make way for the home base's of the
+    /// same key or DOI, rather than being written over. Returns their keys.
+    fn make_way(&self, changes: &[Change]) -> Result<HashSet<String>> {
+        let mut unsent = self.papers_to_send()?;
+        let mut renamed = HashMap::new();
+        if unsent.is_empty() {
+            return Ok(HashSet::new());
+        }
+        for s in changes.iter().filter_map(|c| c.paper.as_ref()) {
+            for k in std::iter::once(&s.record.key).chain(&s.was) {
+                let Some(at) = unsent.iter().position(|u| u == k) else { continue };
+                let Some(mut p) = self.db.find_by_key(k)? else { continue };
+                let new = self.unique_key(&format!("{k}-here"), None)?;
+                self.change_key(&mut p, new.clone())?;
+                self.write_note(&p)?;
+                renamed.insert(k.clone(), new.clone());
+                unsent[at] = new;
+                self.db.set_meta("papers_to_send", &serde_json::to_string(&unsent)?)?;
+            }
+            if let Some(d) = s.record.doi.as_deref().filter(|d| !d.is_empty())
+                && let Some(p) = self.db.find_by_doi(d)?.filter(|p| unsent.contains(&p.key))
+            {
+                self.db.update(&Paper { doi: None, ..p })?;
+            }
+        }
+        if !renamed.is_empty() {
+            self.readdress(&renamed, false)?;
+        }
+        Ok(unsent.into_iter().collect())
+    }
+
     /// Merge papers of this device's into the home base's library, and take the keys it has
-    /// them under.
-    fn merge_into(&self, home: &HomeBase, own: &[Paper], report: &mut SyncReport) -> Result<()> {
+    /// them under. Returns the new keys by the old, and the papers it couldn't take, by their
+    /// key here.
+    fn merge_into(&self, home: &HomeBase, own: &[Paper], report: &mut SyncReport) -> Result<(HashMap<String, String>, Vec<String>)> {
         let theirs = home.papers()?;
         self.backfill_hashes()?;
         let here = self.db.paper_ids()?;
@@ -637,7 +826,9 @@ impl Library {
         let _ = std::fs::remove_file(&file);
         let taken = sent?;
         report.joined = taken.placed.len();
-        report.errors.extend(taken.errors);
+        report.errors.extend(taken.errors.into_iter().map(|e| format!("{e}. It stays on this device, and is sent again later")));
+        let mut renamed = HashMap::new();
+        let mut left = Vec::new();
 
         // Out of the way first, then to their new keys: two papers may swap theirs.
         let mut moving: Vec<(Paper, String)> = Vec::new();
@@ -647,22 +838,42 @@ impl Library {
                 Some(k) => k.clone(),
                 // Not taken: it must not be mistaken for the home base's paper of that key.
                 None if theirs.iter().any(|t| t.key == p.key) => format!("{}-here", p.key),
-                None => continue,
+                None => {
+                    left.push(p.key.clone());
+                    continue;
+                }
             };
+            if !taken.placed.contains_key(&p.key) {
+                left.push(to.clone());
+            }
+            renamed.insert(p.key.clone(), to.clone());
             let mut p = p.clone();
             let aside = self.unique_key("moving", None)?;
             self.change_key(&mut p, aside)?;
             moving.push((p, to));
         }
+        let known = self.papers_to_send()?;
+        let joined = self.db.meta("home_library")?.is_some_and(|l| !l.is_empty());
         for (mut p, to) in moving {
             if let Some(mut other) = self.db.find_by_key(&to)? {
-                let aside = self.unique_key(&format!("{to}-here"), None)?;
-                self.change_key(&mut other, aside)?;
+                let mine = own.iter().find(|o| o.id == other.id);
+                let merged = mine.is_some_and(|o| taken.placed.get(&o.key) == Some(&to));
+                if merged || mine.is_none() && joined && !known.contains(&other.key) {
+                    // This device's copy of the same paper: the home base has all of it.
+                    self.db.set_home_files(p.id, &self.db.home_files(other.id)?)?;
+                    self.remove(other.id)?;
+                } else {
+                    let aside = self.unique_key(&format!("{to}-here"), None)?;
+                    self.change_key(&mut other, aside.clone())?;
+                    left.retain(|k| *k != to);
+                    left.push(aside.clone());
+                    renamed.insert(mine.map_or_else(|| to.clone(), |o| o.key.clone()), aside);
+                }
             }
             self.change_key(&mut p, to)?;
             self.write_note(&self.db.paper(p.id)?)?;
         }
-        Ok(())
+        Ok((renamed, left))
     }
 
     /// Papers whose key changed on the home base keep their place here: the copy under the old
@@ -1078,10 +1289,9 @@ fn queue_mark(q: &View) -> (Option<i64>, usize, usize, Option<(i64, Duration)>) 
 
 /// Ask for news, sync if there is any or something waits here, and look at the queue.
 fn catch_up(lib: &Library, home: &HomeBase, state: &mut HomeState, on: &mut dyn FnMut(HomeEvent)) -> Result<()> {
-    state.status = home.status()?;
+    state.status = lib.status_of(home)?;
     let since = lib.db.meta("since")?.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-    let joined = lib.db.meta("home_library")?.as_deref() == Some(state.status.library.as_str());
-    if !joined || since != state.status.latest || lib.has_waiting()? {
+    if !lib.joined(&state.status)? || state.status.went_back || since != state.status.latest || lib.has_waiting()? {
         state.syncing = true;
         state.reached = true;
         on(HomeEvent::State(Box::new(state.clone())));

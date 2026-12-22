@@ -34,7 +34,20 @@ pub struct Changes {
     pub latest: i64,
     /// More changes wait: pull again from `latest`.
     pub more: bool,
+    /// The run of the home base that said so (see [`Library::begin_run`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub run: String,
 }
+
+/// A run of a home base, and the last change there was when it began.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Run {
+    id: String,
+    from: i64,
+}
+
+/// How many runs are remembered. A device away for longer joins again, which loses nothing.
+const RUNS_KEPT: usize = 500;
 
 /// A record as it stands now, or its deletion.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -145,6 +158,47 @@ pub enum Op {
 }
 
 impl Op {
+    /// Pass each paper's key it names through `to`, leaving out those it gives nothing for.
+    /// Returns whether the op still has something to do.
+    pub fn map_keys(&mut self, to: &mut impl FnMut(&str) -> Option<String>) -> bool {
+        match self {
+            Op::RemovePaper { key }
+            | Op::Star { key, .. }
+            | Op::SetReadState { key, .. }
+            | Op::SetNotes { key, .. }
+            | Op::AddTag { key, .. }
+            | Op::RemoveTag { key, .. }
+            | Op::SetInCollection { key, .. }
+            | Op::AddHighlight { key, .. }
+            | Op::RestoreReading { key, .. }
+            | Op::Reread { key, .. }
+            | Op::Stop { key }
+            | Op::ReadNext { key } => match to(key) {
+                Some(k) => *key = k,
+                None => return false,
+            },
+            Op::Read { keys } | Op::Unqueue { keys } => {
+                *keys = keys.iter().filter_map(|k| to(k)).collect();
+                return !keys.is_empty();
+            }
+            Op::AddPaper { .. }
+            | Op::RenameTag { .. }
+            | Op::DeleteTag { .. }
+            | Op::AddCollection { .. }
+            | Op::RenameCollection { .. }
+            | Op::DeleteCollection { .. }
+            | Op::SetHighlightComment { .. }
+            | Op::DeleteHighlight { .. }
+            | Op::AddFeed { .. }
+            | Op::DeleteFeed { .. }
+            | Op::DismissFeedItem { .. }
+            | Op::MarkFeedsSeen
+            | Op::CheckFeeds
+            | Op::Pause { .. } => {}
+        }
+        true
+    }
+
     /// What it does, for the person: "Add 10.1101/…", "Star li2013aligning".
     pub fn line(&self) -> String {
         let n = |keys: &[String]| if let [k] = keys { k.clone() } else { format!("{} papers", keys.len()) };
@@ -214,6 +268,10 @@ pub struct QueueEntry {
 #[serde(default)]
 pub struct Applied {
     pub ok: bool,
+    /// It failed for a reason that will pass (a full disk, say), or comes after one that did: the
+    /// device keeps it, and sends it again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub later: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// The paper an `add_paper` added or found.
@@ -227,14 +285,41 @@ impl Applied {
     }
 
     fn failed(e: anyhow::Error) -> Applied {
-        Applied { ok: false, error: Some(format!("{e:#}")), key: None }
+        Applied { ok: false, later: will_pass(&e), error: Some(format!("{e:#}")), key: None }
     }
 }
 
-/// Apply a device's ops in order. One that fails (its paper was removed elsewhere, say) is
-/// reported and skipped; the rest still apply, so one stale edit never blocks an outbox.
+/// Whether what went wrong is the machine's trouble rather than the edit's: trying again may work.
+fn will_pass(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        if let Some(e) = c.downcast_ref::<rusqlite::Error>() {
+            use rusqlite::ErrorCode::*;
+            matches!(e.sqlite_error_code(), Some(DiskFull | DatabaseBusy | DatabaseLocked | SystemIoFailure | CannotOpen | ReadOnly | OutOfMemory | PermissionDenied))
+        } else if let Some(e) = c.downcast_ref::<std::io::Error>() {
+            use std::io::ErrorKind::*;
+            !matches!(e.kind(), NotFound | InvalidInput | InvalidData | InvalidFilename | AlreadyExists | UnexpectedEof)
+        } else {
+            false
+        }
+    })
+}
+
+/// Apply a device's ops in order. One that can't be done (its paper was removed elsewhere, say)
+/// is reported and skipped; the rest still apply, so one stale edit never blocks an outbox. At
+/// one that fails for a reason that will pass, it stops: sent again after later ones, an old
+/// edit would undo a newer.
 pub fn apply_all(lib: &Library, queue: &Queue, ops: &[Op]) -> Vec<Applied> {
-    ops.iter().map(|op| apply(lib, queue, op).unwrap_or_else(Applied::failed)).collect()
+    let mut results = Vec::with_capacity(ops.len());
+    for op in ops {
+        let r = apply(lib, queue, op).unwrap_or_else(Applied::failed);
+        let stop = r.later;
+        results.push(r);
+        if stop {
+            break;
+        }
+    }
+    results.resize(ops.len(), Applied { later: true, error: Some("An edit before it could not be made yet".into()), ..Applied::default() });
+    results
 }
 
 /// Apply one op.
@@ -453,6 +538,38 @@ pub fn shareable(rel: &str) -> bool {
 }
 
 impl Library {
+    /// Note that a home base starts serving this library, and give this run of it an id. Devices
+    /// remember in which run they last synced, and up to which change.
+    pub fn begin_run(&self) -> Result<String> {
+        let mut runs = self.runs()?;
+        let id = self.db.new_uid()?;
+        runs.push(Run { id: id.clone(), from: self.db.latest_change()? });
+        runs.drain(..runs.len().saturating_sub(RUNS_KEPT));
+        self.db.set_meta("runs", &serde_json::to_string(&runs)?)?;
+        Ok(id)
+    }
+
+    fn runs(&self) -> Result<Vec<Run>> {
+        Ok(self.db.meta("runs")?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
+    }
+
+    /// Whether this library went back to an earlier state (a backup) since a device synced with
+    /// it: up to change `since`, in `run` (empty if the device doesn't know).
+    pub fn went_back(&self, run: &str, since: i64) -> Result<bool> {
+        if since > self.db.latest_change()? {
+            return Ok(true);
+        }
+        if run.is_empty() {
+            return Ok(false);
+        }
+        let runs = self.runs()?;
+        Ok(match runs.iter().position(|r| r.id == run) {
+            // What the device saw in that run was there when the next one began.
+            Some(i) => runs.get(i + 1).is_some_and(|next| next.from < since),
+            None => true,
+        })
+    }
+
     /// A queue of this library's papers, as its devices are told it.
     pub fn queue_state(&self, view: &View) -> QueueState {
         let entry = |id: i64| self.db.paper(id).ok().map(|p| QueueEntry { key: p.key.clone(), title: p.display_title().to_string(), ..QueueEntry::default() });
@@ -515,7 +632,7 @@ impl Library {
             }
             changes.push(change);
         }
-        Ok(Changes { changes, latest, more })
+        Ok(Changes { changes, latest, more, run: String::new() })
     }
 
     /// A paper as a device keeps it, or `None` if there is no paper by that key.
@@ -682,5 +799,42 @@ mod tests {
         for bad in ["", ".papyrus/library.db", "pdfs/../.papyrus/library.db", "/etc/passwd", "pdfs/", "notes/li2013.md", "figures/li2013/.hidden", "pdfs/a\\b"] {
             assert!(!shareable(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_full_disk_puts_edits_off_and_a_removed_paper_does_not() {
+        let (_dir, lib) = library();
+        lib.db.insert(&Paper { key: "a2020".into(), title: "A".into(), ..Paper::default() }).unwrap();
+        let long = "an hour of thinking ".repeat(50_000);
+        let ops = [
+            Op::Star { key: "gone2020".into(), on: true },
+            Op::SetNotes { key: "a2020".into(), notes: long.clone() },
+            Op::SetNotes { key: "a2020".into(), notes: "shorter".into() },
+        ];
+        lib.db.limit_growth(Some(2));
+        let r = apply_all(&lib, &Queue::new(), &ops);
+        assert_eq!(r.iter().map(|r| (r.ok, r.later)).collect::<Vec<_>>(), [(false, false), (false, true), (false, true)], "{r:?}");
+        lib.db.limit_growth(None);
+        let r = apply_all(&lib, &Queue::new(), &ops[1..]);
+        assert!(r.iter().all(|r| r.ok), "{r:?}");
+        assert_eq!(lib.db.find_by_key("a2020").unwrap().unwrap().user_notes, "shorter");
+    }
+
+    #[test]
+    fn a_library_knows_when_it_went_back() {
+        let (_dir, lib) = library();
+        let add = |k: &str| lib.db.insert(&Paper { key: k.into(), title: k.into(), ..Paper::default() }).unwrap();
+        add("a");
+        let first = lib.begin_run().unwrap();
+        add("b");
+        let seen = lib.db.latest_change().unwrap();
+        lib.db.compact_changes().unwrap();
+        let second = lib.begin_run().unwrap();
+        assert!(!lib.went_back(&first, seen).unwrap() && !lib.went_back(&second, seen).unwrap() && !lib.went_back("", seen).unwrap());
+        add("c");
+        assert!(!lib.went_back(&first, seen).unwrap());
+        assert!(lib.went_back(&first, seen + 1).unwrap(), "that run ended before the change the device saw");
+        assert!(lib.went_back("a run since lost", seen).unwrap());
+        assert!(lib.went_back("", seen + 100).unwrap());
     }
 }

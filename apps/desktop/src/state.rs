@@ -120,6 +120,8 @@ pub struct App {
     pub notes_were: String,
     /// Notes sent to be saved, which snapshots made before that don't have yet.
     pub notes_sent: HashMap<i64, Sent>,
+    /// What went wrong in the last sync, already said.
+    pub home_trouble: Option<String>,
     pub question: TextEdit,
     pub qa: Vec<Qa>,
     pub qa_gen: u64,
@@ -264,6 +266,7 @@ impl App {
             notes_for: None,
             notes_were: String::new(),
             notes_sent: HashMap::new(),
+            home_trouble: None,
             question: TextEdit::new(""),
             qa: Vec::new(),
             qa_gen: 0,
@@ -983,13 +986,20 @@ impl App {
                 self.pdf_for = None;
             }
         }
-        if let Some(e) = r.rejected.first().or(r.errors.first()) {
-            let more = match r.rejected.len() + r.errors.len() {
-                1 => String::new(),
-                n => format!(" (and {} more)", n - 1),
-            };
-            self.notify(format!("Home base: {e}{more}"), true);
+        if r.went_back {
+            self.notify("The home base went back to an earlier state (a backup?), so this device's papers were added to it again", false);
         }
+        let trouble = r.rejected.first().or(r.errors.first()).map(|e| match r.rejected.len() + r.errors.len() {
+            1 => format!("Home base: {e}"),
+            n => format!("Home base: {e} (and {} more)", n - 1),
+        });
+        // What goes on failing is tried every few seconds, and said once.
+        if trouble != self.home_trouble
+            && let Some(e) = &trouble
+        {
+            self.notify(e.clone(), true);
+        }
+        self.home_trouble = trouble;
     }
 
     /// Keep the PDF viewer on the selected paper while its tab shows.

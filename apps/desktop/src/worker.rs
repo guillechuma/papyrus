@@ -542,7 +542,20 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                             lib.send(Op::Read { keys })?;
                                         }
                                     }
-                                    (true, false) => lib.leave_home_base()?,
+                                    (true, false) => {
+                                        let (ids, errors) = lib.leave_home_base()?;
+                                        for id in ids {
+                                            // A phone reads nothing itself.
+                                            if crate::phone::MOBILE {
+                                                settle(&lib, id);
+                                            } else {
+                                                queue.push(Job::Process(id));
+                                            }
+                                        }
+                                        for e in errors {
+                                            send(Ev::Error(e));
+                                        }
+                                    }
                                     _ => {}
                                 }
                                 if wants_all && lib.has_home_base() {

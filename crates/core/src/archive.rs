@@ -378,7 +378,9 @@ impl Library {
         }
         let title = norm_title(&r.title);
         if title.len() < 12 {
-            return Ok(None);
+            // Too short to tell papers apart by, unless the key says the same and no PDF differs.
+            let same = |p: &Paper| p.year == r.year && norm_title(p.display_title()) == title && (p.doi.is_none() || r.doi.is_none()) && (pdf.is_none() || p.pdf.is_none());
+            return Ok(self.db.find_by_key(&r.key)?.filter(same).map(|p| p.id));
         }
         Ok(self.db.papers()?.into_iter().find(|p| p.year == r.year && norm_title(p.display_title()) == title && (p.doi.is_none() || r.doi.is_none())).map(|p| p.id))
     }
@@ -485,7 +487,8 @@ impl Library {
             }
             let notes = r.notes.trim();
             if !notes.is_empty() && !p.user_notes.contains(notes) {
-                let merged = if p.user_notes.trim().is_empty() { notes.to_string() } else { format!("{}\n\n---\n\n{notes}", p.user_notes.trim_end()) };
+                // Theirs may be mine, written on.
+                let merged = if notes.contains(p.user_notes.trim()) { notes.to_string() } else { format!("{}\n\n---\n\n{notes}", p.user_notes.trim_end()) };
                 self.db.set_user_notes(id, &merged)?;
             }
             self.add_parts(id, r, &marks, &versions)?;

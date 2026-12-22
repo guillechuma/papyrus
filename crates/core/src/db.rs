@@ -364,6 +364,14 @@ impl Db {
         Ok(v)
     }
 
+    /// Let the library grow by `pages` at most, as on a disk about to be full; `None`: freely.
+    #[cfg(test)]
+    pub(crate) fn limit_growth(&self, pages: Option<i64>) {
+        let now: i64 = self.conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        let to = pages.map_or(i64::from(u32::MAX - 1), |n| now + n);
+        self.conn.query_row(&format!("PRAGMA max_page_count = {to}"), [], |_| Ok(())).unwrap();
+    }
+
     /// The number of the last change, 0 for none.
     pub fn latest_change(&self) -> Result<i64> {
         Ok(self.conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM changes", [], |r| r.get(0))?)
@@ -393,6 +401,15 @@ impl Db {
     /// Forget the edits up to and including `seq`, once the home base has them.
     pub fn outbox_sent(&self, seq: i64) -> Result<()> {
         self.conn.execute("DELETE FROM outbox WHERE seq <= ?1", [seq])?;
+        Ok(())
+    }
+
+    /// Put another edit in the place of one that waits, or none.
+    pub fn outbox_replace(&self, seq: i64, op: Option<&str>) -> Result<()> {
+        match op {
+            Some(op) => self.conn.execute("UPDATE outbox SET op = ?2 WHERE seq = ?1", params![seq, op])?,
+            None => self.conn.execute("DELETE FROM outbox WHERE seq = ?1", [seq])?,
+        };
         Ok(())
     }
 

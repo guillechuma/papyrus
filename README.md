@@ -110,7 +110,7 @@ machine other than its Tailscale name or address. `--address 127.0.0.1` runs it 
 Nothing about your tailnet is stored in Papyrus.
 
 ```
-GET  /v1/status                   version, reader, model, queue
+GET  /v1/status?since=N&run=ID   version, reader, queue, latest change, whether a backup was put back
 GET  /v1/changes?since=N          records changed after N, as they are now (sync pull)
 POST /v1/ops                      {"ops": [...]}: a device's edits and requests (sync push)
 GET  /v1/files/<path>             a paper's PDF, text or figure (ETag: its content hash)

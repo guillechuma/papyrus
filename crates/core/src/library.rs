@@ -15,7 +15,7 @@
 use crate::agent::{Agent, Harness, LibraryContext, find_harness};
 use crate::db::{Db, now};
 use crate::fetch::{FullText, Input, Meta, parse_input};
-use crate::model::{Link, Paper, Reference, Status, Summary};
+use crate::model::{Link, Paper, Reference, Related, Status, Summary};
 use crate::note::NoteContext;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -507,22 +507,29 @@ impl Library {
         self.change_key(p, key)
     }
 
-    /// Give a paper another key, moving its files along. The key must be free.
+    /// Give a paper another key, moving its files along. The key must be free. If the record can't
+    /// be written, the files stay where it says they are.
     pub(crate) fn change_key(&self, p: &mut Paper, key: String) -> Result<()> {
         if key == p.key {
             return Ok(());
         }
-        if let Some(rel) = &p.pdf {
-            let new_rel = format!("pdfs/{key}.pdf");
-            if std::fs::rename(self.root.join(rel), self.root.join(&new_rel)).is_ok() {
-                p.pdf = Some(new_rel);
-            }
+        let mut new = Paper { key, ..p.clone() };
+        let pdf = self.pdf_path(p).map(|from| (from, format!("pdfs/{}.pdf", new.key)));
+        if let Some((_, rel)) = &pdf {
+            new.pdf = Some(rel.clone());
         }
-        let _ = std::fs::rename(self.text_path(&p.key), self.text_path(&key));
-        let _ = std::fs::rename(self.figures_dir(&p.key), self.figures_dir(&key));
+        self.db.update(&new)?;
+        if let Some((from, rel)) = pdf
+            && std::fs::rename(from, self.root.join(rel)).is_err()
+        {
+            new.pdf = p.pdf.clone();
+            self.db.update(&new)?;
+        }
+        let _ = std::fs::rename(self.text_path(&p.key), self.text_path(&new.key));
+        let _ = std::fs::rename(self.figures_dir(&p.key), self.figures_dir(&new.key));
         let _ = std::fs::remove_file(self.note_path(&p.key));
-        p.key = key;
-        self.db.update(p)
+        *p = new;
+        Ok(())
     }
 
     fn step(&self, p: &mut Paper, status: Status, detail: &str, progress: &mut dyn FnMut(Status, &str)) -> Result<()> {
@@ -697,8 +704,19 @@ impl Library {
         if p.venue.is_none() && !summary.venue.is_empty() {
             p.venue = Some(summary.venue.clone());
         }
-        if p.doi.is_none() && !summary.doi.is_empty() {
-            p.doi = crate::fetch::find_doi(&summary.doi);
+        if p.doi.is_none()
+            && let Some(doi) = crate::fetch::find_doi(&summary.doi)
+        {
+            match self.db.find_by_doi(&doi)? {
+                // Read already, so it stays, linked to the one that has the DOI: they may be a
+                // preprint and its article, and which to keep is for the person to say.
+                Some(other) => {
+                    if !summary.related.iter().any(|r| r.key == other.key) {
+                        summary.related.push(Related { key: other.key, relation: "same-work".into(), note: format!("Both give the DOI {doi}.") });
+                    }
+                }
+                None => p.doi = Some(doi),
+            }
         }
         self.rekey(p)?;
         let new_text = self.text_path(&p.key);
@@ -1205,5 +1223,41 @@ mod tests {
         assert_eq!(ids.len(), 1);
         assert!(own.join("b.pdf").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_doi_another_paper_has_links_the_two() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut lib = throwaway("same-doi");
+        let first = lib.db.insert(&Paper { key: "a2020".into(), doi: Some("10.1234/abc.5".into()), title: "A".into(), status: Status::Ready, ..Paper::default() }).unwrap();
+        let reply = serde_json::json!({ "structured_output": { "title": "Preprint of A", "authors": ["Ann Lee"], "year": 2020, "doi": "10.1234/abc.5", "tldr": "t", "summary": "s" } });
+        let exe = lib.root.join("claude");
+        std::fs::write(&exe, format!("#!/bin/sh\ncat > /dev/null\ncat <<'EOF'\n{reply}\nEOF\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        lib.config.claude_path = exe.display().to_string();
+        let rel = "pdfs/new-1.pdf".to_string();
+        std::fs::write(lib.root.join(&rel), "%PDF-").unwrap();
+        let id = lib.db.insert(&Paper { key: "new-1".into(), title: "scan".into(), source: Some("local".into()), pdf: Some(rel), ..Paper::default() }).unwrap();
+
+        let mut p = lib.db.paper(id).unwrap();
+        lib.read_text(&mut p, "A scan with no DOI printed.", &lib.agent().unwrap(), &mut |_, _| {}).unwrap();
+        let p = lib.db.paper(id).unwrap();
+        assert_eq!((p.status, p.doi.as_deref(), p.title.as_str()), (Status::Ready, None, "Preprint of A"));
+        assert!(!is_provisional(&p.key) && lib.pdf_path(&p).is_some(), "{p:?}");
+        let links = lib.db.links_of(id).unwrap();
+        assert_eq!(links.iter().map(|l| (l.other_id, l.relation.as_str())).collect::<Vec<_>>(), [(first, "same-work")]);
+        let _ = std::fs::remove_dir_all(&lib.root);
+    }
+
+    #[test]
+    fn files_stay_put_when_a_new_key_cannot_be_saved() {
+        let lib = throwaway("rekey-fails");
+        lib.db.insert(&Paper { key: "taken".into(), title: "T".into(), ..Paper::default() }).unwrap();
+        std::fs::write(lib.root.join("pdfs/a.pdf"), "%PDF-").unwrap();
+        let id = lib.db.insert(&Paper { key: "a".into(), title: "A".into(), pdf: Some("pdfs/a.pdf".into()), ..Paper::default() }).unwrap();
+        let mut p = lib.db.paper(id).unwrap();
+        assert!(lib.change_key(&mut p, "taken".into()).is_err());
+        assert!(p.key == "a" && lib.pdf_path(&lib.db.paper(id).unwrap()).is_some());
+        let _ = std::fs::remove_dir_all(&lib.root);
     }
 }
