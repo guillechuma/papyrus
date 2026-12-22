@@ -313,6 +313,33 @@ impl Library {
         }
     }
 
+    /// Find the figures of papers that came with their PDF and without being read here (from a
+    /// device's own library, say), and add them to their notes. Returns how many papers.
+    pub fn cut_missing_figures(&self) -> Result<usize> {
+        let mut n = 0;
+        for p in self.db.papers()? {
+            let dir = self.figures_dir(&p.key);
+            // One being read gets its figures then.
+            if p.status.busy() || self.pdf_path(&p).is_none() || crate::figures::load(&dir).is_some() {
+                continue;
+            }
+            if let Err(e) = self.figures(&p) {
+                eprintln!("figures of {}: {e:#}", p.key);
+                continue;
+            }
+            match self.db.find_by_key(&p.key)? {
+                Some(p) => {
+                    self.write_note(&p)?;
+                    self.db.touch(p.id)?;
+                    n += 1;
+                }
+                // Removed or renamed meanwhile.
+                None => drop(std::fs::remove_dir_all(dir)),
+            }
+        }
+        Ok(n)
+    }
+
     pub fn pdf_path(&self, p: &Paper) -> Option<PathBuf> {
         p.pdf.as_ref().map(|rel| self.root.join(rel)).filter(|p| p.is_file())
     }

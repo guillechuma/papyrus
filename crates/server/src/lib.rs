@@ -37,7 +37,7 @@ use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use http::{Listener, Request, Response, Service};
@@ -110,6 +110,8 @@ struct Shared {
     serving: String,
     jobs: Arc<Mutex<HashMap<u64, JobState>>>,
     next_job: AtomicU64,
+    /// Papers came in with PDFs whose figures are still to be found.
+    figures: mpsc::Sender<()>,
 }
 
 /// A running home base.
@@ -147,12 +149,26 @@ impl Server {
         }
         drop(lib);
 
-        let shared = Arc::new(Shared { spare: Mutex::default(), root: opts.root.clone(), queue: queue.clone(), guard, jobs: Arc::default(), serving, next_job: AtomicU64::new(1) });
+        let (figures, wanted) = mpsc::channel();
+        let shared = Arc::new(Shared { spare: Mutex::default(), root: opts.root.clone(), queue: queue.clone(), guard, jobs: Arc::default(), serving, next_job: AtomicU64::new(1), figures });
         let http = Listener::start(SocketAddr::new(ip, opts.port), http::SILENCE, shared.clone()).with_context(|| format!("listening on {ip}:{}", opts.port))?;
 
         let root = opts.root.clone();
         std::thread::Builder::new().name("papyrus-pipeline".into()).spawn(move || {
             queue::run(&root, &queue, &mut |e| log_event(&root, e));
+        })?;
+        // Figures of papers that came with their readings: once now, then after each import.
+        let root = opts.root.clone();
+        std::thread::Builder::new().name("papyrus-figures".into()).spawn(move || {
+            loop {
+                if let Err(e) = Library::open(&root).and_then(|lib| lib.cut_missing_figures()) {
+                    eprintln!("figures: {e:#}");
+                }
+                if wanted.recv().is_err() {
+                    return;
+                }
+                while wanted.try_recv().is_ok() {}
+            }
         })?;
         if opts.upkeep {
             std::thread::Builder::new().name("papyrus-upkeep".into()).spawn(move || upkeep(&shared))?;
@@ -387,6 +403,7 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
             for (from, id) in r.placed {
                 taken.placed.insert(from, lib.db.paper(id)?.key);
             }
+            let _ = shared.figures.send(());
             Ok(Reply::Json(serde_json::to_value(taken).map_err(anyhow::Error::from)?))
         }
         ("POST", ["v1", "ask"]) => {

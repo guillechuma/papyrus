@@ -1084,7 +1084,9 @@ impl Library {
             report.bytes += bytes.len() as u64;
         }
         let keep: HashSet<&str> = refs.iter().map(|f| f.path.as_str()).collect();
-        if let Ok(entries) = std::fs::read_dir(self.figures_dir(&p.key)) {
+        // Until the home base has looked for them itself, the ones here are the only ones.
+        if keep.contains(format!("figures/{}/figures.json", p.key).as_str())
+            && let Ok(entries) = std::fs::read_dir(self.figures_dir(&p.key)) {
             for e in entries.flatten() {
                 let rel = format!("figures/{}/{}", p.key, e.file_name().to_string_lossy());
                 if e.path().is_file() && !keep.contains(rel.as_str()) {

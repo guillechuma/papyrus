@@ -524,3 +524,35 @@ fn leaving_a_home_base_keeps_what_waited_for_it() {
     assert!(mac.waiting_for_home().unwrap().is_empty() && !mac.has_waiting().unwrap());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn figures_survive_joining_a_home_base() {
+    let dir = folder("figures");
+    let (server, home) = serve(dir.join("home"));
+    let base = Library::open(dir.join("home")).unwrap();
+    let mac = Library::open(dir.join("mac")).unwrap();
+    std::fs::write(mac.root.join("pdfs/k2020.pdf"), common::pdf()).unwrap();
+    let id = mac.db.insert(&Paper { key: "k2020".into(), title: "A study of something quite particular".into(), pdf: Some("pdfs/k2020.pdf".into()), status: Status::Ready, ..Paper::default() }).unwrap();
+    let figures = mac.figures_dir("k2020");
+    std::fs::create_dir_all(&figures).unwrap();
+    std::fs::write(figures.join("fig1.png"), "a picture").unwrap();
+
+    // Whether or not the home base has looked for the figures by the time this sync ends, the
+    // device never has fewer than it.
+    let r = mac.sync(&home).unwrap();
+    assert!(r.joined == 1 && r.errors.is_empty(), "{r:?}");
+    let index = |lib: &Library| lib.figures_dir("k2020").join("figures.json");
+    assert!(figures.join("fig1.png").is_file() || index(&mac).is_file());
+    wait_for("the home base to find the figures", || index(&base).is_file());
+    wait_for("them to reach the device", || {
+        mac.sync(&home).unwrap();
+        index(&mac).is_file()
+    });
+    assert!(!figures.join("fig1.png").exists(), "the home base's are the ones that count, once it has them");
+    assert_eq!(mac.db.paper(id).unwrap().key, "k2020");
+
+    // Found once: nothing changes after that.
+    assert_eq!(base.cut_missing_figures().unwrap(), 0);
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

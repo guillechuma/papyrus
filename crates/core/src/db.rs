@@ -636,6 +636,12 @@ impl Db {
         Ok(())
     }
 
+    /// Log a change to a paper whose files changed and whose record didn't.
+    pub fn touch(&self, id: i64) -> Result<()> {
+        self.conn.execute("UPDATE papers SET updated_at=?2 WHERE id=?1", params![id, now()])?;
+        Ok(())
+    }
+
     pub fn set_starred(&self, id: i64, starred: bool) -> Result<()> {
         self.conn.execute("UPDATE papers SET starred=?2 WHERE id=?1", params![id, starred as i64])?;
         Ok(())
