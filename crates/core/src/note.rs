@@ -2,7 +2,7 @@
 //! `[[links]]` and `#tags`), built from sections the app also shows on their own.
 
 use crate::model::{LinkView, Paper, Summary};
-use crate::sources::link_accessions;
+use crate::sources;
 use std::fmt::Write;
 
 fn yaml_str(s: &str) -> String {
@@ -62,7 +62,7 @@ pub fn methods(s: &Summary) -> String {
     // Short, and often what one comes for: before the long parts.
     let said = m.data_code_availability.trim();
     if !said.trim_end_matches('.').eq_ignore_ascii_case("not stated") {
-        para(&mut out, "Data & code availability", &link_accessions(said));
+        para(&mut out, "Data & code availability", &sources::link(said));
     }
     para(&mut out, "How it was done", &m.overview);
     if !s.equations.is_empty() {
@@ -78,7 +78,7 @@ pub fn methods(s: &Summary) -> String {
             }
         }
     }
-    let datasets: Vec<String> = m.datasets.iter().map(|d| link_accessions(d)).collect();
+    let datasets: Vec<String> = m.datasets.iter().map(|d| sources::link(d)).collect();
     let lists: [(&str, &Vec<String>); 4] = [
         ("Techniques", &m.techniques),
         ("Organisms & systems", &m.organisms_or_systems),

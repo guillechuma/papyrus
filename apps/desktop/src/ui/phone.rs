@@ -1,14 +1,14 @@
-//! One screen at a time, for a phone: the menu, the list or a page, the paper. The panes are the
-//! desktop's own; this puts them in a sliding stack, clear of the notch and the keyboard.
+//! One screen at a time, for a phone: the list, a page, the paper, with the menu in a sheet. The
+//! panes are the desktop's own; this puts them in a sliding stack, clear of the notch and the keyboard.
 
-use crate::phone::{MOBILE, Screen};
+use crate::phone::{MENU_FRACTION, MOBILE, Screen};
 use crate::state::{App, Page};
 use crate::theme::{GLYPH, g, icon};
 use crate::ui::{detail, list, palette, sidebar};
 use crate::worker::Cmd;
 use papyrus_core::Status;
 use rune::{Cx, El, ScrollSpec, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, NavigationPage, NavigationStack, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, NavigationPage, NavigationStack, Sheet, TextInput};
 use std::cell::RefCell;
 
 /// What a page's bar says.
@@ -26,15 +26,10 @@ pub fn screens(s: &App, cx: &mut Cx<App>, k: &Kit, layer: &mut Vec<El>) -> El {
         .with_cx(cx)
         .pad_bottom_safe_area(false)
         .page(|screen| match screen {
-            Screen::Menu => NavigationPage::new("menu", "Papyrus", menu(s, k)),
-            Screen::Main => {
-                let page = s.main_page();
-                let content = match page {
-                    Page::Library => list::list(s, k, &mut floating.borrow_mut()),
-                    _ => super::page_view(s, page, k, &mut floating.borrow_mut()),
-                };
-                let mut p = NavigationPage::new("main", title(s, page), content).back_label("Menu");
-                if page == Page::Library && !s.snap.papers.is_empty() {
+            Screen::List => {
+                let menu = crate::theme::gbtn(g::BARS, "Menu", k).on_press(|s: &mut App| drop(s.menu.open())).key("menu-btn");
+                let mut p = NavigationPage::new("list", title(s, Page::Library), list::list(s, k, &mut floating.borrow_mut())).leading(menu);
+                if !s.snap.papers.is_empty() {
                     p = p.trailing(
                         crate::theme::gbtn(if s.add_open { g::TIMES } else { g::PLUS }, if s.add_open { "Done adding" } else { "Add papers" }, k)
                             .on_press(|s: &mut App, tx: &mut Tx| {
@@ -50,6 +45,9 @@ pub fn screens(s: &App, cx: &mut Cx<App>, k: &Kit, layer: &mut Vec<El>) -> El {
                 }
                 p
             }
+            Screen::Page(page) => {
+                NavigationPage::new("page", title(s, *page), super::page_view(s, *page, k, &mut floating.borrow_mut())).back_label(title(s, Page::Library))
+            }
             Screen::Paper => {
                 let mut p = NavigationPage::new("paper", "", detail::detail(s, k, &mut floating.borrow_mut()));
                 if let Some(paper) = s.selected_paper() {
@@ -62,6 +60,9 @@ pub fn screens(s: &App, cx: &mut Cx<App>, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_pop(|s: &mut App, screen: &Screen, _: &mut Tx| s.leave_screen(*screen))
         .build(k);
     layer.append(&mut floating.borrow_mut());
+    // The grabber and the padding around it take the rest of the sheet.
+    let height = cx.window_size().1 * MENU_FRACTION - 56.0 - bottom.max(cx.keyboard_inset());
+    Sheet::new("menu", &s.menu).label("Menu").close_button(false).bind(|s: &mut App| &mut s.menu).child(menu(s, k).h(height)).build(k, cx, layer);
     // The home indicator's room, or the keyboard's.
     col()
         .w_full()
@@ -74,7 +75,7 @@ pub fn screens(s: &App, cx: &mut Cx<App>, k: &Kit, layer: &mut Vec<El>) -> El {
 
 fn menu(s: &App, k: &Kit) -> El {
     let c = &k.c;
-    let mut out = col().w_full().h_full().min_h(0.0).child(col().w_full().grow(1.0).min_h(0.0).px(10.0).pt(8.0).child(sidebar::sidebar(s, k)));
+    let mut out = col().w_full().min_h(0.0).child(col().w_full().grow(1.0).min_h(0.0).child(sidebar::sidebar(s, k)));
     if s.on_home_base() {
         let (glyph, line, wrong) = crate::home::line(&s.home);
         out = out.child(

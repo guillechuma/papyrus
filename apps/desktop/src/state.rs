@@ -177,9 +177,9 @@ pub struct App {
     pub compare_sel: Vec<i64>,
     /// Focus mode: the open paper alone in the window (F, Esc to leave).
     pub reading: bool,
-    /// On a phone, where one screen shows at a time (see `phone`): whether it is the menu, or
-    /// a paper, and the page a paper was opened from.
-    pub menu_open: bool,
+    /// On a phone, where one screen shows at a time (see `phone`): the menu, whether it is
+    /// a paper, and the page it was opened from.
+    pub menu: rune_kit::SheetState,
     pub paper_open: bool,
     pub back_to: Option<Page>,
     pub nav: rune_kit::NavigationStackState<crate::phone::Screen>,
@@ -331,7 +331,7 @@ impl App {
             compare_mode: false,
             compare_sel: Vec::new(),
             reading: false,
-            menu_open: false,
+            menu: crate::phone::menu_sheet(),
             paper_open: false,
             back_to: None,
             nav: crate::phone::first_screens(),

@@ -104,9 +104,26 @@ fn map(text: &str, f: impl Fn(&str, &str) -> String) -> String {
     out
 }
 
-/// Accession numbers and DOIs in Markdown, as links to their pages.
-pub fn link_accessions(md: &str) -> String {
-    map(md, |id, page| format!("[{id}]({page})"))
+/// Markdown with its accession numbers and DOIs as links to their pages, and long web addresses
+/// shown short: one can be wider than a phone.
+pub fn link(md: &str) -> String {
+    map(md, |id, page| format!("[{id}]({page})")).split_inclusive(char::is_whitespace).map(shorten).collect()
+}
+
+/// The longest address shown whole.
+const LONGEST: usize = 36;
+
+/// A word that is a long web address, as a link reading "bioconductor.org/…/DESeq2.html".
+fn shorten(word: &str) -> String {
+    let Some(at) = word.find("http://").or_else(|| word.find("https://")).filter(|_| !word.contains("](") && !word.contains('<')) else { return word.to_string() };
+    let short = bare(&word[at..]);
+    let end = at + word[at..].find(short).unwrap_or(0) + short.len();
+    let (Some((host, _)), Some((_, last))) = (short.split_once('/'), short.rsplit_once('/')) else { return word.to_string() };
+    if short.chars().count() <= LONGEST {
+        return word.to_string();
+    }
+    let last: String = if last.chars().count() > LONGEST - 10 { last.chars().take(LONGEST - 11).chain(['…']).collect() } else { last.to_string() };
+    format!("{}[{host}/…/{last}]({}){}", &word[..at], &word[at..end], &word[end..])
 }
 
 /// An address without what varies between writings of it.
@@ -203,13 +220,24 @@ mod tests {
     #[test]
     fn accessions_become_links() {
         assert_eq!(
-            link_accessions("Raw data: SRA:SRP004777, GSE1234 and E-MTAB-567."),
+            link("Raw data: SRA:SRP004777, GSE1234 and E-MTAB-567."),
             "Raw data: SRA:[SRP004777](https://www.ncbi.nlm.nih.gov/sra/?term=SRP004777), [GSE1234](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE1234) and [E-MTAB-567](https://www.ebi.ac.uk/biostudies/arrayexpress/studies/E-MTAB-567)."
         );
-        assert_eq!(link_accessions("NC_000913.3; (doi:10.5281/zenodo.123)."), "[NC_000913.3](https://www.ncbi.nlm.nih.gov/nuccore/NC_000913.3); (doi:[10.5281/zenodo.123](https://doi.org/10.5281/zenodo.123)).");
-        assert_eq!(link_accessions("SRR1039508–SRR1039523").matches("](").count(), 2);
+        assert_eq!(link("NC_000913.3; (doi:10.5281/zenodo.123)."), "[NC_000913.3](https://www.ncbi.nlm.nih.gov/nuccore/NC_000913.3); (doi:[10.5281/zenodo.123](https://doi.org/10.5281/zenodo.123)).");
+        assert_eq!(link("SRR1039508–SRR1039523").matches("](").count(), 2);
         for same in ["https://x.org/SRP004777", "[SRP004777](https://x.org)", "GSE", "MYSRP004777", "SRP004777x", "version 10.2", "CRA 12", "C57BL/6J, 10 vs 11 – naïve"] {
-            assert_eq!(link_accessions(same), same);
+            assert_eq!(link(same), same);
+        }
+    }
+
+    #[test]
+    fn long_addresses_are_shown_short() {
+        assert_eq!(
+            link("(http://www.bioconductor.org/packages/release/bioc/html/DESeq2.html). Next"),
+            "([bioconductor.org/…/DESeq2.html](http://www.bioconductor.org/packages/release/bioc/html/DESeq2.html)). Next"
+        );
+        for same in ["see https://github.com/lh3/bwa.", "https://example.org/", "[x](https://example.org/a/very/long/way/down/to/the/end)", "none"] {
+            assert_eq!(link(same), same);
         }
     }
 

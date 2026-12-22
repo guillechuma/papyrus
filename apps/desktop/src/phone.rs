@@ -1,5 +1,5 @@
 //! Papyrus in the hand. An iPhone, and an iPad held upright, show one screen at a time, each a
-//! step deeper: the menu, a list or page, a paper. An iPad on its side has room for the
+//! step deeper: the list of papers, a page, a paper. The menu is a sheet over the list. An iPad on its side has room for the
 //! desktop's three panes.
 //!
 //! What is open is kept in plain fields ([`App::screens`] reads them), which any handler may
@@ -10,7 +10,7 @@ use crate::state::{App, Filter, Page};
 use crate::worker::Cmd;
 use rune::Tx;
 use rune_kit::shell::NavigationPhase;
-use rune_kit::{NavigationStack, NavigationStackState};
+use rune_kit::{NavigationStack, NavigationStackState, SheetConfig, SheetDesktopPresentation, SheetDetent, SheetState};
 use std::path::PathBuf;
 
 /// Whether this is a device no reader (Claude Code, pi) runs on: papers are read on a home base
@@ -19,9 +19,10 @@ pub const MOBILE: bool = cfg!(target_os = "ios");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
-    Menu,
-    /// The list of papers, or the page that is open.
-    Main,
+    /// The list of papers, under everything else.
+    List,
+    /// Ask, Following, Settings and the like.
+    Page(Page),
     Paper,
 }
 
@@ -42,19 +43,29 @@ fn stack(screens: &[Screen]) -> NavigationStackState<Screen> {
 }
 
 pub fn first_screens() -> NavigationStackState<Screen> {
-    stack(&[Screen::Menu, Screen::Main])
+    stack(&[Screen::List])
 }
 
+/// The menu, closed. It has one height: all of it shows.
+pub fn menu_sheet() -> SheetState {
+    SheetState::with_config(SheetConfig::default().detents(&[SheetDetent::Large]).large_fraction(MENU_FRACTION).desktop_presentation(SheetDesktopPresentation::Sheet))
+}
+
+/// How much of the screen the menu covers.
+pub const MENU_FRACTION: f32 = 0.86;
+
 impl App {
-    /// The screens on the way to what is open, the menu first.
-    pub fn screens(&self) -> &'static [Screen] {
-        if self.menu_open {
-            &[Screen::Menu]
-        } else if self.paper_open && self.page == Page::Library && self.selected_paper().is_some() {
-            &[Screen::Menu, Screen::Main, Screen::Paper]
-        } else {
-            &[Screen::Menu, Screen::Main]
+    /// The screens on the way to what is open, the list first.
+    pub fn screens(&self) -> Vec<Screen> {
+        let mut out = vec![Screen::List];
+        let page = self.main_page();
+        if page != Page::Library {
+            out.push(Screen::Page(page));
         }
+        if self.paper_open && self.page == Page::Library && self.selected_paper().is_some() {
+            out.push(Screen::Paper);
+        }
+        out
     }
 
     /// The page under an open paper (what Back returns to), or the one that is open.
@@ -65,7 +76,7 @@ impl App {
     /// Show a page, from the menu or a link.
     pub fn go(&mut self, page: Page) {
         self.page = page;
-        self.menu_open = false;
+        let _ = self.menu.close();
         self.paper_open = false;
         self.back_to = None;
     }
@@ -78,7 +89,7 @@ impl App {
 
     pub fn open_paper_from(&mut self, id: i64, from: Page) {
         self.select(id);
-        self.menu_open = false;
+        let _ = self.menu.close();
         self.paper_open = true;
         self.back_to = (from != Page::Library).then_some(from);
     }
@@ -91,14 +102,17 @@ impl App {
                 self.paper_open = false;
                 self.page = self.back_to.take().unwrap_or(Page::Library);
             }
-            Screen::Main => self.menu_open = true,
-            Screen::Menu => {}
+            Screen::Page(_) => {
+                self.page = Page::Library;
+                self.back_to = None;
+            }
+            Screen::List => {}
         }
     }
 
     /// Put the stack where the app stands, without a slide (at launch).
     pub fn set_screens(&mut self) {
-        self.nav = stack(self.screens());
+        self.nav = stack(&self.screens());
     }
 
     /// Slide to the screen that is open now, if the stack isn't there. Called each frame.
@@ -117,6 +131,11 @@ impl App {
         }
         while self.nav.depth() > want.len() {
             NavigationStack::pop(&mut self.nav, tx);
+            changed = true;
+        }
+        // Another page from the menu takes the place of the one that was open.
+        if self.nav.entries() != &want[..self.nav.depth()] {
+            self.set_screens();
             changed = true;
         }
         while let Some(next) = want.get(self.nav.depth()) {
@@ -199,15 +218,16 @@ mod tests {
     fn a_paper_opens_over_the_page_it_was_opened_from() {
         let paper = |id| papyrus_core::Paper { id, key: format!("p{id}"), ..Default::default() };
         let mut s = App::new("/nowhere".into(), crate::worker::Snapshot { papers: vec![paper(1), paper(2)], ..Default::default() });
-        assert_eq!(s.screens(), [Screen::Menu, Screen::Main], "the list, whatever the desktop has selected");
+        assert_eq!(s.screens(), [Screen::List], "the list, whatever the desktop has selected");
         s.go(Page::Ask);
         s.open_key("p2");
         assert_eq!((s.screens().len(), s.main_page(), s.selected), (3, Page::Ask, Some(2)));
         s.leave_screen(Screen::Paper);
-        assert_eq!((s.screens().len(), s.page), (2, Page::Ask), "back to the answer it was cited in");
-        s.leave_screen(Screen::Main);
-        assert_eq!(s.screens(), [Screen::Menu]);
-        s.set_filter(Filter::All);
-        assert_eq!((s.screens().len(), s.main_page()), (2, Page::Library));
+        assert_eq!(s.screens(), [Screen::List, Screen::Page(Page::Ask)], "back to the answer it was cited in");
+        s.leave_screen(Screen::Page(Page::Ask));
+        assert_eq!((s.screens(), s.page), (vec![Screen::List], Page::Library), "every way back ends at the list");
+        let _ = s.menu.open();
+        s.set_filter(Filter::Starred);
+        assert_eq!((s.screens(), s.menu.is_open()), (vec![Screen::List], false), "the menu closes on a choice");
     }
 }

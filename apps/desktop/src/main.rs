@@ -253,8 +253,9 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         s.page = Page::Compare;
     }),
     // One screen at a time: with `--size 393x852`.
-    ("phone-menu", |s| s.menu_open = true),
+    ("phone-menu", |s| drop(s.menu.open())),
     ("phone-paper", |s| phone_paper(s, Tab::Overview)),
+    ("phone-methods", |s| phone_paper(s, Tab::Methods)),
     ("phone-pdf", |s| phone_paper(s, Tab::Pdf)),
     ("phone-figures", |s| phone_paper(s, Tab::Figures)),
     ("phone-reread", |s| {
