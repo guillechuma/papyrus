@@ -41,12 +41,13 @@ const PAGES: [(Page, &str); 7] = [
     (Page::Queue, "queue"),
 ];
 
-fn filter_name(f: &Filter) -> String {
+pub fn filter_name(f: &Filter) -> String {
     match f {
         Filter::All => "all".into(),
         Filter::Starred => "starred".into(),
         Filter::NeedsPdf => "needs-pdf".into(),
         Filter::Unread => "unread".into(),
+        Filter::Attention => "attention".into(),
         Filter::Collection(id) => format!("collection:{id}"),
         Filter::Tag(t) => format!("tag:{t}"),
         Filter::Reading(r) => format!("reading:{}", r.as_str()),
@@ -62,6 +63,7 @@ fn parse_filter(s: &str) -> Option<Filter> {
             "starred" => Filter::Starred,
             "needs-pdf" => Filter::NeedsPdf,
             "unread" => Filter::Unread,
+            "attention" => Filter::Attention,
             _ => Filter::All,
         },
     })
@@ -172,6 +174,7 @@ mod tests {
             Filter::Starred,
             Filter::NeedsPdf,
             Filter::Unread,
+            Filter::Attention,
             Filter::Collection(7),
             Filter::Tag("rna-seq".into()),
             Filter::Reading(ReadState::ToRead),

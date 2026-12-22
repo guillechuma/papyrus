@@ -1,19 +1,18 @@
-//! The navigation sidebar: library views, collections, tags, Ask, Settings.
+//! The navigation sidebar: places, your reading pile, collections, Settings. Tags and the other
+//! filters are in the list's own filter menu.
 
 use crate::state::{App, Filter, Page};
 use crate::theme::{g, gbtn, icon, read_glyph};
 use crate::worker::Cmd;
-use papyrus_core::{ReadState, Status};
+use papyrus_core::ReadState;
 use rune::{El, TextEdit, Tx};
-use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection};
+use rune_kit::shell::{RowStatus, Sidebar, SidebarRow, SidebarSection};
 use rune_kit::{Kit, TextInput};
 
 /// A row's height: a finger needs more than a pointer.
 fn row_height(k: &Kit) -> f32 {
     if k.touch_controls() { 44.0 } else { 30.0 }
 }
-/// The most used tags; the rest are one click away on the Tags page.
-const TAGS_SHOWN: usize = 8;
 
 fn nav(label: &str, glyph: &str, count: Option<usize>, selected: bool, k: &Kit) -> SidebarRow {
     let mut r = SidebarRow::new(label).avatar(icon(glyph, 12.0, if selected { k.c.text_accent } else { k.c.icon_muted }, k)).height(row_height(k)).selected(selected);
@@ -23,22 +22,20 @@ fn nav(label: &str, glyph: &str, count: Option<usize>, selected: bool, k: &Kit) 
     r
 }
 
-fn reading_row(s: &App, r: ReadState, k: &Kit) -> El {
-    let sel = s.page == Page::Library && s.filter == Filter::Reading(r);
-    let n = s.snap.papers.iter().filter(|p| p.read_state == r).count();
-    nav(r.label(), read_glyph(r), Some(n), sel, k).on_select(move |s: &mut App, _| s.set_filter(Filter::Reading(r))).build(k).key(format!("nav-{}", r.as_str()))
+/// A row that filters the library.
+fn filter_row(s: &App, label: &str, glyph: &str, f: Filter, n: usize, key: &str, k: &Kit) -> El {
+    let on = s.page == Page::Library && s.filter == f;
+    nav(label, glyph, Some(n), on, k).on_select(move |s: &mut App, _| s.set_filter(f.clone())).build(k).key(key.to_owned())
 }
 
 pub fn sidebar(s: &App, k: &Kit) -> El {
     let lib = s.page == Page::Library;
     let papers = &s.snap.papers;
     let count = |f: &dyn Fn(&papyrus_core::Paper) -> bool| papers.iter().filter(|p| f(p)).count();
-    let q = s.queue();
-    let failed = count(&|p| p.status == Status::Failed);
-    let busy = (q.waiting.len() + usize::from(q.running.is_some())).max(count(&|p| p.status.busy())) + failed;
-    let needs = count(&|p| p.status == Status::NeedsPdf);
-    let unread = count(&|p| p.status == Status::Unread);
-    let starred = count(&|p| p.starred);
+    let waiting = count(&crate::state::needs_attention);
+    let attention = lib && matches!(s.filter, Filter::Attention | Filter::NeedsPdf | Filter::Unread);
+    // The library's row also stands for the filters and pages reached from it.
+    let library = matches!(s.page, Page::Compare | Page::Tags) || lib && matches!(s.filter, Filter::All | Filter::Tag(_) | Filter::Reading(ReadState::Read | ReadState::None));
 
     let mut sb = Sidebar::new()
         .label("Library")
@@ -46,11 +43,9 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         .header_gap(2.0)
         .header_padding(0.0, 12.0)
         .row_gap(2.0)
-        .header(nav("All papers", g::BOOK, Some(papers.len()), lib && s.filter == Filter::All, k).on_select(|s: &mut App, _| s.set_filter(Filter::All)).build(k).key("nav-all"))
-        .header(nav("Starred", g::STAR, Some(starred), lib && s.filter == Filter::Starred, k).on_select(|s: &mut App, _| s.set_filter(Filter::Starred)).build(k).key("nav-starred"))
+        .header(nav("Library", g::BOOK, Some(papers.len()), library, k).on_select(|s: &mut App, _| s.set_filter(Filter::All)).build(k).key("nav-all"))
         .header(
-            nav("Ask the library", g::COMMENTS, None, s.page == Page::Ask, k)
-                .detail(if k.touch_controls() { String::new() } else { crate::keys::shown("⌘K") })
+            nav("Ask", g::COMMENTS, None, s.page == Page::Ask, k)
                 .on_select(|s: &mut App, tx: &mut Tx| {
                     s.go(Page::Ask);
                     tx.focus("ask-input", false);
@@ -60,31 +55,26 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         )
         .header({
             let unseen = s.unseen_feed_items();
-            let mut r = nav("New papers", g::RSS, None, s.page == Page::Feed, k);
-            if unseen > 0 {
-                r = r.detail(unseen.to_string());
-            }
-            r.on_select(|s: &mut App, _| s.go(Page::Feed)).build(k).key("nav-feed")
+            nav("New papers", g::RSS, (unseen > 0).then_some(unseen), s.page == Page::Feed, k).on_select(|s: &mut App, _| s.go(Page::Feed)).build(k).key("nav-feed")
         });
-
     // Papers that need you show up only while there are some.
-    if busy > 0 || s.page == Page::Queue {
-        sb = sb.header(
-            nav("Reading queue", g::QUEUE, Some(busy), s.page == Page::Queue, k)
-                .on_select(|s: &mut App, _| s.go(Page::Queue))
-                .build(k)
-                .key("nav-progress"),
-        );
+    if waiting > 0 || attention {
+        sb = sb.header(nav("Needs attention", g::WARN, Some(waiting), attention, k).on_select(|s: &mut App, _| s.set_filter(Filter::Attention)).build(k).key("nav-attention"));
     }
-    if needs > 0 || s.filter == Filter::NeedsPdf {
-        sb = sb.header(nav("Needs PDF", g::PDF, Some(needs), lib && s.filter == Filter::NeedsPdf, k).on_select(|s: &mut App, _| s.set_filter(Filter::NeedsPdf)).build(k).key("nav-needs"));
-    }
-    if unread > 0 || s.filter == Filter::Unread {
-        sb = sb.header(nav("Not read yet", g::SQUARE_O, Some(unread), lib && s.filter == Filter::Unread, k).on_select(|s: &mut App, _| s.set_filter(Filter::Unread)).build(k).key("nav-unread"));
+    // The status bar leads to the queue; a phone has none.
+    let q = s.queue();
+    let queued = q.waiting.len() + usize::from(q.running.is_some());
+    if s.page == Page::Queue || s.compact.get() && queued > 0 {
+        sb = sb.header(nav("Reading queue", g::QUEUE, Some(queued), s.page == Page::Queue, k).on_select(|s: &mut App, _| s.go(Page::Queue)).build(k).key("nav-progress"));
     }
 
     // Your reading pile.
-    sb = sb.section(SidebarSection::new("Shelf").rows(vec![reading_row(s, ReadState::ToRead, k), reading_row(s, ReadState::Reading, k), reading_row(s, ReadState::Read, k)]));
+    let pile = |r: ReadState, key| filter_row(s, r.label(), read_glyph(r), Filter::Reading(r), count(&|p| p.read_state == r), key, k);
+    sb = sb
+        .header(rune::el().h(14.0))
+        .header(pile(ReadState::ToRead, "nav-to-read"))
+        .header(pile(ReadState::Reading, "nav-reading"))
+        .header(filter_row(s, "Starred", g::STAR, Filter::Starred, count(&|p| p.starred), "nav-starred", k));
 
     // Collections.
     let add_collection = gbtn(g::PLUS, "New collection", k)
@@ -101,7 +91,9 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         .map(|c| {
             let id = c.id;
             let sel = lib && s.filter == Filter::Collection(id);
-            nav(&c.name, if sel { g::FOLDER_OPEN } else { g::FOLDER }, Some(c.count), sel, k)
+            nav(&c.name, if sel { g::FOLDER_OPEN } else { g::FOLDER }, None, sel, k)
+                // Where the × appears on hover, so it lines up with the other counts.
+                .status(RowStatus::Other(rune::row().w_full().justify_end().child(rune::text(c.count.to_string()).font(k.ty.small).color(k.c.text_faint))))
                 .on_select(move |s: &mut App, _| s.set_filter(Filter::Collection(id)))
                 .on_close(move |s: &mut App, _| {
                     let name = s.snap.collections.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default();
@@ -135,38 +127,6 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         rows.push(rune::text("Group papers by project").font(k.ty.small).color(k.c.text_faint).px(10.0).py(4.0));
     }
     sb = sb.section(SidebarSection::new("Collections").action(add_collection).rows(rows));
-
-    // Tags: the most used, all reachable from the tag manager.
-    let mut tag_rows: Vec<El> = s
-        .snap
-        .tags
-        .iter()
-        .take(TAGS_SHOWN)
-        .map(|t| {
-            let tag = t.tag.clone();
-            let sel = lib && s.filter == Filter::Tag(t.tag.clone());
-            nav(&t.tag, g::TAG, Some(t.count), sel, k)
-                .on_select(move |s: &mut App, _| s.set_filter(Filter::Tag(tag.clone())))
-                .build(k)
-                .key(format!("tag-{}", t.tag))
-        })
-        .collect();
-    if s.snap.tags.len() > TAGS_SHOWN {
-        tag_rows.push(
-            SidebarRow::new(format!("All {} tags", s.snap.tags.len()))
-                .avatar(icon(g::ELLIPSIS, 12.0, k.c.icon_faint, k))
-                .height(row_height(k))
-                .selected(s.page == Page::Tags)
-                .on_select(|s: &mut App, _| s.go(Page::Tags))
-                .build(k)
-                .key("all-tags"),
-        );
-    }
-    if s.snap.tags.is_empty() {
-        tag_rows.push(rune::text("Tags appear as papers are read").font(k.ty.small).color(k.c.text_faint).px(10.0).py(4.0));
-    }
-    let manage = gbtn(g::PENCIL, "Manage tags", k).on_press(|s: &mut App| s.go(Page::Tags)).key("manage-tags");
-    sb = sb.section(SidebarSection::new("Tags").action(manage).rows(tag_rows));
 
     sb.footer(
         nav("Settings", g::COG, None, s.page == Page::Settings, k)

@@ -9,7 +9,7 @@ Copy a BibTeX entry from any paper, or run `papyrus-cli bib` for the whole libra
 
 Around the reading:
 
-- **Reading status.** Mark papers to read, reading or read, and filter by status in the sidebar.
+- **Reading status.** Mark papers to read, reading or read, and filter by status in the sidebar or with the list's filter button.
 - **Read it again.** Re-read a paper with another model or thinking level. Papyrus reuses the
   saved text, and earlier readings are kept so you can restore one.
 - **Citations.** Each paper's reference list comes from Crossref. References already in your
@@ -51,10 +51,10 @@ Around the reading:
   PDFs come from the file paths in it when they are on this computer, otherwise they are
   fetched by DOI or arXiv id. Keywords become tags. Papers already in the library only gain
   tags. Imported papers are marked **Not read yet**: Claude reads one when you press
-  *Read with Claude* on it, or all of them with *Read all* in the sidebar's "Not read yet"
+  *Read with Claude* on it, or all of them with *Read all* in the sidebar's "Needs attention"
   view. An import never spends Claude time on its own.
-- **Claude's queue.** Claude reads one paper at a time. Its page (in the
-  sidebar, or click the status bar) shows the paper being read, how long it has taken and with
+- **Claude's queue.** Claude reads one paper at a time. Its page (click
+  the status bar, or press G then Q) shows the paper being read, how long it has taken and with
   which model, and the papers waiting. Pause the queue, stop a reading, read a paper next, or
   take papers out (they go back to Not read yet). Papers that couldn't be read are listed with
   Try again, and the readings finished this session with their times.
@@ -240,7 +240,7 @@ The palette shows each command's key, and if nothing matches it asks the library
 |---|---|
 | A / S | All papers / Starred |
 | N / Q | New papers / Claude's queue |
-| U / P | Not read yet / Needs PDF |
+| W / U / P | Needs attention / Not read yet / Needs PDF |
 | T / R / D | To read / Reading / Read |
 | K / C / , | Ask / Compare / Settings |
 | G | The first paper in the list |

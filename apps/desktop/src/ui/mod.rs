@@ -216,7 +216,7 @@ fn panes(s: &App, cx: &mut Cx<App>, k: &Kit, layer: &mut Vec<El>) -> El {
     let reading = s.reading && s.page == Page::Library && s.selected_paper().is_some();
     let main: El = match s.page {
         Page::Library if reading => row().w_full().h_full().min_h(0.0).child(detail::detail(s, k, layer)),
-        Page::Library => row().w_full().h_full().min_h(0.0).child(list::list(s, k)).child(detail::detail(s, k, layer)),
+        Page::Library => row().w_full().h_full().min_h(0.0).child(list::list(s, k, layer)).child(detail::detail(s, k, layer)),
         page => page_view(s, page, k, layer),
     };
     let title = match s.page {

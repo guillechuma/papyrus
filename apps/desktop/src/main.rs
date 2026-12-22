@@ -95,6 +95,16 @@ static SCENES: &[(&str, fn(&mut App))] = &[
             s.figures.insert(id, r);
         }
     }),
+    ("attention", |s| s.set_filter(Filter::Attention)),
+    ("tagged", |s| {
+        if let Some(t) = s.snap.tags.first().map(|t| t.tag.clone()) {
+            s.set_filter(Filter::Tag(t));
+        }
+    }),
+    ("filter-menu", |s| {
+        ready(s);
+        s.filter_combo.step(rune_kit::ComboboxEvent::Toggle { current: None });
+    }),
     ("palette", |s| { ready(s); s.palette_open = true; }),
     ("palette-query", |s| { ready(s); s.palette_open = true; s.palette_query = rune::TextEdit::new("deseq"); s.palette_at = 1; }),
     ("help", |s| { ready(s); s.help_open = true; }),

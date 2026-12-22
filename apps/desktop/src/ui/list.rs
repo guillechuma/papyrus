@@ -1,8 +1,9 @@
 //! The middle column: add a paper, search, and the list of papers.
 
-use crate::state::{App, Sort};
+use crate::state::{App, Filter, Page, Sort};
 use crate::theme::{citation, g, gbtn, icon, read_glyph, status_look, style};
 use papyrus_core::{Paper, ReadState, Status};
+use rune_kit::{Combobox, ComboboxOption};
 use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
@@ -75,6 +76,8 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
     if matches!(p.read_state, ReadState::Reading | ReadState::Read) {
         top = top.child(text(read_glyph(p.read_state)).font(style(k.ty.ui, 11.0, 400.0)).color(if p.read_state == ReadState::Reading { c.text_accent } else { c.icon_faint }).help(p.read_state.label()));
     }
+    // Faint ink is too faint on the selected row's fill.
+    let quiet = if picked || selected && !picking { c.text_muted } else { c.text_faint };
     let mut foot = row().w_full().gap(4.0).items_center().mt(2.0).clip_soft(0.0);
     if p.status != Status::Ready {
         let (color, glyph) = status_look(p.status, k);
@@ -85,7 +88,7 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         let shown: Vec<String> = p.tags.iter().take(3).map(|t| format!("#{t}")).collect();
         if !shown.is_empty() {
             let more = if p.tags.len() > 3 { format!("  +{}", p.tags.len() - 3) } else { String::new() };
-            foot = foot.child(text(format!("{}{more}", shown.join(" "))).font(k.ty.small).color(c.text_faint).truncate().shrink());
+            foot = foot.child(text(format!("{}{more}", shown.join(" "))).font(k.ty.small).color(quiet).truncate().shrink());
         }
     }
     let row_el = col()
@@ -95,10 +98,8 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         .py(10.0)
         .gap(3.0)
         .radius(k.radius.sm)
-        .fill(if selected && !picking || picked { c.layer_02 } else { rune::Color::TRANSPARENT })
-        .hover_fill(if selected { c.layer_02 } else { c.layer_01 })
-        // The open paper carries an ink rule down its left edge, like a ruled margin.
-        .border_sides([0.0, 0.0, 0.0, 3.0], if picked || selected && !picking { c.text_accent } else { rune::Color::TRANSPARENT })
+        .fill(if selected && !picking || picked { crate::theme::selected(k) } else { rune::Color::TRANSPARENT })
+        .hover_fill(if selected && !picking || picked { crate::theme::selected(k) } else { c.hover })
         .role(if picking { "checkbox" } else { "listitem" })
         .checked(picked)
         .label(p.display_title().to_owned())
@@ -144,14 +145,52 @@ fn empty(s: &App, k: &Kit) -> El {
         .child(text(hint).font(k.ty.small).color(k.c.text_faint).wrap().align(rune::Align::Center))
 }
 
-pub fn list(s: &App, k: &Kit) -> El {
+/// Narrow the list by reading status or tag: what the sidebar has no row for.
+fn filter_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    const MANAGE: &str = "manage-tags";
+    let count = |f: &dyn Fn(&Paper) -> bool| s.snap.papers.iter().filter(|p| f(p)).count();
+    let read = Filter::Reading(ReadState::Read);
+    let mut options = vec![(crate::place::filter_name(&read), read.clone(), format!("Read by me  {}", count(&|p| p.read_state == ReadState::Read)))];
+    for (f, status) in [(Filter::NeedsPdf, Status::NeedsPdf), (Filter::Unread, Status::Unread)] {
+        let n = count(&|p| p.status == status);
+        if n > 0 {
+            options.push((crate::place::filter_name(&f), f, format!("{}  {n}", status.label())));
+        }
+    }
+    options.extend(s.snap.tags.iter().map(|t| {
+        let f = Filter::Tag(t.tag.clone());
+        (crate::place::filter_name(&f), f, format!("#{}  {}", t.tag, t.count))
+    }));
+    let current = options.iter().find(|(_, f, _)| *f == s.filter).map(|(id, ..)| id.clone());
+    let mut shown: Vec<ComboboxOption> = options.iter().map(|(id, _, label)| ComboboxOption::new(id.clone(), label.clone())).collect();
+    if !s.snap.tags.is_empty() {
+        shown.push(ComboboxOption::new(MANAGE, "Manage tags…"));
+    }
+    Combobox::new("filter-menu", &s.filter_combo, &shown, |s: &mut App| &mut s.filter_combo)
+        .label("Filter the list")
+        .trigger(gbtn(g::FILTER, "Filter by tag or reading status", k).fill(if current.is_some() { crate::theme::selected(k) } else { rune::Color::TRANSPARENT }).key("filter-btn"))
+        .current(current.as_deref())
+        .search_placeholder("Find a tag…")
+        .max_height(360.0)
+        .menu_min_width(260.0)
+        .on_choose(move |s: &mut App, id: &str, _: &mut Tx| {
+            if id == MANAGE {
+                s.go(Page::Tags);
+            } else if let Some((_, f, _)) = options.iter().find(|(x, ..)| x == id) {
+                s.set_filter(f.clone());
+            }
+        })
+        .build(k, layer)
+}
+
+pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let c = &k.c;
     let papers = s.visible();
     // One small label that cycles the order, so the list's name keeps its room.
     let (label, next) = match s.sort {
-        Sort::Added => ("by date added", Sort::Year),
-        Sort::Year => ("by year", Sort::Title),
-        Sort::Title => ("by title", Sort::Added),
+        Sort::Added => ("added", Sort::Year),
+        Sort::Year => ("year", Sort::Title),
+        Sort::Title => ("title", Sort::Added),
     };
     let sort = row()
         .gap(4.0)
@@ -169,14 +208,16 @@ pub fn list(s: &App, k: &Kit) -> El {
     let heading = row()
         .w_full()
         .items_center()
-        .gap(8.0)
+        .gap(if s.compact.get() { 2.0 } else { 4.0 })
         // On a phone the bar above names the list.
         .children((!s.compact.get()).then(|| text(s.filter_title()).font(style(k.ty.ui_medium, 15.0, 650.0)).color(c.text_base).truncate().shrink()))
         .child(text(if s.compact.get() { format!("{} paper{}", papers.len(), if papers.len() == 1 { "" } else { "s" }) } else { papers.len().to_string() }).font(k.ty.small).color(c.text_faint))
+        // A filter the sidebar has no row for is cleared here.
+        .children(matches!(s.filter, Filter::Tag(_) | Filter::Reading(ReadState::Read) | Filter::NeedsPdf | Filter::Unread).then(|| gbtn(g::TIMES, "Show all papers", k).on_press(|s: &mut App| s.set_filter(Filter::All)).key("filter-clear")))
         .child(el_spacer())
         .child(if s.hits.is_some() { text("by relevance").font(k.ty.small).color(c.text_faint) } else if papers.len() < 2 { rune::el() } else { sort });
     let heading = if s.snap.papers.len() >= 2 {
-        heading.child(gbtn(g::COLUMNS, if s.compare_mode { "Stop picking papers to compare" } else { "Compare papers side by side" }, k)
+        heading.child(filter_menu(s, k, layer)).child(gbtn(g::COLUMNS, if s.compare_mode { "Stop picking papers to compare" } else { "Compare papers side by side" }, k)
                 .fill(if s.compare_mode { c.layer_03 } else { rune::Color::TRANSPARENT })
                 .on_press(|s: &mut App| {
                     s.compare_mode = !s.compare_mode;
@@ -200,17 +241,18 @@ pub fn list(s: &App, k: &Kit) -> El {
         heading.child(gbtn(g::SHARE, &help, k).on_press(move |s: &mut App, tx: &mut Tx| s.export(Some(ids.clone()), &name, tx)).key("export-shown"))
     };
     // Imported papers wait for the person: read them all in one go from here.
-    let heading = if s.filter == crate::state::Filter::Unread && !papers.is_empty() {
-        let ids: Vec<i64> = papers.iter().map(|p| p.id).collect();
+    let unread: Vec<i64> = papers.iter().filter(|p| p.status == Status::Unread).map(|p| p.id).collect();
+    let heading = if matches!(s.filter, Filter::Unread | Filter::Attention) && !unread.is_empty() {
+        let ids = unread;
         let n = ids.len();
         col().w_full().gap(8.0).child(heading).child(
             row()
                 .w_full()
                 .gap(8.0)
                 .items_center()
-                .child(text(format!("{} reads them one after another{}.", s.reader(), if n > 10 { ", which takes a while" } else { "" })).font(k.ty.small).color(c.text_muted).wrap().shrink().grow(1.0))
+                .child(text(if n == 1 { format!("{} can read the one not read yet.", s.reader()) } else { format!("{n} not read yet. {} reads them one after another{}.", s.reader(), if n > 10 { ", which takes a while" } else { "" }) }).font(k.ty.small).color(c.text_muted).wrap().shrink().grow(1.0))
                 .child(
-                    Button::new(format!("Read all {n}"))
+                    Button::new(if n == 1 { "Read it".to_string() } else { format!("Read all {n}") })
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Small)
                         .on_press(move |s: &mut App| s.send(crate::worker::Cmd::Read(ids.clone())))

@@ -30,7 +30,7 @@ pub fn screens(s: &App, cx: &mut Cx<App>, k: &Kit, layer: &mut Vec<El>) -> El {
             Screen::Main => {
                 let page = s.main_page();
                 let content = match page {
-                    Page::Library => list::list(s, k),
+                    Page::Library => list::list(s, k, &mut floating.borrow_mut()),
                     _ => super::page_view(s, page, k, &mut floating.borrow_mut()),
                 };
                 let mut p = NavigationPage::new("main", title(s, page), content).back_label("Menu");

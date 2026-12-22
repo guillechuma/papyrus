@@ -16,18 +16,19 @@ pub static FONTS: &[&[u8]] = &[
 pub const FAMILY: &str = "OpenMono Nerd";
 
 pub fn kit(dark: bool) -> Kit {
+    let (bg, fg): (u32, u32) = if dark { (0x161b22, 0xdfe4ec) } else { (0xeef0e6, 0x1e232b) };
     let seed = if dark {
         // Night desk: deep blue-grey, pale ink, a light fountain-pen blue.
-        PaletteSeed { bg: hex("#161b22").unwrap(), fg: hex("#dfe4ec").unwrap(), accent: hex("#93a9ff").unwrap() }
+        PaletteSeed { bg: Color::srgb(bg), fg: Color::srgb(fg), accent: hex("#93a9ff").unwrap() }
     } else {
         // Notebook paper with a faint green-grey cast, blue-black ink, fountain-pen blue.
-        PaletteSeed { bg: hex("#eef0e6").unwrap(), fg: hex("#1e232b").unwrap(), accent: hex("#2c50bd").unwrap() }
+        PaletteSeed { bg: Color::srgb(bg), fg: Color::srgb(fg), accent: hex("#2c50bd").unwrap() }
     };
     let mut k = Kit::from_palette(seed);
     // Surfaces are paper with a little ink in it, never tinted by the accent: cards and
     // panels read as sheets on the desk.
-    let steps = if dark { [0.045, 0.085, 0.125, 0.165] } else { [0.035, 0.065, 0.095, 0.125] };
-    let layer = |t: f32| seed.bg.mix(seed.fg, t);
+    let steps = if dark { [0.045, 0.085, 0.125, 0.165] } else { [0.018, 0.033, 0.048, 0.063] };
+    let layer = |t: f32| tint(bg, fg, t);
     k.c.layer_01 = layer(steps[0]);
     k.c.layer_02 = layer(steps[1]);
     k.c.layer_03 = layer(steps[2]);
@@ -37,6 +38,21 @@ pub fn kit(dark: bool) -> Kit {
     // A dialog dims the desk behind it enough to read as on top of it.
     k.c.scrim = Color::BLACK.alpha(if dark { 0.5 } else { 0.22 });
     k
+}
+
+/// `t` of the way from one sRGB colour to another as the eye sees it. `Color::mix` works in
+/// linear light, where a little pale ink turns a dark desk grey.
+fn tint(from: u32, to: u32, t: f32) -> Color {
+    let part = |shift: u32| {
+        let (a, b) = ((from >> shift & 0xff) as f32, (to >> shift & 0xff) as f32);
+        (a + (b - a) * t).round() as u8
+    };
+    Color::srgb_u8(part(16), part(8), part(0))
+}
+
+/// The one fill for what is selected, wherever it is: the sidebar's own.
+pub fn selected(k: &Kit) -> Color {
+    k.c.pressed
 }
 
 /// Highlighter: the fill behind marked text, and the ink to set on it.
@@ -108,6 +124,7 @@ pub mod g {
     pub const CHECK_SQUARE: &str = "\u{f14a}";
     pub const SCROLL: &str = "\u{f15c}";
     pub const SPIN: &str = "\u{f110}";
+    pub const FILTER: &str = "\u{f0b0}";
     pub const SORT: &str = "\u{f0dc}";
     pub const PAUSE: &str = "\u{f04c}";
     pub const PLAY: &str = "\u{f04b}";
@@ -234,6 +251,12 @@ pub fn mark(el: El, terms: &[String], k: &Kit) -> El {
 #[cfg(test)]
 mod mark_tests {
     use super::*;
+
+    #[test]
+    fn a_little_ink_stays_dark() {
+        assert_eq!(tint(0x161b22, 0xdfe4ec, 0.085), Color::srgb_u8(39, 44, 51));
+        assert_eq!(tint(0x161b22, 0xdfe4ec, 0.0), Color::srgb(0x161b22));
+    }
 
     #[test]
     fn marks_whole_words_from_their_start() {

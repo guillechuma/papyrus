@@ -14,9 +14,16 @@ pub enum Filter {
     Starred,
     NeedsPdf,
     Unread,
+    /// Papers waiting for the person: no PDF, not read yet, or a reading that failed.
+    Attention,
     Collection(i64),
     Tag(String),
     Reading(ReadState),
+}
+
+/// Claude can't go on with it alone.
+pub fn needs_attention(p: &Paper) -> bool {
+    matches!(p.status, Status::NeedsPdf | Status::Unread | Status::Failed)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +215,8 @@ pub struct App {
     /// A bioRxiv subject to follow whole (an index in `BIORXIV_SUBJECTS`), and its menu.
     pub feed_subject: Option<usize>,
     pub subject_combo: rune_kit::ComboboxState,
+    /// The list's filter menu: reading status and tags.
+    pub filter_combo: rune_kit::ComboboxState,
     pub feeds_checking: bool,
     pub feed_only: Option<i64>,
     pub progress: HashMap<i64, String>,
@@ -328,6 +337,7 @@ impl App {
             feed_sources: [true, true, false],
             feed_subject: None,
             subject_combo: rune_kit::ComboboxState::default(),
+            filter_combo: rune_kit::ComboboxState::default(),
             feeds_checking: false,
             feed_only: None,
             progress: HashMap::new(),
@@ -378,6 +388,7 @@ impl App {
             Filter::Starred => p.starred,
             Filter::NeedsPdf => p.status == Status::NeedsPdf,
             Filter::Unread => p.status == Status::Unread,
+            Filter::Attention => needs_attention(p),
             Filter::Collection(c) => self.snap.collections.iter().find(|x| x.id == *c).is_some_and(|c| p.collections.contains(&c.name)),
             Filter::Tag(t) => p.tags.contains(t),
             Filter::Reading(r) => p.read_state == *r,
@@ -400,6 +411,7 @@ impl App {
             Filter::Starred => "Starred".into(),
             Filter::NeedsPdf => "Needs PDF".into(),
             Filter::Unread => "Not read yet".into(),
+            Filter::Attention => "Needs attention".into(),
             Filter::Collection(c) => self.snap.collections.iter().find(|x| x.id == *c).map(|c| c.name.clone()).unwrap_or_default(),
             Filter::Tag(t) => format!("#{t}"),
             Filter::Reading(r) => r.label().into(),
@@ -1182,6 +1194,16 @@ mod tests {
         s.save_notes();
         let sent: Vec<_> = cmds.try_iter().filter_map(|c| if let Cmd::SaveNotes(id, text, base) = c { Some((id, text, base)) } else { None }).collect();
         assert_eq!(sent, [(2, "typing".into(), "".into())]);
+    }
+
+    #[test]
+    fn needs_attention_gathers_what_waits_for_the_person() {
+        let with = |id, status| Paper { status, ..paper(id, "") };
+        let (mut s, _evs, _cmds) = app(vec![with(1, Status::Ready), with(2, Status::NeedsPdf), with(3, Status::Unread), with(4, Status::Failed), with(5, Status::Queued)]);
+        s.set_filter(Filter::Attention);
+        let mut ids: Vec<i64> = s.visible().iter().map(|p| p.id).collect();
+        ids.sort();
+        assert_eq!(ids, [2, 3, 4]);
     }
 
     #[test]

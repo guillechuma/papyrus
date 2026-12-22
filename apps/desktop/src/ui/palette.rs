@@ -94,7 +94,7 @@ pub fn palette(s: &App, k: &Kit, layer: &mut Vec<El>) {
             r = r.child(kbd(&it.keys, k));
         }
         if on {
-            r = r.fill(c.layer_02);
+            r = r.fill(crate::theme::selected(k));
         }
         list = list.child(r.on_press(move |s: &mut App, tx: &mut Tx| choose(s, i, tx)).key(format!("pal-{i}")));
     }
@@ -136,6 +136,7 @@ fn glyph(act: &Act) -> &'static str {
         Act::Filter(Filter::Starred) | Act::Star => g::STAR,
         Act::Filter(Filter::NeedsPdf) => g::PDF,
         Act::Filter(Filter::Unread) => g::SQUARE_O,
+        Act::Filter(Filter::Attention) => g::WARN,
         Act::Filter(Filter::Reading(r)) => crate::theme::read_glyph(*r),
         Act::Filter(Filter::Tag(_)) | Act::Page(Page::Tags) | Act::Tag => g::TAG,
         Act::Filter(Filter::Collection(_)) | Act::Collection => g::FOLDER,
