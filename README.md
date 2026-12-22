@@ -300,8 +300,8 @@ cargo test --workspace             # every test
 
 `apps/desktop` is the app, for macOS and iOS; `crates/core` the library, reading and sync;
 `crates/server` the home base; `crates/cli` the terminal program. The icon is
-`apps/desktop/assets/icon/Papyrus.icon`; `build.sh` there makes the files the Mac app needs, and
-`render.js` is the 3D model it was drawn from.
+`apps/desktop/assets/icon/Papyrus.icon`; `build.sh` there makes the files the Mac app needs
+from `papyrus.svg`, drawn on a 32 by 32 grid.
 
 Screens can be drawn without a window:
 

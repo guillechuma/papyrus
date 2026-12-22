@@ -2,3 +2,4 @@
 *.png
 !docs/*.png
 !apps/desktop/ios/icon.png
+!apps/desktop/assets/icon/Papyrus.icon/Assets/*.png
