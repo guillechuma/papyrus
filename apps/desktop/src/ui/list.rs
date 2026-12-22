@@ -115,6 +115,9 @@ fn search_bar(s: &App, k: &Kit) -> El {
         .w_full()
 }
 
+/// An entry with a two-line title and marks. Shorter ones are as tall, so the list keeps an even step.
+const ENTRY_HEIGHT: f32 = 92.0;
+
 fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
     // On a phone the list and the paper never show together.
     let selected = s.selected == Some(p.id) && !s.compact.get();
@@ -128,12 +131,14 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         top = top.child(text(if picked { g::CHECK_SQUARE } else { g::SQUARE_O }).font(glyph(GLYPH, k)).color(if picked { c.text_accent } else { c.icon_muted }).mt(1.0));
     }
     top = top.child(col().grow(1.0).shrink().child(title));
+    // The marks sit beside the citation, so every title has the same width.
+    let mut cite = row().w_full().gap(6.0).items_center().child(text(citation(p)).font(k.ty.small).color(c.text_muted).truncate().shrink().grow(1.0));
     if p.starred {
-        top = top.child(text(g::STAR).font(glyph(GLYPH_SMALL, k)).color(c.text_accent));
+        cite = cite.child(text(g::STAR).font(glyph(GLYPH_SMALL, k)).color(c.text_accent));
     }
     // Reading and read are worth a glance; "to read" is the default and would be noise.
     if matches!(p.read_state, ReadState::Reading | ReadState::Read) {
-        top = top.child(text(read_glyph(p.read_state)).font(glyph(GLYPH_SMALL, k)).color(if p.read_state == ReadState::Reading { c.text_accent } else { c.icon_faint }).help(p.read_state.label()));
+        cite = cite.child(text(read_glyph(p.read_state)).font(glyph(GLYPH_SMALL, k)).color(if p.read_state == ReadState::Reading { c.text_accent } else { c.icon_faint }).help(p.read_state.label()));
     }
     // Faint ink is too faint on the selected row's fill.
     let quiet = if picked || selected && !picking { c.text_muted } else { c.text_faint };
@@ -153,6 +158,7 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
     let row_el = col()
         .key(format!("paper-{}", p.id))
         .w_full()
+        .min_h(ENTRY_HEIGHT)
         .px(12.0)
         .py(10.0)
         .gap(4.0)
@@ -172,7 +178,7 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
             s.open_paper(id);
         })
         .child(top)
-        .child(text(citation(p)).font(k.ty.small).color(c.text_muted).truncate())
+        .child(cite)
         .child(foot);
     crate::theme::mark(row_el, &s.search_terms(), k)
 }
