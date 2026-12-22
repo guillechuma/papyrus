@@ -105,24 +105,35 @@ Tailscale user as the machine. `--address 127.0.0.1` runs it for this machine al
 Nothing about your tailnet is stored in Papyrus.
 
 ```
-GET  /v1/status                   version, reader, queue
+GET  /v1/status                   version, reader, model, queue
 GET  /v1/changes?since=N          records changed after N, as they are now (sync pull)
 POST /v1/ops                      {"ops": [...]}: a device's edits and requests (sync push)
 GET  /v1/files/<path>             a paper's PDF, text or figure (ETag: its content hash)
 PUT  /v1/pdfs/<key>               the PDF for a paper; POST /v1/pdfs?name=… adds a new one
 GET  /v1/queue                    what is being read and what waits
+GET  /v1/papers                   which papers it has (key, DOI, PDF hash)
+POST /v1/import                   a .papyrus file: papers from a library that joins
 POST /v1/ask, /v1/compare         start a question or comparison; GET /v1/jobs/<id> for it
 ```
 
 On macOS the firewall asks whether `papyrus-cli` may accept incoming connections the first
 time it serves; allow it, or other devices can't reach it.
 
-A device syncs with the home base named by `home_base` in its settings (its Tailscale name,
-`name:port`, or a URL): `papyrus-cli sync` sends the device's edits, then takes in every change
-since its last sync and the files that changed. With a home base set, nothing is read on the
-device: `add`, `read`, `retry`, `reread`, `ask` and `compare` go to the home base, and edits
-(`mark`, tags, notes, highlights) apply at once and wait in the outbox until the home base can
-be reached. The last edit to reach the home base wins.
+A device syncs with the home base set in Settings, under **Home base** (its Tailscale name,
+`name:port`, or a URL; `home_base` in the settings file). From then on nothing is read on the
+device: papers and PDFs you add, readings, questions and comparisons go to the home base. Its
+queue shows under **Reading queue**, and results arrive as they are ready. The device keeps a
+full copy, so everything stays readable away from the home base. Edits (tags, notes, highlights,
+shelves) show at once; they and any PDFs you add wait on the device until the home base can be
+reached. Questions and comparisons need it to answer. The last edit to reach the home base wins.
+
+The first sync joins the two libraries: papers only this device has are added to the home base,
+readings and PDFs included, and nothing already there is overwritten. Clear the field to read
+papers on the device again; its copy stays.
+
+`papyrus-cli sync` does one sync without the app, for a daily job. With a home base set, the
+other commands go through it too: `add`, `import`, `read`, `retry`, `reread`, `mark`, `feed`,
+`ask` and `compare`.
 
 ## Library on disk
 

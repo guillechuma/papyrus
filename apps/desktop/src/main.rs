@@ -8,6 +8,7 @@ pub(crate) use papyrus_core::queue;
 mod state;
 mod theme;
 mod alerts;
+mod home;
 mod place;
 mod undo;
 mod ui;
@@ -44,7 +45,10 @@ fn setup(s: &mut App, waker: Waker) {
     s.pdf.setup(waker.clone());
     s.math.set_waker(waker.clone());
     let w = waker.clone();
-    s.worker = Some(worker::start(s.root.clone(), s.reading_queue.clone(), move || w()));
+    // The workers would put the real state back over a staged one.
+    if !s.staged {
+        s.worker = Some(worker::start(s.root.clone(), s.reading_queue.clone(), !headless() || std::env::var_os("PAPYRUS_HOME").is_some(), move || w()));
+    }
     s.load_notes();
 }
 
@@ -118,6 +122,35 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         }
         drop(q);
         s.page = Page::Queue;
+    }),
+    ("home-base", |s| {
+        // A made-up home base: reading one paper, another waiting.
+        s.staged = true;
+        let now = std::time::Instant::now();
+        let ids: Vec<i64> = s.snap.papers.iter().map(|p| p.id).collect();
+        s.snap.config.home_base = "homebase".into();
+        s.settings_home = rune::TextEdit::new("homebase");
+        s.home.reached = true;
+        s.home.synced_at = papyrus_core::db::now() - 40;
+        s.home.status.reader = "Claude (opus, medium effort)".into();
+        s.home.status.harness = "claude".into();
+        s.home.status.papers = ids.len();
+        if let Some((first, rest)) = ids.split_first() {
+            s.home.queue.running = Some(queue::Running { id: *first, started: now - std::time::Duration::from_secs(75), model: "opus".into(), effort: "medium".into() });
+            s.home.queue.waiting = rest.to_vec();
+        }
+        s.page = Page::Queue;
+    }),
+    ("home-base-settings", |s| {
+        (SCENES.iter().find(|(n, _)| *n == "home-base").unwrap().1)(s);
+        s.page = Page::Settings;
+    }),
+    ("home-base-away", |s| {
+        (SCENES.iter().find(|(n, _)| *n == "home-base").unwrap().1)(s);
+        s.home.reached = false;
+        s.home.error = Some("Couldn't reach the home base at http://homebase:7420: connection timed out. Is it on, and is Tailscale connected?".into());
+        s.home.queue = Default::default();
+        s.home.waiting = vec!["Add 10.1101/2024.01.02.573887".into(), "Tag li2013aligning #to-cite".into(), "Highlight in li2013aligning, p. 2".into()];
     }),
     ("queue-paper", |s| {
         // A paper waiting second in line, seen in the library.

@@ -14,13 +14,13 @@ use crate::archive::Record;
 use crate::db::now;
 use crate::library::{Library, content_hash};
 use crate::model::{FeedItem, Paper, ReadState, Status};
-use crate::queue::{Job, Queue, settle};
+use crate::queue::{Done, Job, Outcome, Queue, Running, View, settle};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// The version of what goes over the wire; a device and a home base must agree on it.
 pub const PROTOCOL: u32 = 1;
@@ -61,6 +61,9 @@ pub struct PaperState {
     pub status: Option<Status>,
     pub status_detail: Option<String>,
     pub updated_at: i64,
+    /// Keys it had before: a device that has it under one of them keeps its copy, renamed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub was: Vec<String>,
     /// Its files (PDF, extracted text, figures), to fetch the ones a device lacks.
     pub files: Vec<FileRef>,
 }
@@ -122,6 +125,8 @@ pub enum Op {
     DeleteFeed { query: String },
     DismissFeedItem { query: String, ident: String },
     MarkFeedsSeen,
+    /// Look for new papers on every followed topic now.
+    CheckFeeds,
     /// Read papers that wait unread, or read again ones that failed.
     Read { keys: Vec<String> },
     /// Read again from the saved text, with this model and effort (empty: the home base's).
@@ -137,6 +142,71 @@ pub enum Op {
     Unqueue { keys: Vec<String> },
     ReadNext { key: String },
     Pause { paused: bool },
+}
+
+impl Op {
+    /// What it does, for the person: "Add 10.1101/…", "Star li2013aligning".
+    pub fn line(&self) -> String {
+        let n = |keys: &[String]| if let [k] = keys { k.clone() } else { format!("{} papers", keys.len()) };
+        match self {
+            Op::AddPaper { input } => format!("Add {input}"),
+            Op::RemovePaper { key } => format!("Remove {key}"),
+            Op::Star { key, on } => format!("{} {key}", if *on { "Star" } else { "Unstar" }),
+            Op::SetReadState { key, state } => format!("Mark {key}: {}", state.label()),
+            Op::SetNotes { key, .. } => format!("Notes on {key}"),
+            Op::AddTag { key, tag } => format!("Tag {key} #{tag}"),
+            Op::RemoveTag { key, tag } => format!("Take #{tag} off {key}"),
+            Op::RenameTag { from, to } => format!("Rename #{from} to #{to}"),
+            Op::DeleteTag { tag } => format!("Delete the tag #{tag}"),
+            Op::AddCollection { name } => format!("New collection {name}"),
+            Op::RenameCollection { from, to } => format!("Rename the collection {from} to {to}"),
+            Op::DeleteCollection { name } => format!("Delete the collection {name}"),
+            Op::SetInCollection { key, collection, inside } => if *inside { format!("Put {key} in {collection}") } else { format!("Take {key} out of {collection}") },
+            Op::AddHighlight { key, page, .. } => format!("Highlight in {key}, p. {}", page + 1),
+            Op::SetHighlightComment { .. } => "Comment on a highlight".into(),
+            Op::DeleteHighlight { .. } => "Delete a highlight".into(),
+            Op::RestoreReading { key, .. } => format!("Restore an earlier reading of {key}"),
+            Op::AddFeed { query, .. } => format!("Follow “{query}”"),
+            Op::DeleteFeed { query } => format!("Stop following “{query}”"),
+            Op::DismissFeedItem { ident, .. } => format!("Dismiss {ident}"),
+            Op::MarkFeedsSeen => "Mark new papers seen".into(),
+            Op::CheckFeeds => "Check for new papers".into(),
+            Op::Read { keys } => format!("Read {}", n(keys)),
+            Op::Reread { key, .. } => format!("Read {key} again"),
+            Op::Stop { key } => format!("Stop reading {key}"),
+            Op::Unqueue { keys } => format!("Don't read {}", n(keys)),
+            Op::ReadNext { key } => format!("Read {key} next"),
+            Op::Pause { paused } => if *paused { "Pause the queue".into() } else { "Resume the queue".into() },
+        }
+    }
+}
+
+/// The home base's reading queue, as it tells its devices.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QueueState {
+    pub paused: bool,
+    pub reading: Option<QueueEntry>,
+    /// In the order they will be read.
+    pub waiting: Vec<QueueEntry>,
+    /// Finished since the home base started, newest first.
+    pub done: Vec<QueueEntry>,
+}
+
+/// A paper in the home base's queue. The model and time are there once it is being read, the
+/// outcome (`read`, `failed` or `stopped`) once it is finished.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QueueEntry {
+    pub key: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    pub seconds: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
 }
 
 /// How one op went.
@@ -170,7 +240,7 @@ pub fn apply_all(lib: &Library, queue: &Queue, ops: &[Op]) -> Vec<Applied> {
 /// Apply one op.
 pub fn apply(lib: &Library, queue: &Queue, op: &Op) -> Result<Applied> {
     let db = &lib.db;
-    let paper = |key: &str| -> Result<Paper> { db.find_by_key(key)?.ok_or_else(|| anyhow!("No paper {key} in the library")) };
+    let paper = |key: &str| -> Result<Paper> { db.find_by_any_key(key)?.ok_or_else(|| anyhow!("No paper {key} in the library")) };
     // Notes in the vault follow the paper.
     let noted = |id: i64| -> Result<Applied> {
         lib.write_note(&db.paper(id)?)?;
@@ -191,7 +261,7 @@ pub fn apply(lib: &Library, queue: &Queue, op: &Op) -> Result<Applied> {
         }
         Op::RemovePaper { key } => {
             // Removing what is gone already is done.
-            if let Some(p) = db.find_by_key(key)? {
+            if let Some(p) = db.find_by_any_key(key)? {
                 if !queue.stop(p.id) {
                     queue.remove(&[p.id]);
                 }
@@ -300,6 +370,11 @@ pub fn apply(lib: &Library, queue: &Queue, op: &Op) -> Result<Applied> {
             db.mark_feed_items_seen()?;
             Ok(Applied::done())
         }
+        // The server's upkeep looks at topics that are due.
+        Op::CheckFeeds => {
+            db.set_feeds_due()?;
+            Ok(Applied::done())
+        }
         Op::Read { keys } => {
             for key in keys {
                 let p = paper(key)?;
@@ -328,7 +403,7 @@ pub fn apply(lib: &Library, queue: &Queue, op: &Op) -> Result<Applied> {
             Ok(Applied::done())
         }
         Op::Unqueue { keys } => {
-            let ids: Vec<i64> = keys.iter().filter_map(|k| db.find_by_key(k).ok().flatten()).map(|p| p.id).collect();
+            let ids: Vec<i64> = keys.iter().filter_map(|k| db.find_by_any_key(k).ok().flatten()).map(|p| p.id).collect();
             for id in queue.remove(&ids) {
                 settle(lib, id);
             }
@@ -378,6 +453,36 @@ pub fn shareable(rel: &str) -> bool {
 }
 
 impl Library {
+    /// A queue of this library's papers, as its devices are told it.
+    pub fn queue_state(&self, view: &View) -> QueueState {
+        let entry = |id: i64| self.db.paper(id).ok().map(|p| QueueEntry { key: p.key.clone(), title: p.display_title().to_string(), ..QueueEntry::default() });
+        QueueState {
+            paused: view.paused,
+            reading: view.running.as_ref().and_then(|r| Some(QueueEntry { model: r.model.clone(), effort: r.effort.clone(), seconds: r.started.elapsed().as_secs(), ..entry(r.id)? })),
+            waiting: view.waiting.iter().filter_map(|id| entry(*id)).collect(),
+            done: view.done.iter().filter_map(|d| Some(QueueEntry { model: d.model.clone(), effort: d.effort.clone(), seconds: d.took.as_secs(), outcome: Some(d.outcome), ..entry(d.id)? })).collect(),
+        }
+    }
+
+    /// The home base's queue in terms of this copy's papers; those not here yet are left out.
+    pub fn queue_view(&self, q: &QueueState) -> View {
+        let id = |e: &QueueEntry| self.db.find_by_any_key(&e.key).ok().flatten().map(|p| p.id);
+        let now = Instant::now();
+        View {
+            paused: q.paused,
+            running: q.reading.as_ref().and_then(|e| {
+                let started = now.checked_sub(Duration::from_secs(e.seconds)).unwrap_or(now);
+                Some(Running { id: id(e)?, started, model: e.model.clone(), effort: e.effort.clone() })
+            }),
+            waiting: q.waiting.iter().filter_map(id).collect(),
+            done: q
+                .done
+                .iter()
+                .filter_map(|e| Some(Done { id: id(e)?, took: Duration::from_secs(e.seconds), model: e.model.clone(), effort: e.effort.clone(), outcome: e.outcome.unwrap_or(Outcome::Read) }))
+                .collect(),
+        }
+    }
+
     /// The records changed after `since`, at most `limit` of them.
     pub fn changes(&self, since: i64, limit: usize) -> Result<Changes> {
         let limit = limit.max(1);
@@ -425,7 +530,7 @@ impl Library {
         record.pdf = p.pdf.clone().filter(|rel| self.root.join(rel).is_file());
         let text = format!("text/{}.md", p.key);
         record.text = self.root.join(&text).is_file().then_some(text);
-        Ok(PaperState { record, status: Some(p.status), status_detail: p.status_detail.clone(), updated_at: p.updated_at, files: self.paper_files(p)? })
+        Ok(PaperState { record, status: Some(p.status), status_detail: p.status_detail.clone(), updated_at: p.updated_at, was: self.db.former_keys(p.id)?, files: self.paper_files(p)? })
     }
 
     /// A paper's files: its PDF, extracted text and figures.

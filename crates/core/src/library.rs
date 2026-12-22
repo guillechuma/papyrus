@@ -364,7 +364,7 @@ impl Library {
     }
 
     /// Fingerprint PDFs stored before fingerprints existed, so a copy added later is spotted.
-    pub(crate) fn backfill_hashes(&self) -> Result<()> {
+    pub fn backfill_hashes(&self) -> Result<()> {
         for (id, rel) in self.db.papers_without_hash()? {
             if let Ok(bytes) = std::fs::read(self.root.join(rel)) {
                 self.db.set_pdf_hash(id, &content_hash(&bytes))?;
@@ -434,6 +434,11 @@ impl Library {
             return Ok(());
         }
         let key = self.unique_key(&citekey(&p.authors, p.year, &p.title), Some(&p.key))?;
+        self.change_key(p, key)
+    }
+
+    /// Give a paper another key, moving its files along. The key must be free.
+    pub(crate) fn change_key(&self, p: &mut Paper, key: String) -> Result<()> {
         if key == p.key {
             return Ok(());
         }
@@ -760,6 +765,12 @@ impl Library {
         }
         let pairs: Vec<(String, String)> = papers.iter().map(|p| (p.key.clone(), p.display_title().to_string())).collect();
         let md = self.agent()?.compare(&pairs, focus, &self.root)?;
+        let path = self.save_comparison(&papers, focus, &md)?;
+        Ok((md, path))
+    }
+
+    /// Save a comparison of `papers` in `comparisons/`.
+    pub fn save_comparison(&self, papers: &[Paper], focus: &str, md: &str) -> Result<PathBuf> {
         let mut name: String = papers.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join("-vs-");
         name.truncate(120);
         let path = self.root.join("comparisons").join(format!("{name}.md"));
@@ -767,9 +778,9 @@ impl Library {
         if !focus.trim().is_empty() {
             doc.push_str(&format!("focus: \"{}\"\n", focus.trim().replace('"', "'")));
         }
-        doc.push_str(&format!("---\n\n# {}\n\n{md}\n", pairs.iter().map(|(k, _)| format!("[[{k}]]")).collect::<Vec<_>>().join(" vs ")));
+        doc.push_str(&format!("---\n\n# {}\n\n{md}\n", papers.iter().map(|p| format!("[[{}]]", p.key)).collect::<Vec<_>>().join(" vs ")));
         std::fs::write(&path, doc)?;
-        Ok((md, path))
+        Ok(path)
     }
 
     /// Look for new papers for every feed (or one). Returns how many new ones were found.
@@ -841,6 +852,23 @@ impl Library {
     /// errors, by file.
     pub fn import_folder(&self, dir: &Path, consume: bool) -> Result<(Vec<i64>, Vec<String>)> {
         let mut added = Vec::new();
+        let errors = self.take_in(dir, |path| {
+            let (id, dup) = self.add(&path.to_string_lossy())?;
+            if !dup {
+                added.push(id);
+            }
+            // The library holds its own copy now.
+            if consume && self.pdf_path(&self.db.paper(id)?).is_some_and(|p| p.is_file()) {
+                let _ = std::fs::remove_file(path);
+            }
+            Ok(())
+        })?;
+        Ok((added, errors))
+    }
+
+    /// Hand each PDF in `dir` (and its subfolders) that was not taken in before to `take`.
+    /// Returns what went wrong, by file; a file that failed is not tried again until it changes.
+    pub(crate) fn take_in(&self, dir: &Path, mut take: impl FnMut(&Path) -> Result<()>) -> Result<Vec<String>> {
         let mut errors = Vec::new();
         let mut stack = vec![(dir.to_path_buf(), 0)];
         let now_s = now();
@@ -866,26 +894,13 @@ impl Library {
                 if self.db.watch_seen(&key, md.len(), mtime)? {
                     continue;
                 }
-                match self.add(&key) {
-                    Ok((id, dup)) => {
-                        if !dup {
-                            added.push(id);
-                        }
-                        // The library holds its own copy now.
-                        if consume && self.pdf_path(&self.db.paper(id)?).is_some_and(|p| p.is_file()) {
-                            let _ = std::fs::remove_file(&path);
-                        }
-                        self.db.mark_watch_seen(&key, md.len(), mtime)?;
-                    }
-                    Err(err) => {
-                        errors.push(format!("{}: {err:#}", path.display()));
-                        // Not retried until the file changes.
-                        self.db.mark_watch_seen(&key, md.len(), mtime)?;
-                    }
+                if let Err(err) = take(&path) {
+                    errors.push(format!("{}: {err:#}", path.display()));
                 }
+                self.db.mark_watch_seen(&key, md.len(), mtime)?;
             }
         }
-        Ok((added, errors))
+        Ok(errors)
     }
 
     /// Write (or rewrite) a paper's Markdown note.

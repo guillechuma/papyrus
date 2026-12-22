@@ -42,7 +42,7 @@ fn status_bar(s: &App, k: &Kit) -> El {
         left = left.child(icon(if *error { g::WARN } else { g::CHECK }, 10.0, color, k)).child(text(msg.clone()).font(k.ty.small).color(c.text_base).truncate().shrink());
     } else if let Some(p) = busy.iter().find(|p| p.status != Status::Queued).or(busy.first()) {
         let q = s.queue();
-        let msg = s.progress.get(&p.id).cloned().unwrap_or_else(|| p.status.label().into());
+        let msg = s.progress_line(p);
         let waiting = q.waiting.len().max(busy.len().saturating_sub(1));
         let more = if q.paused {
             format!("  (queue paused, {waiting} waiting)")
@@ -77,7 +77,27 @@ fn status_bar(s: &App, k: &Kit) -> El {
         .child(left)
         .child(list::el_spacer())
         .child(palette::hint(s, k))
+        .children(s.on_home_base().then(|| home_base(s, k)))
         .child(text(format!("{} {}", g::BOOK, s.root.display())).font(k.ty.small).color(c.text_faint).truncate_head().max_w(300.0))
+}
+
+/// How this copy stands with the home base; the queue page has the details.
+fn home_base(s: &App, k: &Kit) -> El {
+    let c = &k.c;
+    let (glyph, line, wrong) = crate::home::line(&s.home);
+    let help = s.home.error.clone().unwrap_or_else(|| crate::home::synced(&s.home));
+    row()
+        .gap(4.0)
+        .items_center()
+        .px(4.0)
+        .radius(4.0)
+        .hover_fill(c.layer_01)
+        .role("button")
+        .help(help)
+        .on_press(|s: &mut App| s.page = Page::Queue)
+        .child(icon(glyph, 10.0, if wrong { c.warning.icon } else { c.icon_faint }, k))
+        .child(text(line).font(k.ty.small).color(if wrong { c.text_base } else { c.text_faint }))
+        .key("home-base")
 }
 
 /// "5 papers, 4 read by Claude, 6 connections".

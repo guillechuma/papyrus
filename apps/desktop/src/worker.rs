@@ -7,10 +7,14 @@
 //! - Each question, comparison, reference lookup and feed check runs on its own thread.
 //! - The **watch** thread adds PDFs that appear in the library's inbox (and removes them from
 //!   it) or in the person's watch folder (which it only copies from).
+//! - The **home** thread keeps this copy in step with the home base, when one is set. Then
+//!   nothing is read here: commands go to the home base as edits and requests (`crate::home`).
 //!
 //! Every answer arrives as an [`Ev`] and wakes the window.
 
 use papyrus_core::{Collection, Config, Feed, FeedItem, Highlight, Library, LinkView, Paper, ReadState, Reference, Status, SummaryVersion, TagCount};
+use papyrus_core::homebase::{HomeEvent, HomeState, SyncReport};
+use papyrus_core::sync::Op;
 use std::sync::Arc;
 use crate::queue::{Event as PipelineEvent, Job, Queue, settle};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -138,6 +142,12 @@ pub enum Ev {
     History(i64, Vec<SummaryVersion>),
     Compared(u64, Result<(String, PathBuf), String>),
     FeedsChecked(Result<usize, String>),
+    /// How the home base stands.
+    Home(HomeState),
+    /// A sync with the home base ended.
+    Synced(SyncReport),
+    /// Papers were sent to the home base, or will be when it can be reached.
+    SentHome(usize),
 }
 
 pub struct Worker {
@@ -155,8 +165,9 @@ fn err(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
 
-/// Start the threads. `wake` is called after every event so the window polls.
-pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + Clone + 'static) -> Worker {
+/// Start the threads. `wake` is called after every event so the window polls. `sync`: keep in
+/// step with the home base (not for a headless look at someone's library).
+pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Send + Sync + Clone + 'static) -> Worker {
     let (cmd_tx, cmd_rx) = channel::<Cmd>();
     let (ev_tx, ev_rx) = channel::<Ev>();
     let checking_feeds = Arc::new(AtomicBool::new(false));
@@ -192,8 +203,35 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
             .expect("pipeline thread");
     }
 
+    // Home base.
+    let (home_tx, home_rx) = channel::<()>();
+    if sync {
+        let ev = ev_tx.clone();
+        let wake = wake.clone();
+        let store = cmd_tx.clone();
+        let root = root.clone();
+        std::thread::Builder::new()
+            .name("papyrus-home".into())
+            .spawn(move || {
+                papyrus_core::homebase::follow(&root, &home_rx, &mut |e| {
+                    match e {
+                        HomeEvent::State(s) => {
+                            let _ = ev.send(Ev::Home(*s));
+                        }
+                        HomeEvent::Synced(r) => {
+                            let _ = store.send(Cmd::Refresh);
+                            let _ = ev.send(Ev::Synced(r));
+                        }
+                    }
+                    wake();
+                })
+            })
+            .expect("home thread");
+    }
+
     // Watch folder.
     {
+        let home = home_tx.clone();
         let ev = ev_tx.clone();
         let wake = wake.clone();
         let store = cmd_tx.clone();
@@ -208,7 +246,8 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
                     // The inbox is emptied as it is read; a watch folder of the person's own
                     // (Downloads, say) is only copied from, never changed.
                     let mut folders = vec![(lib.inbox(), true, "the inbox")];
-                    let folder = Config::load().watch_folder;
+                    let config = Config::load();
+                    let folder = config.watch_folder;
                     if !folder.trim().is_empty() {
                         folders.push((papyrus_core::expand(folder.trim()), false, "the watch folder"));
                     }
@@ -216,13 +255,25 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
                         if !dir.is_dir() {
                             continue;
                         }
-                        match lib.import_folder(&dir, consume) {
-                            Ok((ids, errors)) => {
-                                if !ids.is_empty() {
-                                    let n = ids.len();
-                                    for id in ids {
-                                        queue.push(Job::Process(id));
-                                    }
+                        // With a home base, new PDFs go there to be read.
+                        let taken = if config.home_base.trim().is_empty() {
+                            lib.import_folder(&dir, consume).map(|(ids, errors)| {
+                                let n = ids.len();
+                                for id in ids {
+                                    queue.push(Job::Process(id));
+                                }
+                                (n, errors)
+                            })
+                        } else {
+                            lib.send_folder(&dir, consume).inspect(|(n, _)| {
+                                if *n > 0 {
+                                    let _ = home.send(());
+                                }
+                            })
+                        };
+                        match taken {
+                            Ok((n, errors)) => {
+                                if n > 0 {
                                     let _ = ev.send(Ev::Info(format!("Added {n} new PDF{} from {name}", if n == 1 { "" } else { "s" })));
                                     let _ = store.send(Cmd::Refresh);
                                     wake();
@@ -266,8 +317,10 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
                     Ok(s) => send(Ev::Snapshot(s)),
                     Err(e) => send(Ev::Error(err(e))),
                 };
-                // Papers left mid-way by an earlier run start again.
-                if let Ok(papers) = lib.db.papers() {
+                // Papers left mid-way by an earlier run start again (a home base sees to its own).
+                if !lib.has_home_base()
+                    && let Ok(papers) = lib.db.papers()
+                {
                     for p in papers.iter().rev().filter(|p| p.status.busy()) {
                         queue.push(Job::Process(p.id));
                     }
@@ -280,7 +333,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
                         Ok(c) => c,
                         Err(RecvTimeoutError::Timeout) => {
                             // Feeds are looked at every six hours while the app is open.
-                            let stale = lib.db.feeds().unwrap_or_default().iter().any(|f| f.checked_at.is_none_or(|t| papyrus_core::db::now() - t > 6 * 3600));
+                            let stale = !lib.has_home_base() && lib.db.feeds().unwrap_or_default().iter().any(|f| f.checked_at.is_none_or(|t| papyrus_core::db::now() - t > 6 * 3600));
                             if stale && !checking_feeds.load(Ordering::Relaxed) {
                                 spawn_feed_check(&lib.root, None, &checking_feeds, &ev_tx, &wake, false);
                             }
@@ -294,7 +347,42 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
                         Err(RecvTimeoutError::Disconnected) => return,
                     };
                     let r: anyhow::Result<bool> = (|| {
+                        let restored = if let Cmd::RestoreSummary(_, paper) = &cmd { Some(*paper) } else { None };
+                        let cmd = if lib.has_home_base() {
+                            match crate::home::ops(&lib, cmd)? {
+                                Ok(ops) => {
+                                    for op in ops {
+                                        lib.send(op)?;
+                                    }
+                                    let _ = home_tx.send(());
+                                    if let Some(p) = restored {
+                                        send(Ev::History(p, lib.db.summary_versions(p)?));
+                                    }
+                                    return Ok(true);
+                                }
+                                Err(cmd) => cmd,
+                            }
+                        } else {
+                            cmd
+                        };
                         Ok(match cmd {
+                            Cmd::Add(inputs) if lib.has_home_base() => {
+                                let mut sent = 0;
+                                for i in inputs {
+                                    match lib.send_input(&i) {
+                                        Ok(()) => sent += 1,
+                                        Err(e) => send(Ev::Error(err(e))),
+                                    }
+                                }
+                                send(Ev::SentHome(sent));
+                                let _ = home_tx.send(());
+                                true
+                            }
+                            Cmd::AttachPdf(id, path) if lib.has_home_base() => {
+                                lib.send_pdf(Some(&lib.db.paper(id)?.key), &path)?;
+                                let _ = home_tx.send(());
+                                true
+                            }
                             Cmd::Add(inputs) => {
                                 let mut out = Vec::new();
                                 for i in inputs {
@@ -405,15 +493,41 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
                                 let ev = ev_tx.clone();
                                 let wake = wake.clone();
                                 std::thread::spawn(move || {
-                                    let r = Library::open(&root).and_then(|l| l.ask(&q)).map_err(err);
+                                    let r = Library::open(&root).and_then(|l| if l.has_home_base() { l.home_base()?.ask(&q) } else { l.ask(&q) }).map_err(err);
                                     let _ = ev.send(Ev::Answer(generation, r));
                                     wake();
                                 });
                                 false
                             }
                             Cmd::SaveConfig(c) => {
+                                let was = lib.has_home_base();
+                                let moved = lib.config.home_base.trim() != c.home_base.trim();
                                 lib.config = c;
                                 lib.save_config()?;
+                                match (was, lib.has_home_base()) {
+                                    // What waits here is the home base's to read now.
+                                    (false, true) => {
+                                        let view = queue.view();
+                                        let ids: Vec<i64> = view.running.iter().map(|r| r.id).chain(view.waiting).collect();
+                                        queue.remove(&ids);
+                                        if let Some(r) = view.running {
+                                            queue.stop(r.id);
+                                        }
+                                        let mut keys = Vec::new();
+                                        for id in ids {
+                                            settle(&lib, id);
+                                            keys.extend(lib.db.paper(id).map(|p| p.key));
+                                        }
+                                        if !keys.is_empty() {
+                                            lib.send(Op::Read { keys })?;
+                                        }
+                                    }
+                                    (true, false) => lib.leave_home_base()?,
+                                    _ => {}
+                                }
+                                if moved {
+                                    let _ = home_tx.send(());
+                                }
                                 true
                             }
                             Cmd::Refresh => true,
@@ -498,7 +612,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
                                 let ev = ev_tx.clone();
                                 let wake = wake.clone();
                                 std::thread::spawn(move || {
-                                    let r = Library::open(&root).and_then(|l| l.compare(&ids, &focus)).map_err(err);
+                                    let r = Library::open(&root).and_then(|l| compare(&l, &ids, &focus)).map_err(err);
                                     let _ = ev.send(Ev::Compared(generation, r));
                                     wake();
                                 });
@@ -528,8 +642,17 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
                                 let ev = ev_tx.clone();
                                 let wake = wake.clone();
                                 let store = cmd_tx2.clone();
+                                let home = home_tx.clone();
                                 std::thread::spawn(move || {
-                                    match Library::open(&root).and_then(|l| l.import_file(&path)) {
+                                    let r = Library::open(&root).and_then(|l| {
+                                        let r = l.import_file(&path)?;
+                                        if l.has_home_base() {
+                                            l.send_papers(&[&r.added[..], &r.merged[..]].concat())?;
+                                            let _ = home.send(());
+                                        }
+                                        Ok(r)
+                                    });
+                                    match r {
                                         Ok(r) => {
                                             // Nothing is read here: unread papers wait for the person.
                                             for e in &r.errors {
@@ -592,6 +715,18 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, wake: impl Fn() + Send + Sync + C
     }
 
     Worker { tx: cmd_tx, rx: ev_rx }
+}
+
+/// Compare papers, here or on the home base; the comparison is saved here either way.
+fn compare(lib: &Library, ids: &[i64], focus: &str) -> anyhow::Result<(String, PathBuf)> {
+    if !lib.has_home_base() {
+        return lib.compare(ids, focus);
+    }
+    let papers: Vec<Paper> = ids.iter().map(|id| lib.db.paper(*id)).collect::<anyhow::Result<_>>()?;
+    let keys: Vec<String> = papers.iter().map(|p| p.key.clone()).collect();
+    let md = lib.home_base()?.compare(&keys, focus)?;
+    let path = lib.save_comparison(&papers, focus, &md)?;
+    Ok((md, path))
 }
 
 /// Check feeds on a thread of its own (network), unless a check is already running.

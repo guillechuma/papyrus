@@ -83,6 +83,12 @@ pub struct App {
     pub root: PathBuf,
     pub snap: Snapshot,
     pub worker: Option<Worker>,
+    /// A made-up state for a snapshot: no workers.
+    pub staged: bool,
+    /// How the home base stands, when there is one.
+    pub home: papyrus_core::homebase::HomeState,
+    /// When papers were last sent to the home base: they open when they arrive soon after.
+    pub sent_at: f64,
     /// Papers waiting for Claude, shared with the worker.
     pub reading_queue: std::sync::Arc<crate::queue::Queue>,
     pub sidebar: PaneState,
@@ -114,6 +120,7 @@ pub struct App {
     pub qa: Vec<Qa>,
     pub qa_gen: u64,
     pub rename_tag: Option<(String, TextEdit)>,
+    pub settings_home: TextEdit,
     pub settings_model: TextEdit,
     pub settings_claude: TextEdit,
     pub settings_pi_model: TextEdit,
@@ -208,6 +215,9 @@ impl App {
             root,
             snap,
             worker: None,
+            staged: false,
+            home: Default::default(),
+            sent_at: f64::MIN,
             reading_queue: crate::queue::Queue::new(),
             sidebar: PaneState::new(248.0).range(200.0, 360.0),
             page: Page::Library,
@@ -234,6 +244,7 @@ impl App {
             qa: Vec::new(),
             qa_gen: 0,
             rename_tag: None,
+            settings_home: TextEdit::new(c.home_base),
             settings_model: TextEdit::new(c.model),
             settings_claude: TextEdit::new(c.claude_path),
             settings_pi_model: TextEdit::new(c.pi_model),
@@ -298,9 +309,9 @@ impl App {
         }
     }
 
-    /// The reading queue as it stands.
+    /// The reading queue as it stands: the home base's, when there is one.
     pub fn queue(&self) -> crate::queue::View {
-        self.reading_queue.view()
+        if self.on_home_base() { self.home.queue.clone() } else { self.reading_queue.view() }
     }
 
     pub fn send(&self, c: Cmd) {
@@ -537,6 +548,18 @@ impl App {
         self.notify(if moved { "Settings saved. Restart Papyrus to open the new library folder." } else { "Settings saved" }, false);
     }
 
+    /// The home base typed in Settings, with everything else there. Only on asking: picking a
+    /// model must not join a home base whose name is half typed.
+    pub fn save_home_base(&mut self) {
+        let name = self.settings_home.text.trim().to_string();
+        if name != self.snap.config.home_base.trim() {
+            self.home = Default::default();
+            self.progress.clear();
+            self.snap.config.home_base = name;
+        }
+        self.save_settings();
+    }
+
     /// Model or effort picked from a segmented control: saved right away.
     pub fn pick_model(&mut self, m: &str) {
         self.settings_model = TextEdit::new(m);
@@ -551,7 +574,7 @@ impl App {
 
     /// Who reads papers, as people see it in a sentence: "Claude", "pi".
     pub fn reader(&self) -> &'static str {
-        self.snap.config.harness().name()
+        self.reading_harness().name()
     }
 
     pub fn pick_effort(&mut self, e: &str) {
@@ -563,8 +586,7 @@ impl App {
     pub fn open_reread(&mut self) {
         self.reread_open = !self.reread_open;
         if self.reread_open {
-            self.reread_model = self.snap.config.reading_model();
-            self.reread_effort = self.snap.config.reading_effort();
+            (self.reread_model, self.reread_effort) = self.reading_defaults();
             if let Some(id) = self.selected {
                 self.send(crate::worker::Cmd::LoadHistory(id));
             }
@@ -695,8 +717,11 @@ impl App {
                     if s.papers.len() != self.snap.papers.len() {
                         self.refs.clear();
                     }
-                    self.snap = s;
+                    let old = std::mem::replace(&mut self.snap, s);
                     self.hide_removed();
+                    if self.on_home_base() {
+                        self.arrived(&old);
+                    }
                     // Forget progress lines for papers no longer in progress.
                     let busy: Vec<i64> = self.snap.papers.iter().filter(|p| p.status.busy()).map(|p| p.id).collect();
                     self.progress.retain(|id, _| busy.contains(id));
@@ -715,26 +740,7 @@ impl App {
                     if status.busy() {
                         self.progress.insert(id, msg);
                     } else {
-                        self.progress.remove(&id);
-                        // A reading finds the figures afresh.
-                        self.figures.remove(&id);
-                        let title = self.paper(id).map(|p| p.display_title().to_string()).unwrap_or_default();
-                        match status {
-                            Status::Ready => self.notify(format!("Summarized: {title}"), false),
-                            Status::NeedsPdf => self.notify(format!("No open-access PDF for “{title}”. Drop the PDF on it to finish."), true),
-                            Status::Failed => self.notify(format!("Failed: {msg}"), true),
-                            _ => {}
-                        }
-                        // Away from the app, the system says so instead.
-                        let heading = match status {
-                            Status::Ready => Some("Finished reading"),
-                            Status::NeedsPdf => Some("Needs its PDF"),
-                            Status::Failed => Some("Couldn't read it"),
-                            _ => None,
-                        };
-                        if let (Some(heading), Some(key)) = (heading, self.paper(id).map(|p| p.key.clone())) {
-                            crate::alerts::post(self, heading, &title, &key);
-                        }
+                        self.ended(id, status, &msg);
                     }
                 }
                 Ev::Added(results) => {
@@ -759,6 +765,20 @@ impl App {
                         self.notify(if added == 1 { format!("Added — {} will read it next", self.reader()) } else { format!("Added {added} papers") }, false);
                     }
                 }
+                Ev::Home(h) => {
+                    if h.error.is_some() {
+                        self.feeds_checking = false;
+                    }
+                    self.home = h;
+                }
+                Ev::SentHome(n) if n > 0 => {
+                    self.sent_at = self.now;
+                    if self.home.error.is_some() {
+                        self.notify("Saved here; it goes to the home base once it can be reached", false);
+                    }
+                }
+                Ev::SentHome(_) => {}
+                Ev::Synced(r) => self.synced(r),
                 Ev::SearchHits(generation, ids) => {
                     if generation == self.search_gen {
                         self.hits = Some(ids);
@@ -812,6 +832,86 @@ impl App {
             }
         }
         true
+    }
+
+    /// A paper's reading ended: say so, here or through the system.
+    fn ended(&mut self, id: i64, status: Status, msg: &str) {
+        self.progress.remove(&id);
+        // A reading finds the figures afresh.
+        self.figures.remove(&id);
+        let title = self.paper(id).map(|p| p.display_title().to_string()).unwrap_or_default();
+        match status {
+            Status::Ready => self.notify(format!("Summarized: {title}"), false),
+            Status::NeedsPdf => self.notify(format!("No open-access PDF for “{title}”. Drop the PDF on it to finish."), true),
+            Status::Failed => self.notify(format!("Failed: {msg}"), true),
+            _ => {}
+        }
+        // Away from the app, the system says so instead.
+        let heading = match status {
+            Status::Ready => Some("Finished reading"),
+            Status::NeedsPdf => Some("Needs its PDF"),
+            Status::Failed => Some("Couldn't read it"),
+            _ => None,
+        };
+        if let (Some(heading), Some(key)) = (heading, self.paper(id).map(|p| p.key.clone())) {
+            crate::alerts::post(self, heading, &title, &key);
+        }
+    }
+
+    /// Readings the home base ended since the `old` snapshot. The home base's files may be newer
+    /// than what is shown, too.
+    fn arrived(&mut self, old: &Snapshot) {
+        let ended: Vec<(i64, Status, String)> = self
+            .snap
+            .papers
+            .iter()
+            .filter(|p| !p.status.busy())
+            .filter(|p| old.papers.iter().any(|o| o.id == p.id && o.status.busy() && (p.status != Status::Ready || o.summary != p.summary)))
+            .map(|p| (p.id, p.status, p.status_detail.clone().unwrap_or_default()))
+            .collect();
+        for (id, status, why) in ended {
+            self.ended(id, status, &why);
+        }
+        if self.feeds_checking && !self.snap.feeds.is_empty() && self.snap.feeds.iter().all(|f| f.checked_at.is_some()) {
+            self.feeds_checking = false;
+        }
+    }
+
+    /// A sync with the home base ended.
+    fn synced(&mut self, r: papyrus_core::homebase::SyncReport) {
+        // Papers sent to be added are shown as they arrive, if the person is still waiting.
+        if self.now - self.sent_at < 20.0 {
+            let mut opened = false;
+            for (input, id, here) in &r.added {
+                if *here {
+                    self.notify(format!("Already in the library: {input}"), false);
+                } else {
+                    self.notify(format!("Added — {} on the home base will read it next", self.reader()), false);
+                }
+                if let Some(id) = id.filter(|_| !opened) {
+                    self.filter = Filter::All;
+                    self.select(id);
+                    opened = true;
+                }
+            }
+        }
+        if r.joined > 0 {
+            self.notify(format!("Added {} of this device's papers to the home base", r.joined), false);
+        }
+        if r.files > 0 {
+            // Figures and PDFs that were missing may be here now.
+            self.figures.retain(|_, f| f.as_ref().is_ok_and(|f| !f.is_empty()));
+            if self.pdf_for.is_some() && self.pdf.page_count() == 0 {
+                self.pdf_for = None;
+            }
+        }
+        if let Some(e) = r.rejected.first().or(r.errors.first()) {
+            let more = match r.rejected.len() + r.errors.len() {
+                1 => String::new(),
+                n => format!(" (and {} more)", n - 1),
+            };
+            self.notify(format!("Home base: {e}{more}"), true);
+        }
     }
 
     /// Keep the PDF viewer on the selected paper while its tab shows.

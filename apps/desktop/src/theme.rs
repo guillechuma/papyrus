@@ -70,6 +70,7 @@ pub fn citation(p: &papyrus_core::Paper) -> String {
 
 /// Nerd Font glyphs (Font Awesome range, present in every Nerd Font).
 pub mod g {
+    pub const HOME: &str = "\u{f015}";
     pub const BOOK: &str = "\u{f02d}";
     pub const STAR: &str = "\u{f005}";
     pub const STAR_O: &str = "\u{f006}";

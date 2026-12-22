@@ -161,91 +161,11 @@ pub fn tags(s: &App, k: &Kit) -> El {
 
 pub fn settings(s: &App, k: &Kit) -> El {
     let c = &k.c;
-    let field = |label: &str, hint: &str, input: El| col().w_full().gap(6.0).child(text(label.to_owned()).font(k.ty.ui_medium).color(c.text_base)).child(input).child(text(hint.to_owned()).font(k.ty.small).color(c.text_muted).wrap());
-    let harness = s.snap.config.harness();
-    let reader = harness.name();
-    let mut body = col().w_full().gap(20.0).child(field(
-        "Reader",
-        "The program that reads your papers and answers questions, using your own login in it. Claude Code reads with Claude; pi reads with whichever model pi is signed in to.",
-        SegmentedControl::new(&["Claude Code", "pi"], Harness::ALL.iter().position(|h| *h == harness))
-            .fit()
-            .on_pick(|s: &mut App, i, _: &mut Tx| s.pick_harness(Harness::ALL[i.min(1)]))
-            .build(k)
-            .key("set-harness"),
-    ));
-    body = match harness {
-        Harness::Claude => body.child(field(
-            "Model",
-            "Opus reads most thoroughly; Sonnet is faster; Haiku is quickest. You can also type a full model id.",
-            col()
-                .gap(8.0)
-                .child(
-                    SegmentedControl::new(&["Opus", "Sonnet", "Haiku"], MODELS.iter().position(|m| *m == s.settings_model.text.trim()))
-                        .fit()
-                        .on_pick(|s: &mut App, i, _: &mut Tx| s.pick_model(MODELS[i.min(2)]))
-                        .build(k)
-                        .key("set-model-pick"),
-                )
-                .child(TextInput::new(&s.settings_model).placeholder("opus").on_edit(|s: &mut App| &mut s.settings_model).build(k).key("set-model")),
-        )),
-        Harness::Pi => body.child(field(
-            "Model",
-            "As pi names it: provider/model, or a pattern pi matches (`pi --list-models` lists yours). Leave empty to use the default model set in pi.",
-            TextInput::new(&s.settings_pi_model).placeholder("pi's default model").on_edit(|s: &mut App| &mut s.settings_pi_model).on_submit(|s: &mut App, _: &mut Tx| s.save_settings()).build(k).key("set-pi-model"),
-        )),
-    };
-    body = body
-        .child(field(
-            "Thinking",
-            &format!("How hard {reader} thinks before writing. Medium is a good balance; high and above read more carefully, take longer, and use more of your plan."),
-            SegmentedControl::new(&["Low", "Medium", "High", "XHigh", "Max"], EFFORTS.iter().position(|e| *e == s.settings_effort))
-                .fit()
-                .on_pick(|s: &mut App, i, _: &mut Tx| s.pick_effort(EFFORTS[i.min(4)]))
-                .build(k)
-                .key("set-effort"),
-        ))
-        .child(
-            rune_kit::Checkbox::new(s.snap.config.show_figures)
-                .label(format!("Let {reader} look at the figures"))
-                .description(format!("{reader} sees the figures as images while it reads, not only their captions, so results shown in plots make it into the digest. Takes longer and uses more of your plan."))
-                .on_toggle(|s: &mut App| {
-                    s.snap.config.show_figures = !s.snap.config.show_figures;
-                    s.save_settings();
-                })
-                .build(k)
-                .key("set-show-figures"),
-        );
-    body = match harness {
-        Harness::Claude => {
-            let found = papyrus_core::agent::find_harness(Harness::Claude, Some(&s.settings_claude.text));
-            body.child(field(
-                "Claude Code executable",
-                &match &found {
-                    Some(p) => format!("Using {}. Leave empty to find `claude` on your PATH.", p.display()),
-                    None => "Not found. Install Claude Code, or enter the path to the `claude` executable.".into(),
-                },
-                TextInput::new(&s.settings_claude).placeholder("found on PATH").on_edit(|s: &mut App| &mut s.settings_claude).build(k).key("set-claude"),
-            ))
-        }
-        Harness::Pi => {
-            let found = papyrus_core::agent::find_harness(Harness::Pi, Some(&s.settings_pi_path.text));
-            body.child(field(
-                "pi executable",
-                &match &found {
-                    Some(p) => format!("Using {}. Leave empty to find `pi` on your PATH.", p.display()),
-                    None => "Not found. Install pi, or enter the path to the `pi` executable.".into(),
-                },
-                TextInput::new(&s.settings_pi_path).placeholder("found on PATH").on_edit(|s: &mut App| &mut s.settings_pi_path).build(k).key("set-pi-path"),
-            ))
-        }
-    };
+    let field = |label: &str, hint: &str, input: El| field(label, hint, input, k);
+    let base = home_base_field(s, k);
+    let body = if s.on_home_base() { col().w_full().gap(20.0).child(base).key("settings-synced") } else { reader_fields(s, k).child(base).key("settings-alone") };
     let body = body
-        .child(field(
-            "Contact e-mail for Unpaywall",
-            "Unpaywall, the largest index of open-access PDFs, asks API users for an e-mail address. It is sent only to Unpaywall. Leave empty to skip it; arXiv, bioRxiv, OpenAlex, Semantic Scholar, the publisher and Europe PMC are still tried.",
-            TextInput::new(&s.settings_email).placeholder("you@university.edu").on_edit(|s: &mut App| &mut s.settings_email).build(k).key("set-email"),
-        ))
-        .child(Button::new("Save settings").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(|s: &mut App| s.save_settings()).build(k).key("save-settings").self_start())
+        .child(Button::new("Save settings").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(|s: &mut App| s.save_home_base()).build(k).key("save-settings").self_start())
         .child(rune::el().w_full().h(1.0).fill(c.border_weak))
         .child(field(
             "Library folder",
@@ -359,11 +279,133 @@ pub fn settings(s: &App, k: &Kit) -> El {
                     .child(text(format!("{n} paper{}", if n == 1 { "" } else { "s" })).font(k.ty.small).color(c.text_faint)),
             ),
     ));
-    let intro = match harness {
+    let intro = match s.snap.config.harness() {
+        _ if s.on_home_base() => "This library syncs with a home base, which reads the papers.",
         Harness::Claude => "Papyrus reads papers with Claude Code, using your own Claude login.",
         Harness::Pi => "Papyrus reads papers with pi, using the models you have signed in to in pi.",
     };
     page("Settings", intro, body, k)
+}
+
+/// A setting: its name, its control, and what it does.
+fn field(label: &str, hint: &str, input: El, k: &Kit) -> El {
+    col().w_full().gap(6.0).child(text(label.to_owned()).font(k.ty.ui_medium).color(k.c.text_base)).child(input).child(text(hint.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap())
+}
+
+/// The home base this copy syncs with, and how it stands.
+fn home_base_field(s: &App, k: &Kit) -> El {
+    let c = &k.c;
+    let input = TextInput::new(&s.settings_home).placeholder("none: this library stands alone").on_edit(|s: &mut App| &mut s.settings_home).on_submit(|s: &mut App, _: &mut Tx| s.save_home_base()).build(k).key("set-home");
+    let el = field(
+        "Home base (optional)",
+        "An always-on computer that holds the library and reads the papers, running `papyrus-cli serve`. Enter its Tailscale name. This device then keeps a copy that syncs with it: papers you add are read there, and your edits go there, waiting here while it can't be reached. The first time, this library's papers are added to the home base's. Leave empty to read papers on this device.",
+        input,
+        k,
+    );
+    if !s.on_home_base() {
+        return el;
+    }
+    let h = &s.home;
+    let status = match &h.error {
+        Some(e) => Callout::warning().title(if h.reached { "The last sync failed" } else { "Can't reach the home base" }).description(format!("{e}\n{}. Papyrus keeps trying.", crate::home::synced(h))).build(k),
+        None if h.reached => {
+            let papers = h.status.papers;
+            Callout::success()
+                .title("Connected")
+                .description(format!("{papers} paper{}, read with {}. {}. The home base's own settings choose the reader.", if papers == 1 { "" } else { "s" }, h.status.reader, crate::home::synced(h)))
+                .build(k)
+        }
+        None => row().gap(8.0).items_center().child(Spinner::new().build(k)).child(text("Connecting…").font(k.ty.small).color(c.text_muted)),
+    };
+    el.child(status.key("home-status"))
+}
+
+/// What reads papers on this device, when no home base does.
+fn reader_fields(s: &App, k: &Kit) -> El {
+    let field = |label: &str, hint: &str, input: El| field(label, hint, input, k);
+    let harness = s.snap.config.harness();
+    let reader = harness.name();
+    let mut body = col().w_full().gap(20.0).child(field(
+        "Reader",
+        "The program that reads your papers and answers questions, using your own login in it. Claude Code reads with Claude; pi reads with whichever model pi is signed in to.",
+        SegmentedControl::new(&["Claude Code", "pi"], Harness::ALL.iter().position(|h| *h == harness))
+            .fit()
+            .on_pick(|s: &mut App, i, _: &mut Tx| s.pick_harness(Harness::ALL[i.min(1)]))
+            .build(k)
+            .key("set-harness"),
+    ));
+    body = match harness {
+        Harness::Claude => body.child(field(
+            "Model",
+            "Opus reads most thoroughly; Sonnet is faster; Haiku is quickest. You can also type a full model id.",
+            col()
+                .gap(8.0)
+                .child(
+                    SegmentedControl::new(&["Opus", "Sonnet", "Haiku"], MODELS.iter().position(|m| *m == s.settings_model.text.trim()))
+                        .fit()
+                        .on_pick(|s: &mut App, i, _: &mut Tx| s.pick_model(MODELS[i.min(2)]))
+                        .build(k)
+                        .key("set-model-pick"),
+                )
+                .child(TextInput::new(&s.settings_model).placeholder("opus").on_edit(|s: &mut App| &mut s.settings_model).build(k).key("set-model")),
+        )),
+        Harness::Pi => body.child(field(
+            "Model",
+            "As pi names it: provider/model, or a pattern pi matches (`pi --list-models` lists yours). Leave empty to use the default model set in pi.",
+            TextInput::new(&s.settings_pi_model).placeholder("pi's default model").on_edit(|s: &mut App| &mut s.settings_pi_model).on_submit(|s: &mut App, _: &mut Tx| s.save_settings()).build(k).key("set-pi-model"),
+        )),
+    };
+    body = body
+        .child(field(
+            "Thinking",
+            &format!("How hard {reader} thinks before writing. Medium is a good balance; high and above read more carefully, take longer, and use more of your plan."),
+            SegmentedControl::new(&["Low", "Medium", "High", "XHigh", "Max"], EFFORTS.iter().position(|e| *e == s.settings_effort))
+                .fit()
+                .on_pick(|s: &mut App, i, _: &mut Tx| s.pick_effort(EFFORTS[i.min(4)]))
+                .build(k)
+                .key("set-effort"),
+        ))
+        .child(
+            rune_kit::Checkbox::new(s.snap.config.show_figures)
+                .label(format!("Let {reader} look at the figures"))
+                .description(format!("{reader} sees the figures as images while it reads, not only their captions, so results shown in plots make it into the digest. Takes longer and uses more of your plan."))
+                .on_toggle(|s: &mut App| {
+                    s.snap.config.show_figures = !s.snap.config.show_figures;
+                    s.save_settings();
+                })
+                .build(k)
+                .key("set-show-figures"),
+        );
+    body = match harness {
+        Harness::Claude => {
+            let found = papyrus_core::agent::find_harness(Harness::Claude, Some(&s.settings_claude.text));
+            body.child(field(
+                "Claude Code executable",
+                &match &found {
+                    Some(p) => format!("Using {}. Leave empty to find `claude` on your PATH.", p.display()),
+                    None => "Not found. Install Claude Code, or enter the path to the `claude` executable.".into(),
+                },
+                TextInput::new(&s.settings_claude).placeholder("found on PATH").on_edit(|s: &mut App| &mut s.settings_claude).build(k).key("set-claude"),
+            ))
+        }
+        Harness::Pi => {
+            let found = papyrus_core::agent::find_harness(Harness::Pi, Some(&s.settings_pi_path.text));
+            body.child(field(
+                "pi executable",
+                &match &found {
+                    Some(p) => format!("Using {}. Leave empty to find `pi` on your PATH.", p.display()),
+                    None => "Not found. Install pi, or enter the path to the `pi` executable.".into(),
+                },
+                TextInput::new(&s.settings_pi_path).placeholder("found on PATH").on_edit(|s: &mut App| &mut s.settings_pi_path).build(k).key("set-pi-path"),
+            ))
+        }
+    };
+    body
+        .child(field(
+            "Contact e-mail for Unpaywall",
+            "Unpaywall, the largest index of open-access PDFs, asks API users for an e-mail address. It is sent only to Unpaywall. Leave empty to skip it; arXiv, bioRxiv, OpenAlex, Semantic Scholar, the publisher and Europe PMC are still tried.",
+            TextInput::new(&s.settings_email).placeholder("you@university.edu").on_edit(|s: &mut App| &mut s.settings_email).build(k).key("set-email"),
+        ))
 }
 
 const SOURCES: [(&str, &str); 3] = [("arXiv", "arxiv"), ("bioRxiv / medRxiv", "preprints"), ("PubMed", "pubmed")];
@@ -648,6 +690,25 @@ pub fn queue(s: &App, k: &Kit) -> El {
     let failed: Vec<&papyrus_core::Paper> = s.snap.papers.iter().filter(|p| p.status == papyrus_core::Status::Failed).collect();
     let mut body = col().w_full().gap(22.0);
 
+    // The home base, while something is amiss or waits for it.
+    if s.on_home_base() {
+        let h = &s.home;
+        if let Some(e) = &h.error {
+            body = body.child(Callout::warning().title(if h.reached { "The last sync failed" } else { "Can't reach the home base" }).description(format!("{e}\n{}. What you do here is kept and sent once it answers.", crate::home::synced(h))).build(k));
+        }
+        if !h.waiting.is_empty() {
+            const SHOWN: usize = 12;
+            let mut rows = col().w_full().gap(4.0);
+            for (i, line) in h.waiting.iter().take(SHOWN).enumerate() {
+                rows = rows.child(row().w_full().gap(10.0).px(10.0).items_center().child(icon(g::UPLOAD, 10.0, c.icon_faint, k)).child(text(line.clone()).font(k.ty.ui).color(c.text_muted).truncate().shrink()).key(format!("sending-{i}")));
+            }
+            if h.waiting.len() > SHOWN {
+                rows = rows.child(text(format!("and {} more", h.waiting.len() - SHOWN)).font(k.ty.small).color(c.text_faint).px(10.0));
+            }
+            body = body.child(col().w_full().gap(8.0).child(heading(format!("Waiting to be sent  {}", h.waiting.len()))).child(rows));
+        }
+    }
+
     // Pause or go on.
     let pending = q.waiting.len() + usize::from(q.running.is_some());
     if pending > 0 || q.paused {
@@ -668,8 +729,7 @@ pub fn queue(s: &App, k: &Kit) -> El {
     // Being read.
     if let Some(r) = &q.running {
         let id = r.id;
-        let status = s.paper(id).map(|p| p.status);
-        let msg = s.progress.get(&id).cloned().or_else(|| status.map(|st| st.label().to_string())).unwrap_or_default();
+        let msg = s.paper(id).map(|p| s.progress_line(p)).unwrap_or_default();
         body = body.child(
             col().w_full().gap(8.0).child(heading("Reading now".into())).child(
                 card().child(
@@ -768,11 +828,12 @@ pub fn queue(s: &App, k: &Kit) -> El {
                     .child(text(format!("{what} in {} · {}, {}", duration(d.took), d.model, d.effort)).font(k.ty.small).color(c.text_faint)),
             );
         }
-        body = body.child(col().w_full().gap(8.0).child(heading("Earlier this session".into())).child(rows));
+        body = body.child(col().w_full().gap(8.0).child(heading(if s.on_home_base() { "Read earlier".into() } else { "Earlier this session".into() })).child(rows));
     }
 
     if pending == 0 && failed.is_empty() && q.done.is_empty() {
         body = body.child(text("Nothing to read. Papers you add or ask to have read wait here, and are read one at a time.").font(k.ty.ui).color(c.text_muted).wrap());
     }
-    page("Reading queue", &format!("Papers are read one at a time by {}; change that in Settings.", s.snap.config.describe_reader()), body, k)
+    let subtitle = format!("Papers are read one at a time by {}{}.", s.describe_reader(), if s.on_home_base() { "" } else { "; change that in Settings" });
+    page("Reading queue", &subtitle, body, k)
 }

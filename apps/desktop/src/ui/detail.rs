@@ -282,9 +282,9 @@ fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
         .child(text(current.unwrap_or_else(|| "Not read yet".into())).font(k.ty.small).color(c.text_muted));
     let model_at = MODELS.iter().position(|m| *m == s.reread_model);
     // pi's models are whatever pi is signed in to: it reads with the one in Settings.
-    let model_pick = match s.snap.config.harness() {
+    let model_pick = match s.reading_harness() {
         Harness::Claude => SegmentedControl::new(&["Opus", "Sonnet", "Haiku"], model_at).fit().on_pick(|s: &mut App, i, _: &mut Tx| s.reread_model = MODELS[i.min(2)].into()).build(k).key("reread-model"),
-        Harness::Pi => text(format!("pi, {} (set in Settings)", if s.reread_model.is_empty() { "its default model" } else { s.reread_model.as_str() })).font(k.ty.small).color(c.text_base).key("reread-model"),
+        Harness::Pi => text(format!("pi, {} (set in {})", if s.reread_model.is_empty() { "its default model" } else { s.reread_model.as_str() }, if s.on_home_base() { "the home base's settings" } else { "Settings" })).font(k.ty.small).color(c.text_base).key("reread-model"),
     };
     panel = panel
         .child(row().w_full().gap(10.0).items_center().child(text("Model").font(k.ty.small).color(c.text_muted).w(60.0)).child(model_pick))
@@ -313,7 +313,7 @@ fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
                 Button::new("Fetch and read from scratch")
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
-                    .help("Looks the paper up and downloads it again, with the model in Settings")
+                    .help("Looks the paper up and downloads it again, with the usual model")
                     .on_press(move |s: &mut App| {
                         s.send(Cmd::Retry(id));
                         s.reread_open = false;
@@ -593,7 +593,7 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
             let (color, glyph) = status_look(st, k);
             let q = s.queue();
             let place = q.place(id);
-            let mut msg = s.progress.get(&p.id).cloned().or(p.status_detail.clone()).unwrap_or_else(|| st.label().into());
+            let mut msg = s.progress_line(p);
             if let Some(n) = place.filter(|n| *n > 0) {
                 msg = if q.paused { format!("Waiting, {} in line. The queue is paused.", ordinal(n)) } else { format!("Waiting, {} in line.", ordinal(n)) };
             }

@@ -13,6 +13,8 @@
 //! PUT  /v1/pdfs/<key>              the PDF for a paper (one that needs it, say), then read it
 //! POST /v1/pdfs?name=<file name>   a new paper from a PDF, then read it
 //! GET  /v1/queue                   what is being read and what waits
+//! GET  /v1/papers                  every paper's key, DOI and PDF hash
+//! POST /v1/import                  merge a .papyrus export into the library
 //! POST /v1/ask                     {"question": ...}: start a question, answered as a job
 //! POST /v1/compare                 {"keys": [...], "focus": ...}: start a comparison
 //! GET  /v1/jobs/<id>               a question's or comparison's state and answer
@@ -21,6 +23,7 @@
 pub mod tailscale;
 
 use anyhow::{Context, Result, anyhow, bail};
+use papyrus_core::homebase::{PaperId, Taken};
 use papyrus_core::queue::{self, Event, Job, Outcome, Queue};
 use papyrus_core::sync::{self, Op, PROTOCOL};
 use papyrus_core::{Config, Library, Status};
@@ -43,9 +46,12 @@ const WORKERS: usize = 4;
 const PAGE: usize = 200;
 const MAX_JSON: u64 = 16 << 20;
 const MAX_PDF: u64 = 512 << 20;
+/// A device's whole library, PDFs included.
+const MAX_IMPORT: u64 = 16 << 30;
 /// How long Tailscale's answer about a caller is trusted.
 const WHO_KEPT: Duration = Duration::from_secs(300);
 const FEEDS_EVERY: i64 = 6 * 3600;
+const UPKEEP_EVERY: Duration = Duration::from_secs(10);
 
 pub struct Options {
     pub root: PathBuf,
@@ -96,6 +102,7 @@ struct Shared {
     root: PathBuf,
     queue: Arc<Queue>,
     guard: Guard,
+    serving: String,
     jobs: Arc<Mutex<HashMap<u64, JobState>>>,
     next_job: AtomicU64,
 }
@@ -127,6 +134,9 @@ impl Server {
         };
         let lib = Library::open(&opts.root)?;
         lib.db.compact_changes()?;
+        // A mark of this run, by which a device pointed at its own library notices.
+        let serving = lib.db.new_uid()?;
+        lib.db.set_meta("serving", &serving)?;
         let queue = Queue::new();
         // Papers left mid-reading when the home base last stopped are read again.
         for p in lib.db.papers()?.iter().filter(|p| p.status.busy()) {
@@ -136,7 +146,7 @@ impl Server {
 
         let http = Arc::new(tiny_http::Server::http(SocketAddr::new(ip, opts.port)).map_err(|e| anyhow!("listening on {ip}:{}: {e}", opts.port))?);
         let addr = http.server_addr().to_ip().context("not listening on an IP address")?;
-        let shared = Arc::new(Shared { root: opts.root.clone(), queue: queue.clone(), guard, jobs: Arc::default(), next_job: AtomicU64::new(1) });
+        let shared = Arc::new(Shared { root: opts.root.clone(), queue: queue.clone(), guard, jobs: Arc::default(), serving, next_job: AtomicU64::new(1) });
 
         let root = opts.root.clone();
         std::thread::Builder::new().name("papyrus-pipeline".into()).spawn(move || {
@@ -200,7 +210,7 @@ fn log_event(root: &Path, e: Event) {
     }
 }
 
-/// The inbox, every half minute, and followed topics, every six hours.
+/// The inbox, and followed topics every six hours or when a device asks.
 fn upkeep(shared: &Shared) {
     loop {
         if let Ok(lib) = Library::open(&shared.root) {
@@ -220,7 +230,7 @@ fn upkeep(shared: &Shared) {
                 eprintln!("checking topics: {e:#}");
             }
         }
-        std::thread::sleep(Duration::from_secs(30));
+        std::thread::sleep(UPKEEP_EVERY);
     }
 }
 
@@ -314,10 +324,10 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &Method, pat
             Ok(Reply::File(file, r.hash))
         }
         (Method::Put, ["v1", "pdfs", key]) => {
-            let p = lib.db.find_by_key(key)?.ok_or_else(|| Fail(404, format!("No paper {key} in the library")))?;
+            let p = lib.db.find_by_any_key(key)?.ok_or_else(|| Fail(404, format!("No paper {key} in the library")))?;
             let upload = receive_pdf(req, lib, "upload")?;
             let r = lib.attach_pdf(p.id, &upload);
-            let _ = std::fs::remove_file(&upload);
+            remove_upload(&upload);
             r?;
             shared.queue.push(Job::Process(p.id));
             Ok(Reply::Json(json!({ "key": p.key })))
@@ -326,14 +336,30 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &Method, pat
             let name = query.get("name").map(|n| safe_name(n)).unwrap_or_else(|| "paper".into());
             let upload = receive_pdf(req, lib, &name)?;
             let r = lib.add(&upload.to_string_lossy());
-            let _ = std::fs::remove_file(&upload);
+            remove_upload(&upload);
             let (id, here) = r?;
             if !here {
                 shared.queue.push(Job::Process(id));
             }
             Ok(Reply::Json(json!({ "key": lib.db.paper(id)?.key, "new": !here })))
         }
-        (Method::Get, ["v1", "queue"]) => queue_view(shared, lib),
+        (Method::Get, ["v1", "queue"]) => Ok(Reply::Json(serde_json::to_value(lib.queue_state(&shared.queue.view())).map_err(anyhow::Error::from)?)),
+        (Method::Get, ["v1", "papers"]) => {
+            lib.backfill_hashes()?;
+            let papers: Vec<PaperId> = lib.db.paper_ids()?;
+            Ok(Reply::Json(serde_json::to_value(papers).map_err(anyhow::Error::from)?))
+        }
+        (Method::Post, ["v1", "import"]) => {
+            let file = receive(req, lib, "papers.papyrus", MAX_IMPORT)?;
+            let r = lib.import_archive(&file);
+            remove_upload(&file);
+            let r = r.map_err(|e| bad(format!("{e:#}")))?;
+            let mut taken = Taken { errors: r.errors, ..Taken::default() };
+            for (from, id) in r.placed {
+                taken.placed.insert(from, lib.db.paper(id)?.key);
+            }
+            Ok(Reply::Json(serde_json::to_value(taken).map_err(anyhow::Error::from)?))
+        }
         (Method::Post, ["v1", "ask"]) => {
             #[derive(Deserialize)]
             struct Body {
@@ -381,32 +407,18 @@ fn status(shared: &Shared, lib: &Library) -> Result<Reply, Fail> {
         "protocol": PROTOCOL,
         "version": env!("CARGO_PKG_VERSION"),
         "library": lib.db.library_id()?,
+        "serving": shared.serving,
         "reader": config.describe_reader(),
         "harness": config.harness().as_str(),
+        "model": config.reading_model(),
+        "effort": config.reading_effort(),
         "latest": lib.db.latest_change()?,
-        "papers": lib.db.papers()?.len(),
+        "papers": lib.db.paper_count()?,
         "queue": {
             "reading": view.running.as_ref().and_then(|r| key(r.id)),
             "waiting": view.waiting.len(),
             "paused": view.paused,
         },
-    })))
-}
-
-fn queue_view(shared: &Shared, lib: &Library) -> Result<Reply, Fail> {
-    let view = shared.queue.view();
-    let paper = |id: i64| lib.db.paper(id).ok().map(|p| json!({ "key": p.key, "title": p.display_title(), "status": p.status, "detail": p.status_detail }));
-    Ok(Reply::Json(json!({
-        "paused": view.paused,
-        "reading": view.running.as_ref().map(|r| json!({ "paper": paper(r.id), "model": r.model, "effort": r.effort, "seconds": r.started.elapsed().as_secs() })),
-        "waiting": view.waiting.iter().filter_map(|id| paper(*id)).collect::<Vec<_>>(),
-        "done": view.done.iter().map(|d| json!({
-            "paper": paper(d.id),
-            "model": d.model,
-            "effort": d.effort,
-            "seconds": d.took.as_secs(),
-            "outcome": match d.outcome { Outcome::Read => "read", Outcome::Failed => "failed", Outcome::Stopped => "stopped" },
-        })).collect::<Vec<_>>(),
     })))
 }
 
@@ -436,29 +448,46 @@ fn json_body<T: serde::de::DeserializeOwned>(req: &mut Request) -> Result<T, Fai
     serde_json::from_slice(&buf).map_err(|e| bad(format!("Not a request this home base understands: {e}")))
 }
 
-/// Save an uploaded PDF under `.papyrus/uploads/<n>/<name>.pdf` (the name becomes the paper's
-/// first title) and return its path.
+/// Save an uploaded PDF (the name becomes the paper's first title) and return its path.
 fn receive_pdf(req: &mut Request, lib: &Library, name: &str) -> Result<PathBuf, Fail> {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let dir = lib.root.join(".papyrus").join("uploads").join(format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-    std::fs::create_dir_all(&dir).map_err(|e| Fail(500, format!("creating {}: {e}", dir.display())))?;
-    let path = dir.join(format!("{name}.pdf"));
-    let fail = |status: u16, msg: String| {
-        let _ = std::fs::remove_dir_all(&dir);
-        Fail(status, msg)
-    };
-    let mut file = std::fs::File::create(&path).map_err(|e| fail(500, format!("saving the PDF: {e}")))?;
-    let n = std::io::copy(&mut req.as_reader().take(MAX_PDF + 1), &mut file).map_err(|e| fail(400, format!("receiving the PDF: {e}")))?;
-    drop(file);
-    if n > MAX_PDF {
-        return Err(fail(413, "That PDF is too large".into()));
-    }
+    let path = receive(req, lib, &format!("{name}.pdf"), MAX_PDF)?;
     let mut head = [0u8; 5];
     let is_pdf = std::fs::File::open(&path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"%PDF-";
     if !is_pdf {
-        return Err(fail(400, "That is not a PDF".into()));
+        remove_upload(&path);
+        return Err(bad("That is not a PDF"));
     }
     Ok(path)
+}
+
+/// Save what a request carries as `.papyrus/uploads/<n>/<name>`; [`remove_upload`] when done.
+fn receive(req: &mut Request, lib: &Library, name: &str, max: u64) -> Result<PathBuf, Fail> {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let dir = lib.root.join(".papyrus").join("uploads").join(format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    std::fs::create_dir_all(&dir).map_err(|e| Fail(500, format!("creating {}: {e}", dir.display())))?;
+    let path = dir.join(name);
+    let fail = |status: u16, msg: String| {
+        remove_upload(&path);
+        Fail(status, msg)
+    };
+    let mut file = std::fs::File::create(&path).map_err(|e| fail(500, format!("saving the file: {e}")))?;
+    let n = std::io::copy(&mut req.as_reader().take(max + 1), &mut file).map_err(|e| fail(500, format!("receiving the file: {e}")))?;
+    drop(file);
+    if n > max {
+        return Err(fail(413, "That file is too large".into()));
+    }
+    // One cut short (the device went away) is not to be taken for the whole.
+    if req.body_length().is_some_and(|want| want as u64 != n) {
+        return Err(fail(500, "The file did not arrive whole".into()));
+    }
+    Ok(path)
+}
+
+/// Remove an upload with its folder.
+fn remove_upload(path: &Path) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// A file name of letters, digits, spaces, `-` and `_`, without its `.pdf`.

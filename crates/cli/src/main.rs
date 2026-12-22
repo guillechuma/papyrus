@@ -35,7 +35,7 @@
 //!                                           address (or 127.0.0.1 to try it locally)
 //! ```
 //! The library is `$PAPYRUS_HOME` or `~/Papyrus`. With a home base set (`home_base` in the
-//! settings), `add`, `read`, `retry`, `reread`, `mark`, `ask` and `compare` go to the home base,
+//! settings), `add`, `import`, `read`, `retry`, `reread`, `mark`, `feed`, `ask` and `compare` go to the home base,
 //! which does the reading; edits wait in the outbox when it can't be reached.
 
 use anyhow::{Result, bail};
@@ -298,7 +298,7 @@ fn home_base(lib: &Library, args: &[String]) -> Result<HomeBase> {
 /// `sync [--home-base NAME]`.
 fn sync(lib: &Library, args: &[String]) -> Result<()> {
     let home = home_base(lib, args)?;
-    let waiting = lib.outbox()?.len();
+    let waiting = lib.waiting_for_home()?.len();
     match lib.sync(&home) {
         Ok(r) => {
             println!("{} with {}", r.line(), home.url());
@@ -307,9 +307,6 @@ fn sync(lib: &Library, args: &[String]) -> Result<()> {
             }
             for e in &r.errors {
                 eprintln!("  {e}");
-            }
-            if !r.only_here.is_empty() {
-                eprintln!("  {} papers are only in this library, not on the home base: {}", r.only_here.len(), r.only_here.join(", "));
             }
             Ok(())
         }
@@ -332,7 +329,16 @@ fn via_home_base(lib: &Library, cmd: &str, rest: &[String]) -> Result<bool> {
             lib.send(op)?;
         }
         match lib.sync(&home) {
-            Ok(r) => println!("{}", r.line()),
+            Ok(r) => {
+                println!("{}", r.line());
+                for (input, id, here) in &r.added {
+                    let key = id.and_then(|id| lib.db.paper(id).ok()).map(|p| p.key).unwrap_or_default();
+                    println!("{}: {input} ({key})", if *here { "already in the library" } else { "added; the home base reads it next" });
+                }
+                for e in r.rejected.iter().chain(&r.errors) {
+                    eprintln!("  {e}");
+                }
+            }
             Err(e) => eprintln!("{e:#}\nSaved; it is sent at the next sync."),
         }
         Ok(())
@@ -340,12 +346,7 @@ fn via_home_base(lib: &Library, cmd: &str, rest: &[String]) -> Result<bool> {
     match cmd {
         "add" => {
             for input in rest {
-                let path = papyrus_core::expand(input);
-                if path.is_file() {
-                    println!("sent {} as {}", path.display(), home.send_pdf(None, &path)?);
-                } else {
-                    lib.send(Op::AddPaper { input: input.clone() })?;
-                }
+                lib.send_input(input)?;
             }
             send_and_sync(Vec::new())?;
         }
@@ -366,6 +367,26 @@ fn via_home_base(lib: &Library, cmd: &str, rest: &[String]) -> Result<bool> {
             let state = papyrus_core::ReadState::parse(rest.get(1).map(String::as_str).unwrap_or_else(|| usage()));
             send_and_sync(vec![Op::SetReadState { key, state }])?;
         }
+        "import" => {
+            let path = papyrus_core::expand(rest.first().map(String::as_str).unwrap_or_else(|| usage()));
+            if path.is_file() {
+                let r = lib.import_file(&path)?;
+                r.errors.iter().for_each(|e| eprintln!("  skipped {e}"));
+                println!("{}", r.line());
+                lib.send_papers(&[&r.added[..], &r.merged[..]].concat())?;
+            } else {
+                let (n, errors) = lib.send_folder(&path, false)?;
+                errors.iter().for_each(|e| eprintln!("  skipped {e}"));
+                println!("{n} new PDFs");
+            }
+            send_and_sync(Vec::new())?;
+        }
+        "feed" => match rest.first().map(String::as_str) {
+            Some("add") => send_and_sync(vec![Op::AddFeed { query: rest[1..].join(" ").trim().to_string(), sources: vec!["arxiv".into(), "preprints".into()] }])?,
+            Some("check") => send_and_sync(vec![Op::CheckFeeds])?,
+            Some("subject") => bail!("Follow a bioRxiv subject in the app, or on the home base itself"),
+            _ => return Ok(false),
+        },
         "ask" => println!("{}", home.ask(&rest.join(" "))?),
         "compare" => {
             let (keys, focus) = match rest.iter().position(|a| a == "--") {

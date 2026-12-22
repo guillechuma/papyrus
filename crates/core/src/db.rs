@@ -125,6 +125,15 @@ CREATE TABLE IF NOT EXISTS sync_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- The keys a paper had before (a new one gets its real key once it is known), so a device that
+-- still uses an old key is understood.
+CREATE TABLE IF NOT EXISTS former_keys (
+    key TEXT PRIMARY KEY,
+    paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE
+);
+CREATE TRIGGER IF NOT EXISTS keep_former_key AFTER UPDATE OF key ON papers WHEN OLD.key IS NOT NEW.key BEGIN
+    INSERT OR REPLACE INTO former_keys (key, paper_id) VALUES (OLD.key, NEW.id);
+END;
 CREATE VIRTUAL TABLE IF NOT EXISTS papers_fts USING fts5(title, authors, body, tags, tokenize = 'porter unicode61');
 "#;
 
@@ -328,7 +337,6 @@ impl Db {
         Ok(Db { conn })
     }
 
-    /// The database's change counter: differs whenever any connection committed a write.
     /// The latest change to each record changed after `since`, oldest first, at most `limit`
     /// of them. A record changed many times comes once, at its last change.
     pub fn changes_since(&self, since: i64, limit: usize) -> Result<Vec<LoggedChange>> {
@@ -465,6 +473,7 @@ impl Db {
         Ok(v)
     }
 
+    /// The database's change counter: differs whenever any connection committed a write.
     pub fn data_version(&self) -> i64 {
         self.conn.query_row("PRAGMA data_version", [], |r| r.get(0)).unwrap_or(0)
     }
@@ -484,6 +493,33 @@ impl Db {
     }
 
     /// Insert a new paper (its `id` is ignored) and return its id.
+    /// The paper with this key, or the one that had it before its key changed.
+    pub fn find_by_any_key(&self, key: &str) -> Result<Option<Paper>> {
+        if let Some(p) = self.find_by_key(key)? {
+            return Ok(Some(p));
+        }
+        let id: Option<i64> = self.conn.query_row("SELECT paper_id FROM former_keys WHERE key=?1", [key], |r| r.get(0)).optional()?;
+        id.map(|id| self.paper(id)).transpose()
+    }
+
+    /// The keys a paper had before.
+    pub fn former_keys(&self, id: i64) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT key FROM former_keys WHERE paper_id=?1 ORDER BY key")?;
+        let v = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// What every paper is known by.
+    pub fn paper_ids(&self) -> Result<Vec<crate::homebase::PaperId>> {
+        let mut st = self.conn.prepare("SELECT key, doi, pdf_hash FROM papers ORDER BY key")?;
+        let v = st.query_map([], |r| Ok(crate::homebase::PaperId { key: r.get(0)?, doi: r.get(1)?, pdf: r.get(2)? }))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    pub fn paper_count(&self) -> Result<usize> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM papers", [], |r| r.get::<_, i64>(0))? as usize)
+    }
+
     pub fn insert(&self, p: &Paper) -> Result<i64> {
         let t = now();
         self.conn.execute(
@@ -943,6 +979,16 @@ impl Db {
     }
 
     /// Delete a highlight; returns its paper.
+    /// A highlight's id shared by every device.
+    pub fn highlight_uid(&self, id: i64) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT uid FROM highlights WHERE id=?1", [id], |r| r.get(0)).optional()?)
+    }
+
+    /// A new id for a highlight made here.
+    pub fn new_uid(&self) -> Result<String> {
+        Ok(self.conn.query_row("SELECT lower(hex(randomblob(8)))", [], |r| r.get(0))?)
+    }
+
     pub fn delete_highlight(&self, id: i64) -> Result<Option<i64>> {
         let paper: Option<i64> = self.conn.query_row("SELECT paper_id FROM highlights WHERE id=?1", [id], |r| r.get(0)).optional()?;
         self.conn.execute("DELETE FROM highlights WHERE id=?1", [id])?;
@@ -1027,6 +1073,12 @@ impl Db {
 
     pub fn delete_feed(&self, id: i64) -> Result<()> {
         self.conn.execute("DELETE FROM feeds WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    /// Have every topic looked at again at the next check.
+    pub fn set_feeds_due(&self) -> Result<()> {
+        self.conn.execute("UPDATE feeds SET checked_at=NULL", [])?;
         Ok(())
     }
 

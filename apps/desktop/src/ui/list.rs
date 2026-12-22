@@ -68,7 +68,7 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
     let mut foot = row().w_full().gap(4.0).items_center().mt(2.0).clip_soft(0.0);
     if p.status != Status::Ready {
         let (color, glyph) = status_look(p.status, k);
-        let label = s.progress.get(&p.id).filter(|_| p.status.busy()).cloned().unwrap_or_else(|| p.status.label().to_string());
+        let label = if p.status.busy() { s.progress_line(p) } else { p.status.label().to_string() };
         foot = foot.child(icon(glyph, 10.0, color, k)).child(text(label).font(k.ty.small).color(color).truncate().shrink());
     } else {
         // Tags as plain words: the list is for scanning titles, not for chrome.

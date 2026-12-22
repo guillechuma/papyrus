@@ -121,6 +121,8 @@ pub struct ImportReport {
     pub added: Vec<i64>,
     /// Papers already in it that the import added to.
     pub merged: Vec<i64>,
+    /// Where each paper went: its key in the file, and the paper here.
+    pub placed: Vec<(String, i64)>,
     /// Papers that came without a reading: they wait, unread, until the person asks Claude to
     /// read them. An import never starts a reading itself.
     pub unread: Vec<i64>,
@@ -156,6 +158,11 @@ impl Library {
     /// Write `ids` (or the whole library, with `None`) to a `.papyrus` file at `out`. With
     /// `personal` false, notes, highlights, stars and reading status are left out.
     pub fn export_archive(&self, ids: Option<&[i64]>, out: &Path, personal: bool) -> Result<ExportReport> {
+        self.export_archive_with(ids, out, personal, &|_| true)
+    }
+
+    /// [`Library::export_archive`], leaving out the PDFs that `with_pdf` says aren't needed.
+    pub(crate) fn export_archive_with(&self, ids: Option<&[i64]>, out: &Path, personal: bool, with_pdf: &dyn Fn(&Paper) -> bool) -> Result<ExportReport> {
         let all = self.db.papers()?;
         let papers: Vec<&Paper> = match ids {
             None => all.iter().collect(),
@@ -167,7 +174,7 @@ impl Library {
         ensure!(!papers.is_empty(), "There are no papers to export");
         let by_id: HashMap<i64, &Paper> = all.iter().map(|p| (p.id, p)).collect();
         let tmp = out.with_extension("papyrus-part");
-        let result = self.write_archive(&papers, &by_id, &tmp, personal);
+        let result = self.write_archive(&papers, &by_id, &tmp, personal, with_pdf);
         match result {
             Ok(pdfs) => {
                 std::fs::rename(&tmp, out).with_context(|| format!("saving {}", out.display()))?;
@@ -180,7 +187,7 @@ impl Library {
         }
     }
 
-    fn write_archive(&self, papers: &[&Paper], by_id: &HashMap<i64, &Paper>, path: &Path, personal: bool) -> Result<usize> {
+    fn write_archive(&self, papers: &[&Paper], by_id: &HashMap<i64, &Paper>, path: &Path, personal: bool, with_pdf: &dyn Fn(&Paper) -> bool) -> Result<usize> {
         let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
         let mut zip = ZipWriter::new(BufWriter::new(file));
         let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(true);
@@ -192,7 +199,7 @@ impl Library {
         let mut pdfs = 0;
         for p in papers {
             let mut r = self.record(p, by_id, personal)?;
-            if let Some(src) = self.pdf_path(p) {
+            if let Some(src) = self.pdf_path(p).filter(|_| with_pdf(p)) {
                 let name = format!("pdfs/{}.pdf", p.key);
                 zip.start_file(name.as_str(), stored)?;
                 std::io::copy(&mut BufReader::new(File::open(&src).with_context(|| format!("reading {}", src.display()))?), &mut zip)?;
@@ -325,6 +332,7 @@ impl Library {
             match res {
                 Ok((id, new, unread)) => {
                     placed.insert(r.key.clone(), id);
+                    report.placed.push((r.key.clone(), id));
                     if new { report.added.push(id) } else { report.merged.push(id) }
                     if unread {
                         report.unread.push(id);

@@ -1,7 +1,7 @@
 //! Devices syncing with a home base on this machine: two device libraries and the home base's,
 //! each in a throwaway folder, with a stand-in reader.
 
-use papyrus_core::homebase::HomeBase;
+use papyrus_core::homebase::{HomeBase, HomeEvent, HomeState, follow};
 use papyrus_core::sync::Op;
 use papyrus_core::library::content_hash;
 use papyrus_core::{Library, Paper, ReadState, Status};
@@ -21,7 +21,7 @@ fn folder(name: &str) -> PathBuf {
 fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
     let t = Instant::now();
     while !ok() {
-        assert!(t.elapsed() < Duration::from_secs(60), "timed out waiting for {what}");
+        assert!(t.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -42,9 +42,15 @@ fn devices_stay_in_step_through_the_home_base() {
     // The phone sends a PDF; the home base reads it.
     let pdf_path = dir.join("bwa mem.pdf");
     std::fs::write(&pdf_path, common::pdf()).unwrap();
-    let first_key = home.send_pdf(None, &pdf_path).unwrap();
+    phone.send_pdf(None, &pdf_path).unwrap();
+    assert_eq!(phone.waiting_for_home().unwrap(), ["Add bwa mem.pdf"]);
+    let r = phone.sync(&home).unwrap();
+    let (asked, id, already) = r.added[0].clone();
+    assert_eq!((asked.as_str(), already), ("bwa mem.pdf", false));
+    let phone_id = id.expect("the new paper shows on the phone at once");
+    assert!(!phone.has_waiting().unwrap());
     let home_lib = Library::open(dir.join("home")).unwrap();
-    let mut key = first_key.clone();
+    let mut key = String::new();
     wait_for("the reading", || {
         home_lib.db.papers().unwrap().into_iter().any(|p| {
             key = p.key.clone();
@@ -64,8 +70,12 @@ fn devices_stay_in_step_through_the_home_base() {
     let again = mac.sync(&home).unwrap();
     assert_eq!((again.received, again.files), (0, 0), "nothing new, nothing fetched again");
 
-    // The phone is offline: its edits apply to its copy and wait in the outbox.
+    // Reading gave the paper its real key; on the phone it is still the same paper.
     phone.sync(&home).unwrap();
+    assert_eq!(phone.db.paper(phone_id).unwrap().key, key);
+    assert_eq!(phone.db.papers().unwrap().len(), 1);
+
+    // The phone is offline: its edits apply to its copy and wait in the outbox.
     let away = HomeBase::new("http://127.0.0.1:1").unwrap();
     phone.send(Op::Star { key: key.clone(), on: true }).unwrap();
     phone.send(Op::AddTag { key: key.clone(), tag: "to-cite".into() }).unwrap();
@@ -132,22 +142,142 @@ fn devices_stay_in_step_through_the_home_base() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn add(lib: &Library, key: &str, doi: Option<&str>, title: &str) -> i64 {
+    lib.db.insert(&Paper { key: key.into(), doi: doi.map(Into::into), title: title.into(), status: Status::Unread, ..Paper::default() }).unwrap()
+}
+
+fn keys(lib: &Library) -> Vec<String> {
+    let mut v: Vec<String> = lib.db.papers().unwrap().into_iter().map(|p| p.key).collect();
+    v.sort();
+    v
+}
+
 #[test]
-fn a_device_new_to_a_home_base_gets_everything_and_keeps_its_own() {
+fn a_first_sync_joins_the_two_libraries() {
     common::stand_in_reader();
-    let dir = folder("first");
+    let dir = folder("join");
     let home = Library::open(dir.join("home")).unwrap();
-    for k in ["a2020", "b2021"] {
-        home.db.insert(&Paper { key: k.into(), title: format!("Paper {k}"), status: Status::Ready, ..Paper::default() }).unwrap();
-    }
+    add(&home, "love2014", Some("10.1186/s13059-014-0550-8"), "Moderated estimation of fold change");
+    add(&home, "smith2020", None, "A study of something quite particular");
     let server = Server::start(Options { root: dir.join("home"), address: Some("127.0.0.1".parse().unwrap()), port: 0, upkeep: false }).unwrap();
     let hb = HomeBase::new(&format!("http://{}", server.addr())).unwrap();
+
+    // The device has one of the same papers under another key, with notes, and another paper
+    // whose key the home base uses for something else.
     let device = Library::open(dir.join("device")).unwrap();
-    device.db.insert(&Paper { key: "mine2019".into(), title: "Only here".into(), status: Status::Ready, ..Paper::default() }).unwrap();
+    let love = add(&device, "deseq2", Some("10.1186/s13059-014-0550-8"), "Moderated estimation of fold change");
+    device.db.set_user_notes(love, "written on the device").unwrap();
+    device.db.set_starred(love, true).unwrap();
+    let smith = add(&device, "smith2020", None, "An entirely different study by another Smith");
+    std::fs::write(device.root.join("pdfs/smith2020.pdf"), common::pdf()).unwrap();
+    device.db.update(&Paper { pdf: Some("pdfs/smith2020.pdf".into()), ..device.db.paper(smith).unwrap() }).unwrap();
+
     let r = device.sync(&hb).unwrap();
-    assert_eq!(r.received, 2);
-    assert_eq!(r.only_here, ["mine2019"], "reported, not removed");
-    assert_eq!(device.db.papers().unwrap().len(), 3);
+    assert!(r.errors.is_empty(), "{r:?}");
+    assert_eq!(r.joined, 2);
+    // Both libraries hold the same three papers; the device's kept their rows and its notes.
+    assert_eq!(keys(&home).len(), 3);
+    assert_eq!(keys(&home), keys(&device));
+    let p = device.db.paper(love).unwrap();
+    assert_eq!((p.key.as_str(), p.user_notes.as_str(), p.starred), ("love2014", "written on the device", true));
+    assert_eq!(home.db.find_by_key("love2014").unwrap().unwrap().user_notes, "written on the device");
+    let p = device.db.paper(smith).unwrap();
+    assert_ne!(p.key, "smith2020");
+    assert_eq!(p.title, "An entirely different study by another Smith");
+    assert!(device.pdf_path(&p).is_some(), "its PDF moved with it");
+    assert!(home.pdf_path(&home.db.find_by_key(&p.key).unwrap().unwrap()).is_some(), "and reached the home base");
+    assert_eq!(device.db.find_by_key("smith2020").unwrap().unwrap().title, "A study of something quite particular");
+    assert_eq!(device.sync(&hb).unwrap().joined, 0, "only the first time");
+
+    // Papers imported on the device later are sent on; ones it can't take are said so.
+    let new = add(&device, "imported2021", None, "Imported from a reference manager");
+    device.send_papers(&[new]).unwrap();
+    assert_eq!(device.sync(&hb).unwrap().joined, 1);
+    assert!(home.db.find_by_key("imported2021").unwrap().is_some());
+
+    // An edit made under a paper's former key still finds it.
+    let mut p = home.db.find_by_key("imported2021").unwrap().unwrap();
+    p.key = "doe2021".into();
+    home.db.update(&p).unwrap();
+    device.send(Op::Star { key: "imported2021".into(), on: true }).unwrap();
+    let r = device.sync(&hb).unwrap();
+    assert!(r.rejected.is_empty(), "{r:?}");
+    assert_eq!(device.db.paper(new).unwrap().key, "doe2021");
+    assert!(device.db.paper(new).unwrap().starred);
+
+    // The home base's own library is no device of it.
+    let err = home.sync(&hb).unwrap_err().to_string();
+    assert!(err.contains("own library"), "{err}");
+
     server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The loop an app runs: it syncs by itself, shows the home base's queue, and says when the
+/// home base is away.
+#[test]
+fn following_a_home_base() {
+    let config = common::stand_in_reader();
+    let dir = folder("follow");
+    let server = Server::start(Options { root: dir.join("home"), address: Some("127.0.0.1".parse().unwrap()), port: 0, upkeep: false }).unwrap();
+    // Only this test reads `home_base`: the others name their home base themselves.
+    let mut c = papyrus_core::Config::load();
+    c.home_base = format!("http://{}", server.addr());
+    c.save().unwrap();
+    assert!(config.is_file());
+
+    let root = dir.join("device");
+    let device = Library::open(&root).unwrap();
+    let (wake, woken) = std::sync::mpsc::channel();
+    let (tx, events) = std::sync::mpsc::channel();
+    let loops = std::thread::spawn({
+        let root = root.clone();
+        move || {
+            follow(&root, &woken, &mut |e| {
+                let _ = tx.send(e);
+            })
+        }
+    });
+    let mut state = HomeState::default();
+    let mut read = 0;
+    let mut look = |what: &str, ok: &mut dyn FnMut(&HomeState) -> bool| {
+        let t = Instant::now();
+        loop {
+            match events.recv_timeout(Duration::from_secs(20).saturating_sub(t.elapsed())) {
+                Ok(HomeEvent::State(s)) => {
+                    read = read.max(s.queue.done.len());
+                    state = *s;
+                    if !state.syncing && ok(&state) {
+                        return state.clone();
+                    }
+                }
+                Ok(HomeEvent::Synced(r)) => assert!(r.errors.is_empty() && r.rejected.is_empty(), "{r:?}"),
+                Err(_) => panic!("timed out waiting for {what}: {state:?}"),
+            }
+        }
+    };
+    let s = look("the first sync", &mut |s| s.synced_at > 0);
+    assert!(s.reached && s.error.is_none());
+    assert_eq!((s.status.harness.as_str(), s.status.effort.as_str()), ("claude", "medium"));
+
+    std::fs::write(dir.join("bwa mem.pdf"), common::pdf()).unwrap();
+    device.send_input(&dir.join("bwa mem.pdf").display().to_string()).unwrap();
+    wake.send(()).unwrap();
+    let s = look("the reading", &mut |s| s.queue.done.len() == 1);
+    assert!(s.waiting.is_empty());
+    look("the digest", &mut |_| device.db.papers().unwrap().iter().any(|p| p.status == Status::Ready));
+
+    // The settings now name a home base that isn't there.
+    c.home_base = "http://127.0.0.1:1".into();
+    c.save().unwrap();
+    device.send(Op::AddPaper { input: "10.1000/xyz".into() }).unwrap();
+    wake.send(()).unwrap();
+    let s = look("the home base to be missed", &mut |s| s.error.is_some());
+    assert!(!s.reached);
+    assert_eq!(s.waiting, ["Add 10.1000/xyz"]);
+
+    server.stop();
+    drop(wake);
+    loops.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
