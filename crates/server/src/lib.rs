@@ -10,7 +10,8 @@
 //! GET  /v1/status?since=N&run=ID   version, reader, queue, latest change; and whether the library
 //!                                  went back to a backup since a device synced up to N
 //! GET  /v1/changes?since=N&limit=M records changed after N, as they are now (sync pull)
-//! POST /v1/ops                     {"ops": [...]}: a device's edits and requests (sync push)
+//! POST /v1/ops                     {"ops": [...], "ids": [...]}: a device's edits and requests (sync
+//!                                  push); one whose id was seen before is not made again
 //! GET  /v1/files/<path>            a paper's PDF, text or figure; ETag is its content hash
 //! GET  /v1/backup                  every file of the library, with its size and time
 //! GET  /v1/backup/library.db       a copy of its index as it stands
@@ -58,6 +59,8 @@ const MAX_PDF: u64 = 512 << 20;
 const MAX_IMPORT: u64 = 16 << 30;
 /// How long Tailscale's answer about a caller is trusted.
 const WHO_KEPT: Duration = Duration::from_secs(300);
+/// How long an edit's id is remembered, in seconds: longer than a device waits to send it again.
+const EDITS_KEPT: i64 = 365 * 86_400;
 const FEEDS_EVERY: i64 = 6 * 3600;
 const UPKEEP_EVERY: Duration = Duration::from_secs(10);
 
@@ -109,6 +112,9 @@ enum JobState {
 struct Shared {
     root: PathBuf,
     spare: Mutex<Vec<Library>>,
+    /// Held while devices' edits are made, one sending at a time: one sent again while the first
+    /// is still under way waits for it.
+    edits: Mutex<()>,
     queue: Arc<Queue>,
     guard: Guard,
     serving: String,
@@ -143,6 +149,7 @@ impl Server {
         };
         let lib = Library::open(&opts.root)?;
         lib.db.compact_changes()?;
+        lib.db.forget_edits_made(EDITS_KEPT)?;
         // A mark of this run, by which a device pointed at its own library notices.
         let serving = lib.begin_run()?;
         lib.db.set_meta("serving", &serving)?;
@@ -154,7 +161,7 @@ impl Server {
         drop(lib);
 
         let (figures, wanted) = mpsc::channel();
-        let shared = Arc::new(Shared { spare: Mutex::default(), root: opts.root.clone(), queue: queue.clone(), guard, jobs: Arc::default(), serving, next_job: AtomicU64::new(1), figures });
+        let shared = Arc::new(Shared { spare: Mutex::default(), edits: Mutex::default(), root: opts.root.clone(), queue: queue.clone(), guard, jobs: Arc::default(), serving, next_job: AtomicU64::new(1), figures });
         let http = Listener::start(SocketAddr::new(ip, opts.port), http::SILENCE, shared.clone()).with_context(|| format!("listening on {ip}:{}", opts.port))?;
 
         let root = opts.root.clone();
@@ -352,9 +359,12 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
             #[derive(Deserialize)]
             struct Body {
                 ops: Vec<Op>,
+                #[serde(default)]
+                ids: Vec<String>,
             }
             let body: Body = json_body(req)?;
-            let results = sync::apply_all(lib, &shared.queue, &body.ops);
+            let _one = shared.edits.lock().unwrap_or_else(|e| e.into_inner());
+            let results = sync::apply_all(lib, &shared.queue, &body.ops, &body.ids);
             if let Some((op, r)) = body.ops.iter().zip(&results).find(|(_, r)| r.later) {
                 eprintln!("{}: {}; the device sends it again", op.line(), r.error.as_deref().unwrap_or_default());
             }
@@ -388,11 +398,28 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
         ("PUT", ["v1", "pdfs", key]) => {
             let p = lib.db.find_by_any_key(key)?.ok_or_else(|| Fail(404, format!("No paper {key} in the library")))?;
             let upload = receive_pdf(req, lib, "upload")?;
-            let r = lib.attach_pdf(p.id, &upload);
+            let _one = shared.edits.lock().unwrap_or_else(|e| e.into_inner());
+            let id = query.get("id").map(String::as_str).filter(|id| !id.is_empty());
+            let mut failed = None;
+            let r = sync::once(lib, id, || {
+                Ok(match lib.attach_pdf(p.id, &upload) {
+                    Ok(_) => {
+                        shared.queue.push(Job::Process(p.id));
+                        sync::Applied { ok: true, ..Default::default() }
+                    }
+                    // Not remembered: the device may send it again.
+                    Err(e) => {
+                        failed = Some(e);
+                        sync::Applied { later: true, ..Default::default() }
+                    }
+                })
+            });
             remove_upload(&upload);
             r?;
-            shared.queue.push(Job::Process(p.id));
-            Ok(Reply::Json(json!({ "key": p.key })))
+            match failed {
+                Some(e) => Err(e.into()),
+                None => Ok(Reply::Json(json!({ "key": p.key }))),
+            }
         }
         ("POST", ["v1", "pdfs"]) => {
             let name = query.get("name").map(|n| safe_name(n)).unwrap_or_else(|| "paper".into());

@@ -229,6 +229,8 @@ pub struct App {
 /// A paper's notes on their way to the library.
 pub struct Sent {
     pub text: String,
+    /// The notes they were typed over.
+    pub base: String,
     pub failed: bool,
 }
 
@@ -469,16 +471,16 @@ impl App {
         let mut again = Vec::new();
         for (id, s) in self.notes_sent.iter_mut().filter(|(_, s)| s.failed) {
             s.failed = false;
-            again.push(Cmd::SaveNotes(*id, s.text.clone()));
+            again.push(Cmd::SaveNotes(*id, s.text.clone(), s.base.clone()));
         }
         again.into_iter().for_each(|c| self.send(c));
         let Some(id) = self.notes_for.filter(|_| self.notes.text != self.notes_were) else { return };
         let text = self.notes.text.clone();
         let Some(p) = self.snap.papers.iter_mut().find(|p| p.id == id) else { return };
         p.user_notes = text.clone();
-        self.notes_were = text.clone();
-        self.notes_sent.insert(id, Sent { text: text.clone(), failed: false });
-        self.send(Cmd::SaveNotes(id, text));
+        let base = std::mem::replace(&mut self.notes_were, text.clone());
+        self.notes_sent.insert(id, Sent { text: text.clone(), base: base.clone(), failed: false });
+        self.send(Cmd::SaveNotes(id, text, base));
     }
 
     pub fn submit_add(&mut self) {
@@ -991,6 +993,9 @@ impl App {
         if r.went_back {
             self.notify("The home base went back to an earlier state (a backup?), so this device's papers were added to it again", false);
         }
+        for k in &r.kept_both {
+            self.notify(k.clone(), false);
+        }
         let trouble = r.rejected.first().or(r.errors.first()).map(|e| match r.rejected.len() + r.errors.len() {
             1 => format!("Home base: {e}"),
             n => format!("Home base: {e} (and {} more)", n - 1),
@@ -1150,7 +1155,7 @@ mod tests {
     }
 
     fn saved(cmds: &Receiver<Cmd>) -> Vec<(i64, String)> {
-        cmds.try_iter().filter_map(|c| if let Cmd::SaveNotes(id, text) = c { Some((id, text)) } else { None }).collect()
+        cmds.try_iter().filter_map(|c| if let Cmd::SaveNotes(id, text, _) = c { Some((id, text)) } else { None }).collect()
     }
 
     #[test]
@@ -1162,13 +1167,14 @@ mod tests {
         s.open_paper(2);
         assert!(saved(&cmds).is_empty(), "nothing was typed");
 
-        // Typing is not interrupted; the last edit wins, as everywhere.
+        // Typing is not interrupted; saving says what it was typed over, so the phone's stays.
         s.notes = TextEdit::new("typing");
         evs.send(Ev::Snapshot(snap(vec![paper(1, ""), paper(2, "from the phone")]))).unwrap();
         s.drain();
         assert_eq!(s.notes.text, "typing");
         s.save_notes();
-        assert_eq!(saved(&cmds), [(2, "typing".into())]);
+        let sent: Vec<_> = cmds.try_iter().filter_map(|c| if let Cmd::SaveNotes(id, text, base) = c { Some((id, text, base)) } else { None }).collect();
+        assert_eq!(sent, [(2, "typing".into(), "".into())]);
     }
 
     #[test]

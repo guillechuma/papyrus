@@ -79,7 +79,8 @@ pub enum Cmd {
     NewCollection(String, Option<i64>),
     SetInCollection(i64, i64, bool),
     DeleteCollection(i64),
-    SaveNotes(i64, String),
+    /// (paper, notes, the notes they were typed over)
+    SaveNotes(i64, String, String),
     Search(u64, String),
     Ask(u64, String),
     SaveConfig(Config),
@@ -169,6 +170,16 @@ pub struct Worker {
 impl Worker {
     pub fn send(&self, c: Cmd) {
         let _ = self.tx.send(c);
+    }
+}
+
+/// Notes typed over ones that never reached the library were, as far as it knows, typed over the
+/// last ones that did.
+fn rebase(unsaved: &HashMap<i64, (String, String)>, id: i64, text: &str, base: &mut String) {
+    if let Some((lost, last)) = unsaved.get(&id)
+        && (lost == base || lost == text)
+    {
+        base.clone_from(last);
     }
 }
 
@@ -340,6 +351,8 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                 snapshot(&lib);
                 let mut seen = lib.db.data_version();
                 let mut lib = lib;
+                // Notes that could not be saved: what they said, and the last ones that were.
+                let mut unsaved: HashMap<i64, (String, String)> = HashMap::new();
                 loop {
                     let cmd = match cmd_rx.recv_timeout(Duration::from_millis(1500)) {
                         Ok(c) => c,
@@ -358,7 +371,13 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                         }
                         Err(RecvTimeoutError::Disconnected) => return,
                     };
-                    let notes = if let Cmd::SaveNotes(id, text) = &cmd { Some((*id, text.clone())) } else { None };
+                    let mut cmd = cmd;
+                    let notes = if let Cmd::SaveNotes(id, text, base) = &mut cmd {
+                        rebase(&unsaved, *id, text, base);
+                        Some((*id, text.clone(), base.clone()))
+                    } else {
+                        None
+                    };
                     let r: anyhow::Result<bool> = (|| {
                         let restored = if let Cmd::RestoreSummary(_, paper) = &cmd { Some(*paper) } else { None };
                         let cmd = if lib.has_home_base() {
@@ -498,9 +517,10 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 lib.write_all_notes()?;
                                 true
                             }
-                            Cmd::SaveNotes(id, notes) => {
-                                lib.db.set_user_notes(id, &notes)?;
-                                lib.write_note(&lib.db.paper(id)?)?;
+                            Cmd::SaveNotes(id, notes, base) => {
+                                if lib.edit_notes(id, Some(&base), &notes)? {
+                                    send(Ev::Info("These notes were changed elsewhere at the same place: both versions are in them".into()));
+                                }
                                 true
                             }
                             Cmd::Search(generation, q) => {
@@ -766,7 +786,8 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                     })();
                     match r {
                         Ok(true) => {
-                            if let Some((id, text)) = notes {
+                            if let Some((id, text, _)) = notes {
+                                unsaved.remove(&id);
                                 send(Ev::NotesSaved(id, text));
                             }
                             seen = lib.db.data_version();
@@ -774,7 +795,8 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                         }
                         Ok(false) => {}
                         Err(e) => {
-                            if let Some((id, text)) = notes {
+                            if let Some((id, text, base)) = notes {
+                                unsaved.insert(id, (text.clone(), base));
                                 send(Ev::NotesNotSaved(id, text));
                             }
                             send(Ev::Error(err(e)));
@@ -877,4 +899,19 @@ fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         png::ColorType::Indexed => return None,
     };
     Some((info.width, info.height, rgba))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_typed_over_ones_that_were_not_saved_start_from_the_last_that_were() {
+        let unsaved = HashMap::from([(1, ("lost".to_string(), "saved".to_string()))]);
+        for (id, text, base, want) in [(1, "lost, and more", "lost", "saved"), (1, "lost", "anything", "saved"), (1, "new", "from the phone", "from the phone"), (2, "lost", "x", "x")] {
+            let mut base = base.to_string();
+            rebase(&unsaved, id, text, &mut base);
+            assert_eq!(base, want, "{id} {text}");
+        }
+    }
 }

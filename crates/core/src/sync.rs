@@ -110,7 +110,14 @@ pub enum Op {
     RemovePaper { key: String },
     Star { key: String, on: bool },
     SetReadState { key: String, state: ReadState },
-    SetNotes { key: String, notes: String },
+    SetNotes {
+        key: String,
+        notes: String,
+        /// The notes this edit was made to: changes made elsewhere since then are kept.
+        /// Without it (from an older Papyrus) `notes` replaces what is there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+    },
     AddTag { key: String, tag: String },
     RemoveTag { key: String, tag: String },
     RenameTag { from: String, to: String },
@@ -277,6 +284,9 @@ pub struct Applied {
     /// The paper an `add_paper` added or found.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The notes had been changed at the same place elsewhere: both versions are in them now.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kept_both: bool,
 }
 
 impl Applied {
@@ -285,7 +295,7 @@ impl Applied {
     }
 
     fn failed(e: anyhow::Error) -> Applied {
-        Applied { ok: false, later: will_pass(&e), error: Some(format!("{e:#}")), key: None }
+        Applied { ok: false, later: will_pass(&e), error: Some(format!("{e:#}")), ..Applied::default() }
     }
 }
 
@@ -308,10 +318,14 @@ fn will_pass(e: &anyhow::Error) -> bool {
 /// is reported and skipped; the rest still apply, so one stale edit never blocks an outbox. At
 /// one that fails for a reason that will pass, it stops: sent again after later ones, an old
 /// edit would undo a newer.
-pub fn apply_all(lib: &Library, queue: &Queue, ops: &[Op]) -> Vec<Applied> {
+///
+/// `ids` names each op (it may be shorter, or hold empty ones, from an older Papyrus). One done
+/// before, whose answer the device didn't get, is answered as it was then and not done again.
+pub fn apply_all(lib: &Library, queue: &Queue, ops: &[Op], ids: &[String]) -> Vec<Applied> {
     let mut results = Vec::with_capacity(ops.len());
-    for op in ops {
-        let r = apply(lib, queue, op).unwrap_or_else(Applied::failed);
+    for (i, op) in ops.iter().enumerate() {
+        let id = ids.get(i).map(String::as_str).filter(|id| !id.is_empty());
+        let r = once(lib, id, || apply(lib, queue, op)).unwrap_or_else(Applied::failed);
         let stop = r.later;
         results.push(r);
         if stop {
@@ -320,6 +334,21 @@ pub fn apply_all(lib: &Library, queue: &Queue, ops: &[Op]) -> Vec<Applied> {
     }
     results.resize(ops.len(), Applied { later: true, error: Some("An edit before it could not be made yet".into()), ..Applied::default() });
     results
+}
+
+/// Do what a device asks under `id`, unless it was done before: then only say again what came of
+/// it. What failed for a reason that will pass was not done.
+pub fn once(lib: &Library, id: Option<&str>, work: impl FnOnce() -> Result<Applied>) -> Result<Applied> {
+    let Some(id) = id else { return work() };
+    if let Some(r) = lib.db.edit_made(id)?.and_then(|json| serde_json::from_str(&json).ok()) {
+        return Ok(r);
+    }
+    let r = work().unwrap_or_else(Applied::failed);
+    if !r.later && let Err(e) = lib.db.set_edit_made(id, &serde_json::to_string(&r)?) {
+        // It is done all the same.
+        eprintln!("remembering an edit: {e:#}");
+    }
+    Ok(r)
 }
 
 /// Apply one op.
@@ -363,10 +392,9 @@ pub fn apply(lib: &Library, queue: &Queue, op: &Op) -> Result<Applied> {
             db.set_read_state(id, *state)?;
             noted(id)
         }
-        Op::SetNotes { key, notes } => {
-            let id = paper(key)?.id;
-            db.set_user_notes(id, notes)?;
-            noted(id)
+        Op::SetNotes { key, notes, base } => {
+            let kept_both = lib.edit_notes(paper(key)?.id, base.as_deref(), notes)?;
+            Ok(Applied { kept_both, ..Applied::done() })
         }
         Op::AddTag { key, tag } => {
             let id = paper(key)?.id;
@@ -727,11 +755,11 @@ mod tests {
             Op::AddHighlight { key: "li2013".into(), id: "h1".into(), page: 2, quote: "seed and extend".into(), comment: String::new(), created_at: 0 },
             Op::AddHighlight { key: "li2013".into(), id: "h1".into(), page: 2, quote: "seed and extend".into(), comment: String::new(), created_at: 0 },
             Op::SetHighlightComment { id: "h1".into(), comment: "the core idea".into() },
-            Op::SetNotes { key: "li2013".into(), notes: "Read for chapter 2".into() },
+            Op::SetNotes { key: "li2013".into(), notes: "Read for chapter 2".into(), base: None },
             Op::Star { key: "gone2020".into(), on: true },
             Op::SetReadState { key: "li2013".into(), state: ReadState::Reading },
         ];
-        let results = apply_all(&lib, &queue, &ops);
+        let results = apply_all(&lib, &queue, &ops, &[]);
         assert!(results[..7].iter().all(|r| r.ok), "{results:?}");
         assert!(!results[7].ok && results[7].error.as_deref().unwrap().contains("gone2020"), "a stale op fails alone");
         assert!(results[8].ok, "and the ops after it still apply");
@@ -746,7 +774,7 @@ mod tests {
         assert_eq!(s.record.read_state, ReadState::Reading);
         assert_eq!(s.status, Some(Status::Ready));
 
-        apply_all(&lib, &queue, &[Op::DeleteHighlight { id: "h1".into() }, Op::DeleteHighlight { id: "h1".into() }]).iter().for_each(|r| assert!(r.ok));
+        apply_all(&lib, &queue, &[Op::DeleteHighlight { id: "h1".into() }, Op::DeleteHighlight { id: "h1".into() }], &[]).iter().for_each(|r| assert!(r.ok));
         assert!(lib.paper_state("li2013").unwrap().unwrap().record.highlights.is_empty());
     }
 
@@ -765,7 +793,7 @@ mod tests {
         assert_eq!(a.record.summary.as_ref().unwrap().tldr, "A finding.");
         assert_eq!(a.files, [FileRef { path: "text/a2020.md".into(), hash: content_hash(b"# A\nSome text"), size: 13 }]);
 
-        apply_all(&lib, &queue, &[Op::AddCollection { name: "Thesis".into() }, Op::RemovePaper { key: "b2021".into() }]);
+        apply_all(&lib, &queue, &[Op::AddCollection { name: "Thesis".into() }, Op::RemovePaper { key: "b2021".into() }], &[]);
         let next = lib.changes(first.latest, 100).unwrap();
         let got: Vec<(&str, &str, bool)> = next.changes.iter().map(|c| (c.kind.as_str(), c.id.as_str(), c.deleted)).collect();
         assert_eq!(got, [("collection", "Thesis", false), ("paper", "b2021", true)]);
@@ -782,11 +810,11 @@ mod tests {
         let (_dir, lib) = library();
         let queue = Queue::new();
         let id = ready(&lib, "a2020");
-        apply_all(&lib, &queue, &[Op::Reread { key: "a2020".into(), model: String::new(), effort: "high".into() }]);
+        apply_all(&lib, &queue, &[Op::Reread { key: "a2020".into(), model: String::new(), effort: "high".into() }], &[]);
         assert_eq!(queue.view().place(id), Some(1));
         assert_eq!(queue.state().waiting[0], Job::Reread(id, "opus".into(), "high".into()), "the home base's model when none is named");
         assert_eq!(lib.db.paper(id).unwrap().status, Status::Queued);
-        apply_all(&lib, &queue, &[Op::Pause { paused: true }, Op::Unqueue { keys: vec!["a2020".into()] }]);
+        apply_all(&lib, &queue, &[Op::Pause { paused: true }, Op::Unqueue { keys: vec!["a2020".into()] }], &[]);
         assert!(queue.view().paused && queue.view().place(id).is_none());
         assert_eq!(lib.db.paper(id).unwrap().status, Status::Ready, "taken out, it goes back to how it was");
     }
@@ -808,14 +836,14 @@ mod tests {
         let long = "an hour of thinking ".repeat(50_000);
         let ops = [
             Op::Star { key: "gone2020".into(), on: true },
-            Op::SetNotes { key: "a2020".into(), notes: long.clone() },
-            Op::SetNotes { key: "a2020".into(), notes: "shorter".into() },
+            Op::SetNotes { key: "a2020".into(), notes: long.clone(), base: None },
+            Op::SetNotes { key: "a2020".into(), notes: "shorter".into(), base: None },
         ];
         lib.db.limit_growth(Some(2));
-        let r = apply_all(&lib, &Queue::new(), &ops);
+        let r = apply_all(&lib, &Queue::new(), &ops, &[]);
         assert_eq!(r.iter().map(|r| (r.ok, r.later)).collect::<Vec<_>>(), [(false, false), (false, true), (false, true)], "{r:?}");
         lib.db.limit_growth(None);
-        let r = apply_all(&lib, &Queue::new(), &ops[1..]);
+        let r = apply_all(&lib, &Queue::new(), &ops[1..], &[]);
         assert!(r.iter().all(|r| r.ok), "{r:?}");
         assert_eq!(lib.db.find_by_key("a2020").unwrap().unwrap().user_notes, "shorter");
     }

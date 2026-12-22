@@ -379,6 +379,22 @@ impl Library {
         }
     }
 
+    /// Save an edit of a paper's notes, made to them as they were in `base`. What was changed
+    /// elsewhere since is kept (see [`crate::merge`]); with no `base`, `notes` replaces it all.
+    /// Returns whether both versions of some lines had to be kept.
+    pub fn edit_notes(&self, id: i64, base: Option<&str>, notes: &str) -> Result<bool> {
+        let kept_both = self.db.transaction(|| {
+            let merged = match base {
+                Some(base) => crate::merge::merge(base, &self.db.paper(id)?.user_notes, notes),
+                None => crate::merge::Merged { text: notes.to_string(), kept_both: false },
+            };
+            self.db.set_user_notes(id, &merged.text)?;
+            Ok(merged.kept_both)
+        })?;
+        self.write_note(&self.db.paper(id)?)?;
+        Ok(kept_both)
+    }
+
     /// Add a paper from what the person typed (DOI, arXiv id, link or PDF path). Returns its id
     /// and whether it was already in the library. The record starts `queued`; call
     /// [`Library::process`] to fetch, read and summarize it.

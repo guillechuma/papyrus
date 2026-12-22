@@ -339,6 +339,9 @@ fn sync(lib: &Library, args: &[String]) -> Result<()> {
     match lib.sync(&home) {
         Ok(r) => {
             println!("{} with {}", r.line(), home.url());
+            for e in &r.kept_both {
+                println!("  {e}");
+            }
             for e in &r.rejected {
                 eprintln!("  not applied: {e}");
             }
@@ -372,7 +375,7 @@ fn via_home_base(lib: &Library, cmd: &str, rest: &[String]) -> Result<bool> {
                     let key = id.and_then(|id| lib.db.paper(id).ok()).map(|p| p.key).unwrap_or_default();
                     println!("{}: {input} ({key})", if *here { "already in the library" } else { "added; the home base reads it next" });
                 }
-                for e in r.rejected.iter().chain(&r.errors) {
+                for e in r.kept_both.iter().chain(&r.rejected).chain(&r.errors) {
                     eprintln!("  {e}");
                 }
             }

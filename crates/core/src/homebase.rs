@@ -161,12 +161,13 @@ impl HomeBase {
         self.answer(self.agent.get(format!("{}/v1/changes?since={since}", self.base)).call())
     }
 
-    pub fn push(&self, ops: &[Op]) -> Result<Vec<Applied>> {
+    /// Send edits, each with an id of its own: sent again under the same id, it is not made twice.
+    pub fn push(&self, ops: &[Op], ids: &[String]) -> Result<Vec<Applied>> {
         #[derive(serde::Deserialize)]
         struct Answer {
             results: Vec<Applied>,
         }
-        let a: Answer = self.answer(self.agent.post(format!("{}/v1/ops", self.base)).send_json(json!({ "ops": ops })))?;
+        let a: Answer = self.answer(self.agent.post(format!("{}/v1/ops", self.base)).send_json(json!({ "ops": ops, "ids": ids })))?;
         ensure!(a.results.len() == ops.len(), "The home base answered {} of {} edits", a.results.len(), ops.len());
         Ok(a.results)
     }
@@ -208,12 +209,13 @@ impl HomeBase {
         }
     }
 
-    /// Send a PDF: for the paper `key`, or as a new paper. Returns the paper's key.
-    pub fn send_pdf(&self, key: Option<&str>, path: &Path) -> Result<String> {
+    /// Send a PDF: for the paper `key`, or as a new paper. Returns the paper's key. Sent again
+    /// under the same `id`, it is not read twice.
+    pub fn send_pdf(&self, key: Option<&str>, path: &Path, id: &str) -> Result<String> {
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "paper.pdf".into());
         let req = match key {
-            Some(k) => self.files.put(format!("{}/v1/pdfs/{k}", self.base)),
+            Some(k) => self.files.put(format!("{}/v1/pdfs/{k}?id={}", self.base, encode(id))),
             None => self.files.post(format!("{}/v1/pdfs?name={}", self.base, encode(&name))),
         };
         let v: Value = self.answer(req.header("Content-Type", "application/pdf").send(&bytes[..]))?;
@@ -256,6 +258,8 @@ pub(crate) fn encode(s: &str) -> String {
 pub struct SyncReport {
     /// Edits the home base took.
     pub sent: usize,
+    /// Notes that had been changed at the same place elsewhere, and now hold both versions.
+    pub kept_both: Vec<String>,
     /// Edits it could not apply (their paper was removed elsewhere, say), with why.
     pub rejected: Vec<String>,
     /// Records taken in, and of them deletions.
@@ -339,6 +343,11 @@ struct Outgoing {
 }
 
 impl Outgoing {
+    /// What the home base knows this sending by.
+    fn id(&self) -> String {
+        self.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
     fn name(&self) -> String {
         self.pdf.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
@@ -414,9 +423,10 @@ impl Library {
         std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).with_context(|| format!("reading {}", path.display()))?;
         ensure!(&head == b"%PDF-", "{} is not a PDF", path.display());
         let name = path.file_name().map_or_else(|| "paper.pdf".into(), |n| n.to_string_lossy().into_owned());
-        // Named by when it was sent, so they go in order. Hidden until it is complete.
+        // Named by when it was sent, so they go in order, and an id. Hidden until it is complete.
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let part = self.outgoing_dir().join(format!(".{at:024}"));
+        let named = format!("{at:024}-{}", self.db.new_uid()?);
+        let part = self.outgoing_dir().join(format!(".{named}"));
         std::fs::create_dir_all(&part)?;
         std::fs::copy(path, part.join(&name)).with_context(|| format!("copying {}", path.display()))?;
         if let Some(k) = key {
@@ -425,7 +435,7 @@ impl Library {
                 self.db.set_status(p.id, Status::Queued, Some(SENT))?;
             }
         }
-        std::fs::rename(&part, self.outgoing_dir().join(format!("{at:024}")))?;
+        std::fs::rename(&part, self.outgoing_dir().join(named))?;
         Ok(())
     }
 
@@ -624,7 +634,7 @@ impl Library {
             if o.key.as_ref().is_some_and(|k| unsent.contains(k)) {
                 continue;
             }
-            match home.send_pdf(o.key.as_deref(), &o.pdf) {
+            match home.send_pdf(o.key.as_deref(), &o.pdf, &o.id()) {
                 Ok(key) => {
                     report.sent += 1;
                     if o.key.is_none() {
@@ -667,9 +677,11 @@ impl Library {
             }
         }
         let waiting = self.db.outbox()?;
+        let ids = self.db.outbox_ids()?;
         'outbox: for chunk in waiting.chunks(BATCH) {
             let (seqs, ops): (Vec<i64>, Vec<Op>) = chunk.iter().filter_map(|(seq, json)| Some((*seq, serde_json::from_str::<Op>(json).ok()?))).unzip();
-            let results = home.push(&ops)?;
+            let named: Vec<String> = seqs.iter().map(|seq| ids.get(seq).cloned().unwrap_or_default()).collect();
+            let results = home.push(&ops, &named)?;
             ensure!(results.len() == ops.len(), "The home base answered {} of {} edits", results.len(), ops.len());
             for ((seq, op), r) in seqs.iter().zip(&ops).zip(&results) {
                 if r.later {
@@ -678,6 +690,9 @@ impl Library {
                     break 'outbox;
                 }
                 report.sent += r.ok as usize;
+                if r.kept_both {
+                    report.kept_both.push(format!("{} were changed on two devices at the same place: both versions are in them", op.line()));
+                }
                 if !r.ok {
                     report.rejected.push(format!("{}: {}", op.line(), r.error.clone().unwrap_or_default()));
                     if let Op::Read { keys } = op {
@@ -699,6 +714,7 @@ impl Library {
         // 4. Changes.
         let mut since: i64 = self.db.meta("since")?.and_then(|s| s.parse().ok()).unwrap_or(0);
         let mut links: Vec<(String, Vec<LinkTo>)> = Vec::new();
+        let mut came: HashSet<String> = HashSet::new();
         let mut files: Vec<(String, Vec<FileRef>)> = self.pending_files();
         loop {
             let page = home.changes(since)?;
@@ -711,6 +727,7 @@ impl Library {
                 Ok(())
             })?;
             report.received += page.changes.len();
+            came.extend(page.changes.iter().filter(|c| c.paper.is_some()).map(|c| c.id.clone()));
             report.deleted += page.changes.iter().filter(|c| c.deleted).count();
             since = page.latest;
             self.db.transaction(|| {
@@ -727,6 +744,13 @@ impl Library {
         // to the home base next time.
         if report.received > 0 {
             for op in self.outbox()? {
+                // Notes are merged into what came; into notes that are still this device's own,
+                // an edit they hold already would come twice.
+                if let Op::SetNotes { key, .. } = &op
+                    && !self.db.find_by_any_key(key)?.is_some_and(|p| came.contains(&p.key))
+                {
+                    continue;
+                }
                 let _ = self.show_here(&op);
             }
         }

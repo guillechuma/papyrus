@@ -119,7 +119,7 @@ fn devices_stay_in_step_through_the_home_base() {
     assert_eq!(phone.db.summary_versions(p.id).unwrap().len(), 1, "the earlier reading came too");
 
     // The Mac removes the paper while the phone, offline, still edits it.
-    phone.send(Op::SetNotes { key: key.clone(), notes: "written offline".into() }).unwrap();
+    phone.send(Op::SetNotes { key: key.clone(), notes: "written offline".into(), base: None }).unwrap();
     mac.send(Op::RemovePaper { key: key.clone() }).unwrap();
     assert!(paper(&mac, &key).is_none());
     mac.sync(&home).unwrap();
@@ -356,7 +356,7 @@ fn edits_wait_out_a_passing_problem_in_order() {
     let phone = Library::open(dir.join("phone")).unwrap();
     phone.sync(&home).unwrap();
     phone.send(Op::Star { key: "gone2020".into(), on: true }).unwrap_err();
-    phone.send(Op::SetNotes { key: "k2020".into(), notes: "an hour of thinking".into() }).unwrap();
+    phone.send(Op::SetNotes { key: "k2020".into(), notes: "an hour of thinking".into(), base: None }).unwrap();
     phone.send(Op::Star { key: "k2020".into(), on: true }).unwrap();
 
     // The home base can't write its notes for now.
@@ -389,7 +389,7 @@ fn waiting_edits_follow_their_paper_when_joining_renames_it() {
     let mac = Library::open(dir.join("mac")).unwrap();
     let mine = add(&mac, "smith2020", None, "An entirely different study by another Smith");
     let gone = add(&mac, "old2001", None, "Removed before this device had a home base");
-    mac.send(Op::SetNotes { key: "smith2020".into(), notes: "about mine".into() }).unwrap();
+    mac.send(Op::SetNotes { key: "smith2020".into(), notes: "about mine".into(), base: None }).unwrap();
     mac.send(Op::AddTag { key: "smith2020".into(), tag: "to-cite".into() }).unwrap();
     mac.send(Op::RemovePaper { key: "old2001".into() }).unwrap();
     assert!(mac.db.paper(gone).is_err());
@@ -433,7 +433,7 @@ fn a_home_base_put_back_from_a_backup_gets_what_it_lost_from_its_devices() {
     let (server, home) = serve(root.clone());
     let base = Library::open(&root).unwrap();
     add(&base, "l2021", None, "Added after the backup was made");
-    mac.send(Op::SetNotes { key: "k2020".into(), notes: "written after the backup".into() }).unwrap();
+    mac.send(Op::SetNotes { key: "k2020".into(), notes: "written after the backup".into(), base: None }).unwrap();
     mac.sync(&home).unwrap();
     assert!(paper(&mac, "l2021").is_some());
     server.stop();
@@ -612,6 +612,144 @@ fn a_backup_is_a_library_that_can_be_put_back() {
     let mac = Library::open(dir.join("mac")).unwrap();
     assert!(mac.sync(&home).unwrap().errors.is_empty());
     assert_eq!(paper(&mac, "k2020").unwrap().user_notes, "after");
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A home base whose answers get lost: requests to `path` go through, and the connection closes
+/// before the answer, while `losing` is set.
+fn losing_answers(server: &Server, path: &'static str, losing: std::sync::Arc<std::sync::atomic::AtomicBool>) -> HomeBase {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    let to = server.addr();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let home = HomeBase::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    std::thread::spawn(move || {
+        for from in listener.incoming() {
+            let (mut from, mut on) = (from.unwrap(), TcpStream::connect(to).unwrap());
+            let losing = losing.clone();
+            std::thread::spawn(move || {
+                let lost = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let (mut up, mut there, marked) = (from.try_clone().unwrap(), on.try_clone().unwrap(), lost.clone());
+                std::thread::spawn(move || {
+                    let mut buf = [0; 65536];
+                    while let Ok(n @ 1..) = up.read(&mut buf) {
+                        if String::from_utf8_lossy(&buf[..n]).lines().next().is_some_and(|l| l.contains(path)) && losing.load(std::sync::atomic::Ordering::SeqCst) {
+                            marked.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        if there.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                });
+                let mut buf = [0; 65536];
+                while let Ok(n @ 1..) = on.read(&mut buf) {
+                    if lost.load(std::sync::atomic::Ordering::SeqCst) || from.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = from.shutdown(Shutdown::Both);
+                let _ = on.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    home
+}
+
+#[test]
+fn edits_whose_answer_was_lost_are_not_made_twice() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = folder("lost");
+    let base = Library::open(dir.join("home")).unwrap();
+    add(&base, "k2020", None, "A study of something quite particular");
+    let (server, home) = serve(dir.join("home"));
+    let losing = std::sync::Arc::new(AtomicBool::new(false));
+    let shaky = losing_answers(&server, "/v1/ops", losing.clone());
+    let (mac, phone) = (Library::open(dir.join("mac")).unwrap(), Library::open(dir.join("phone")).unwrap());
+    mac.sync(&home).unwrap();
+    phone.sync(&shaky).unwrap();
+
+    phone.send(Op::Star { key: "k2020".into(), on: true }).unwrap();
+    phone.send(Op::RemoveTag { key: "gone2020".into(), tag: "x".into() }).unwrap_err();
+    losing.store(true, Ordering::SeqCst);
+    phone.sync(&shaky).unwrap_err();
+    assert!(paper(&base, "k2020").unwrap().starred, "it was made");
+    assert_eq!(phone.outbox().unwrap().len(), 1, "but the phone doesn't know");
+
+    // The Mac's newer edit stands when the phone sends its own again.
+    mac.sync(&home).unwrap();
+    mac.send(Op::Star { key: "k2020".into(), on: false }).unwrap();
+    mac.sync(&home).unwrap();
+    losing.store(false, Ordering::SeqCst);
+    let r = phone.sync(&shaky).unwrap();
+    assert_eq!((r.sent, phone.outbox().unwrap().len()), (1, 0), "{r:?}");
+    assert!(!paper(&base, "k2020").unwrap().starred && !paper(&phone, "k2020").unwrap().starred);
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pdf_whose_answer_was_lost_is_not_read_twice() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = folder("lost-pdf");
+    let base = Library::open(dir.join("home")).unwrap();
+    let id = add(&base, "k2020", None, "A study of something quite particular");
+    let (server, home) = serve(dir.join("home"));
+    let losing = std::sync::Arc::new(AtomicBool::new(false));
+    let shaky = losing_answers(&server, "/v1/pdfs/", losing.clone());
+    let phone = Library::open(dir.join("phone")).unwrap();
+    phone.sync(&home).unwrap();
+    let pdf = dir.join("a.pdf");
+    std::fs::write(&pdf, common::pdf()).unwrap();
+    phone.send_pdf(Some("k2020"), &pdf).unwrap();
+    losing.store(true, Ordering::SeqCst);
+    phone.sync(&shaky).unwrap_err();
+    wait_for("the reading", || base.db.paper(id).unwrap().status == Status::Ready);
+    losing.store(false, Ordering::SeqCst);
+    phone.sync(&shaky).unwrap();
+    assert!(!phone.has_waiting().unwrap());
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(home.queue().unwrap().done.len(), 1, "read once");
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn notes_edited_on_two_devices_keep_both_edits() {
+    let dir = folder("notes");
+    let base = Library::open(dir.join("home")).unwrap();
+    let id = add(&base, "k2020", None, "A study of something quite particular");
+    base.db.set_user_notes(id, "Aims\nMethods").unwrap();
+    let (server, home) = serve(dir.join("home"));
+    let (mac, phone) = (Library::open(dir.join("mac")).unwrap(), Library::open(dir.join("phone")).unwrap());
+    mac.sync(&home).unwrap();
+    phone.sync(&home).unwrap();
+    let write = |lib: &Library, from: &str, to: &str| lib.send(Op::SetNotes { key: "k2020".into(), notes: to.into(), base: Some(from.into()) }).unwrap();
+    let notes = |lib: &Library| paper(lib, "k2020").unwrap().user_notes;
+
+    // The phone, offline, edits twice; the Mac's edits get there first.
+    write(&phone, "Aims\nMethods", "Aims\nMethods\nread on the");
+    write(&phone, "Aims\nMethods\nread on the", "Aims\nMethods\nread on the train");
+    write(&mac, "Aims\nMethods", "Aims: aligners\nMethods");
+    mac.sync(&home).unwrap();
+    let r = phone.sync(&home).unwrap();
+    assert!(r.kept_both.is_empty() && r.rejected.is_empty(), "{r:?}");
+    mac.sync(&home).unwrap();
+    for lib in [&base, &mac, &phone] {
+        assert_eq!(notes(lib), "Aims: aligners\nMethods\nread on the train");
+    }
+
+    // The same line: both stay, and the device says so.
+    let now = notes(&mac);
+    write(&mac, &now, &now.replace("train", "bus"));
+    write(&phone, &now, &now.replace("train", "plane"));
+    mac.sync(&home).unwrap();
+    let r = phone.sync(&home).unwrap();
+    assert_eq!(r.kept_both.len(), 1, "{r:?}");
+    mac.sync(&home).unwrap();
+    for lib in [&base, &mac, &phone] {
+        assert_eq!(notes(lib), "Aims: aligners\nMethods\nread on the bus\nread on the plane");
+    }
     server.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -10,6 +10,7 @@ pub mod extract;
 pub mod fetch;
 pub mod homebase;
 pub mod library;
+pub mod merge;
 pub mod model;
 pub mod figures;
 pub mod note;

@@ -112,7 +112,7 @@ Nothing about your tailnet is stored in Papyrus.
 ```
 GET  /v1/status?since=N&run=ID   version, reader, queue, latest change, whether a backup was put back
 GET  /v1/changes?since=N          records changed after N, as they are now (sync pull)
-POST /v1/ops                      {"ops": [...]}: a device's edits and requests (sync push)
+POST /v1/ops                      {"ops": [...], "ids": [...]}: a device's edits and requests (sync push)
 GET  /v1/files/<path>             a paper's PDF, text or figure (ETag: its content hash)
 PUT  /v1/pdfs/<key>               the PDF for a paper; POST /v1/pdfs?name=… adds a new one
 GET  /v1/queue                    what is being read and what waits
@@ -131,7 +131,9 @@ device: papers and PDFs you add, readings, questions and comparisons go to the h
 queue shows under **Reading queue**, and results arrive as they are ready. The device keeps a
 full copy, so everything stays readable away from the home base. Edits (tags, notes, highlights,
 shelves) show at once; they and any PDFs you add wait on the device until the home base can be
-reached. Questions and comparisons need it to answer. The last edit to reach the home base wins.
+reached. Questions and comparisons need it to answer. The last edit to reach the home base wins,
+except in your notes: edits made on two devices are merged line by line, and where both changed the
+same lines, both versions stay.
 
 The first sync joins the two libraries: papers only this device has are added to the home base,
 readings and PDFs included, and nothing already there is overwritten. Clear the field to read

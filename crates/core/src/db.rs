@@ -4,6 +4,7 @@
 use crate::model::{Collection, Feed, FeedItem, Highlight, Link, LinkView, Paper, ReadState, Reference, Status, Summary, SummaryVersion, TagCount};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::HashMap;
 use std::path::Path;
 
 pub struct Db {
@@ -119,6 +120,14 @@ CREATE TABLE IF NOT EXISTS watch_seen (
 CREATE TABLE IF NOT EXISTS outbox (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     op TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    uid TEXT NOT NULL DEFAULT ''
+);
+-- On a home base: the edits its devices sent, by their id, with what came of each. One sent again,
+-- because the answer was lost on the way, is not made twice.
+CREATE TABLE IF NOT EXISTS edits_made (
+    uid TEXT PRIMARY KEY,
+    result TEXT NOT NULL,
     at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sync_meta (
@@ -280,6 +289,13 @@ fn migrate(conn: &Connection) -> Result<()> {
         )?;
     }
     conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS highlights_uid ON highlights(uid)")?;
+    // Edits waiting to be sent gain an id, by which the home base knows one it has had.
+    if !conn.prepare("SELECT 1 FROM pragma_table_info('outbox') WHERE name = 'uid'")?.exists([])? {
+        conn.execute_batch(
+            "ALTER TABLE outbox ADD COLUMN uid TEXT NOT NULL DEFAULT '';
+             UPDATE outbox SET uid = lower(hex(randomblob(8)));",
+        )?;
+    }
     Ok(())
 }
 
@@ -408,7 +424,7 @@ impl Db {
 
     /// A device's edit waiting to be sent, as JSON.
     pub fn outbox_push(&self, op: &str) -> Result<()> {
-        self.conn.execute("INSERT INTO outbox (op, at) VALUES (?1, ?2)", params![op, now()])?;
+        self.conn.execute("INSERT INTO outbox (op, at, uid) VALUES (?1, ?2, lower(hex(randomblob(8))))", params![op, now()])?;
         Ok(())
     }
 
@@ -417,6 +433,29 @@ impl Db {
         let mut st = self.conn.prepare("SELECT seq, op FROM outbox ORDER BY seq")?;
         let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
+    }
+
+    /// The ids of the edits waiting to be sent, by their number.
+    pub fn outbox_ids(&self) -> Result<HashMap<i64, String>> {
+        let mut st = self.conn.prepare("SELECT seq, uid FROM outbox")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// What came of the edit a device gave this id, if it was made here, as JSON.
+    pub fn edit_made(&self, uid: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT result FROM edits_made WHERE uid = ?1", [uid], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_edit_made(&self, uid: &str, result: &str) -> Result<()> {
+        self.conn.execute("INSERT OR REPLACE INTO edits_made (uid, result, at) VALUES (?1, ?2, ?3)", params![uid, result, now()])?;
+        Ok(())
+    }
+
+    /// Forget the edits made more than `age` seconds ago.
+    pub fn forget_edits_made(&self, age: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM edits_made WHERE at < ?1", [now() - age])?;
+        Ok(())
     }
 
     /// Forget the edits up to and including `seq`, once the home base has them.
@@ -1358,5 +1397,22 @@ mod tests {
         assert_eq!(db.paper(a).unwrap().collections, vec!["Thesis ch.2".to_string()]);
         db.delete(a).unwrap();
         assert_eq!(db.collections().unwrap()[0].count, 0);
+    }
+
+    #[test]
+    fn edits_waiting_from_an_older_papyrus_gain_ids() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT NOT NULL, at INTEGER NOT NULL);
+             INSERT INTO outbox (op, at) VALUES ('a', 1), ('b', 2);",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let db = Db { conn };
+        assert_eq!(db.outbox().unwrap(), [(1, "a".to_string()), (2, "b".to_string())]);
+        db.outbox_push("c").unwrap();
+        let ids = db.outbox_ids().unwrap();
+        assert!(ids.values().all(|id| id.len() == 16) && ids[&1] != ids[&2] && ids.len() == 3, "{ids:?}");
     }
 }

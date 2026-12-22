@@ -32,7 +32,7 @@ pub fn ops(lib: &Library, cmd: Cmd) -> Result<std::result::Result<Vec<Op>, Cmd>>
         Cmd::Delete(id) => vec![Op::RemovePaper { key: key(id)? }],
         Cmd::Star(id, on) => vec![Op::Star { key: key(id)?, on }],
         Cmd::SetReadState(id, state) => vec![Op::SetReadState { key: key(id)?, state }],
-        Cmd::SaveNotes(id, notes) => vec![Op::SetNotes { key: key(id)?, notes }],
+        Cmd::SaveNotes(id, notes, base) => vec![Op::SetNotes { key: key(id)?, notes, base: Some(base) }],
         Cmd::AddTag(id, tag) => vec![Op::AddTag { key: key(id)?, tag }],
         Cmd::RemoveTag(id, tag) => vec![Op::RemoveTag { key: key(id)?, tag }],
         Cmd::RenameTag(from, to) => vec![Op::RenameTag { from, to }],
