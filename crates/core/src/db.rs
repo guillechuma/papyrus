@@ -2,7 +2,7 @@
 //! One connection per thread; WAL mode so the app and the CLI can share the file.
 
 use crate::model::{Collection, Feed, FeedItem, Highlight, Link, LinkView, Paper, ReadState, Reference, Status, Summary, SummaryVersion, TagCount};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 
@@ -133,6 +133,12 @@ CREATE TABLE IF NOT EXISTS former_keys (
 );
 CREATE TRIGGER IF NOT EXISTS keep_former_key AFTER UPDATE OF key ON papers WHEN OLD.key IS NOT NEW.key BEGIN
     INSERT OR REPLACE INTO former_keys (key, paper_id) VALUES (OLD.key, NEW.id);
+END;
+-- A removed paper's id is not given to the next one: a reading still under way, or a removal that
+-- waits for its undo, may hold on to it.
+CREATE TRIGGER IF NOT EXISTS keep_last_id AFTER DELETE ON papers BEGIN
+    INSERT INTO sync_meta (key, value) VALUES ('last_paper_id', OLD.id)
+        ON CONFLICT (key) DO UPDATE SET value = MAX(CAST(value AS INTEGER), OLD.id);
 END;
 -- On a device: the files its home base has for each paper, of which it may keep only some.
 CREATE TABLE IF NOT EXISTS home_files (
@@ -546,8 +552,8 @@ impl Db {
     pub fn insert(&self, p: &Paper) -> Result<i64> {
         let t = now();
         self.conn.execute(
-            "INSERT INTO papers (key, doi, title, authors, year, venue, abstract, url, pdf, source, status, status_detail, summary, user_notes, starred, added_at, updated_at, read_state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17)",
+            "INSERT INTO papers (id, key, doi, title, authors, year, venue, abstract, url, pdf, source, status, status_detail, summary, user_notes, starred, added_at, updated_at, read_state)
+             VALUES (1 + MAX((SELECT COALESCE(MAX(id), 0) FROM papers), COALESCE((SELECT CAST(value AS INTEGER) FROM sync_meta WHERE key = 'last_paper_id'), 0)), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17)",
             params![
                 p.key,
                 p.doi,
@@ -580,8 +586,9 @@ impl Db {
     /// Write the pipeline's columns of `p` back. The person's own fields (notes, star) are left
     /// alone: they change through `set_user_notes` / `set_starred` while a paper is being read,
     /// and a pipeline holding an older copy must not undo them.
+    /// Write a paper's record. Fails if it was removed meanwhile.
     pub fn update(&self, p: &Paper) -> Result<()> {
-        self.conn.execute(
+        let n = self.conn.execute(
             "UPDATE papers SET key=?2, doi=?3, title=?4, authors=?5, year=?6, venue=?7, abstract=?8, url=?9, pdf=?10, source=?11,
              status=?12, status_detail=?13, summary=?14, updated_at=?15 WHERE id=?1",
             params![
@@ -602,6 +609,7 @@ impl Db {
                 now()
             ],
         )?;
+        ensure!(n == 1, "{} was removed from the library", p.display_title());
         self.reindex(p.id)?;
         Ok(())
     }
@@ -1216,6 +1224,20 @@ mod tests {
         assert!(db.compact_changes().unwrap() > 0);
         assert_eq!(db.changes_since(0, 100).unwrap(), before, "compacting keeps what a pull sees");
         assert_eq!(db.changes_since(0, 2).unwrap().len(), 2, "a pull can be paged");
+    }
+
+    #[test]
+    fn a_removed_papers_id_is_not_used_again() {
+        let db = Db::in_memory().unwrap();
+        let a = db.insert(&paper("a2020", "A")).unwrap();
+        let b = db.insert(&paper("b2021", "B")).unwrap();
+        let stale = db.paper(b).unwrap();
+        db.delete(b).unwrap();
+        db.delete(a).unwrap();
+        let c = db.insert(&paper("c2022", "C")).unwrap();
+        assert!(c > b, "{c} after {a} and {b}");
+        assert!(db.update(&stale).unwrap_err().to_string().contains("was removed"), "a reading that goes on has nowhere to write");
+        assert_eq!(db.paper(c).unwrap().title, "C");
     }
 
     #[test]

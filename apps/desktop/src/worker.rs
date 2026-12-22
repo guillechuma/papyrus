@@ -134,6 +134,10 @@ pub enum Cmd {
 
 pub enum Ev {
     Snapshot(Snapshot),
+    /// A paper's notes were saved: snapshots from here on have them.
+    NotesSaved(i64, String),
+    /// They could not be; an [`Ev::Error`] says why.
+    NotesNotSaved(i64, String),
     Progress(i64, Status, String),
     /// Inputs added: (input, Ok((id, already there)) or the error).
     Added(Vec<(String, Result<(i64, bool), String>)>),
@@ -354,6 +358,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                         }
                         Err(RecvTimeoutError::Disconnected) => return,
                     };
+                    let notes = if let Cmd::SaveNotes(id, text) = &cmd { Some((*id, text.clone())) } else { None };
                     let r: anyhow::Result<bool> = (|| {
                         let restored = if let Cmd::RestoreSummary(_, paper) = &cmd { Some(*paper) } else { None };
                         let cmd = if lib.has_home_base() {
@@ -445,6 +450,9 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 true
                             }
                             Cmd::Delete(id) => {
+                                if !queue.stop(id) {
+                                    queue.remove(&[id]);
+                                }
                                 lib.remove(id)?;
                                 true
                             }
@@ -745,11 +753,19 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                     })();
                     match r {
                         Ok(true) => {
+                            if let Some((id, text)) = notes {
+                                send(Ev::NotesSaved(id, text));
+                            }
                             seen = lib.db.data_version();
                             snapshot(&lib);
                         }
                         Ok(false) => {}
-                        Err(e) => send(Ev::Error(err(e))),
+                        Err(e) => {
+                            if let Some((id, text)) = notes {
+                                send(Ev::NotesNotSaved(id, text));
+                            }
+                            send(Ev::Error(err(e)));
+                        }
                     }
                 }
             })

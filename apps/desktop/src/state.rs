@@ -116,6 +116,10 @@ pub struct App {
     pub collection_menu: bool,
     pub notes: TextEdit,
     pub notes_for: Option<i64>,
+    /// What the editor held when it was last loaded or saved: it differs once something is typed.
+    pub notes_were: String,
+    /// Notes sent to be saved, which snapshots made before that don't have yet.
+    pub notes_sent: HashMap<i64, Sent>,
     pub question: TextEdit,
     pub qa: Vec<Qa>,
     pub qa_gen: u64,
@@ -219,6 +223,12 @@ pub struct App {
     pub now: f64,
 }
 
+/// A paper's notes on their way to the library.
+pub struct Sent {
+    pub text: String,
+    pub failed: bool,
+}
+
 impl App {
     pub fn new(root: PathBuf, snap: Snapshot) -> App {
         let c = snap.config.clone();
@@ -252,6 +262,8 @@ impl App {
             collection_menu: false,
             notes: TextEdit::new(""),
             notes_for: None,
+            notes_were: String::new(),
+            notes_sent: HashMap::new(),
             question: TextEdit::new(""),
             qa: Vec::new(),
             qa_gen: 0,
@@ -396,7 +408,7 @@ impl App {
         self.filter = f;
         if let Some(first) = self.visible().first().map(|p| p.id) {
             if !self.visible().iter().any(|p| Some(p.id) == self.selected) {
-                self.selected = Some(first);
+                self.select(first);
             }
         }
     }
@@ -437,18 +449,31 @@ impl App {
         }
     }
 
+    /// Show the selected paper's notes in the editor, saving first what was typed there.
     pub fn load_notes(&mut self) {
+        self.save_notes();
         let text = self.selected_paper().map(|p| p.user_notes.clone()).unwrap_or_default();
+        self.notes_were = text.clone();
         self.notes = TextEdit::new(text);
         self.notes_for = self.selected;
     }
 
+    /// Save what was typed in the notes editor, if anything was, and try again what could not be
+    /// saved before.
     pub fn save_notes(&mut self) {
-        if let Some(id) = self.notes_for {
-            if self.paper(id).is_some_and(|p| p.user_notes != self.notes.text) {
-                self.send(Cmd::SaveNotes(id, self.notes.text.clone()));
-            }
+        let mut again = Vec::new();
+        for (id, s) in self.notes_sent.iter_mut().filter(|(_, s)| s.failed) {
+            s.failed = false;
+            again.push(Cmd::SaveNotes(*id, s.text.clone()));
         }
+        again.into_iter().for_each(|c| self.send(c));
+        let Some(id) = self.notes_for.filter(|_| self.notes.text != self.notes_were) else { return };
+        let text = self.notes.text.clone();
+        let Some(p) = self.snap.papers.iter_mut().find(|p| p.id == id) else { return };
+        p.user_notes = text.clone();
+        self.notes_were = text.clone();
+        self.notes_sent.insert(id, Sent { text: text.clone(), failed: false });
+        self.send(Cmd::SaveNotes(id, text));
     }
 
     pub fn submit_add(&mut self) {
@@ -752,6 +777,13 @@ impl App {
                         self.refs.clear();
                     }
                     let old = std::mem::replace(&mut self.snap, s);
+                    let mut sent = std::mem::take(&mut self.notes_sent);
+                    for p in &mut self.snap.papers {
+                        if let Some((id, s)) = sent.remove_entry(&p.id) {
+                            p.user_notes = s.text.clone();
+                            self.notes_sent.insert(id, s);
+                        }
+                    }
                     self.hide_removed();
                     if self.on_home_base() {
                         self.arrived(&old);
@@ -764,11 +796,23 @@ impl App {
                         self.paper_open = false;
                         self.load_notes();
                     }
-                    if first_load || self.notes_for != self.selected {
+                    // Changed elsewhere, with nothing typed here meanwhile.
+                    let newer = self.notes.text == self.notes_were && self.selected_paper().is_some_and(|p| p.user_notes != self.notes_were);
+                    if first_load || self.notes_for != self.selected || newer {
                         self.load_notes();
                     }
                     if !self.search.text.trim().is_empty() {
                         self.search_changed();
+                    }
+                }
+                Ev::NotesSaved(id, text) => {
+                    if self.notes_sent.get(&id).is_some_and(|s| s.text == text) {
+                        self.notes_sent.remove(&id);
+                    }
+                }
+                Ev::NotesNotSaved(id, text) => {
+                    if let Some(s) = self.notes_sent.get_mut(&id).filter(|s| s.text == text) {
+                        s.failed = true;
                     }
                 }
                 Ev::Progress(id, status, msg) => {
@@ -789,8 +833,7 @@ impl App {
                             Ok((id, false)) => {
                                 added += 1;
                                 self.filter = Filter::All;
-                                self.page = Page::Library;
-                                self.selected = Some(id);
+                                self.select(id);
                                 self.progress.insert(id, "Queued".into());
                             }
                             Err(e) => self.notify(e, true),
@@ -1067,5 +1110,107 @@ impl App {
         }
         self.refs_loading.insert(id);
         self.send(Cmd::LoadRefs(id, false));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    fn paper(id: i64, notes: &str) -> Paper {
+        Paper { id, key: format!("p{id}"), title: format!("Paper {id}"), user_notes: notes.into(), starred: id == 2, status: Status::Ready, ..Paper::default() }
+    }
+
+    fn snap(papers: Vec<Paper>) -> Snapshot {
+        Snapshot { papers, ..Snapshot::default() }
+    }
+
+    /// The app with paper 1 selected, and both ends of its worker.
+    fn app(papers: Vec<Paper>) -> (App, Sender<Ev>, Receiver<Cmd>) {
+        let mut s = App::new("/nowhere".into(), snap(papers));
+        let (tx, cmds) = channel();
+        let (evs, rx) = channel();
+        s.worker = Some(Worker { tx, rx });
+        s.load_notes();
+        (s, evs, cmds)
+    }
+
+    fn saved(cmds: &Receiver<Cmd>) -> Vec<(i64, String)> {
+        cmds.try_iter().filter_map(|c| if let Cmd::SaveNotes(id, text) = c { Some((id, text)) } else { None }).collect()
+    }
+
+    #[test]
+    fn newer_notes_from_another_device_are_shown_and_kept() {
+        let (mut s, evs, cmds) = app(vec![paper(1, "old"), paper(2, "")]);
+        evs.send(Ev::Snapshot(snap(vec![paper(1, "old, and more from the phone"), paper(2, "")]))).unwrap();
+        s.drain();
+        assert_eq!(s.notes.text, "old, and more from the phone");
+        s.open_paper(2);
+        assert!(saved(&cmds).is_empty(), "nothing was typed");
+
+        // Typing is not interrupted; the last edit wins, as everywhere.
+        s.notes = TextEdit::new("typing");
+        evs.send(Ev::Snapshot(snap(vec![paper(1, ""), paper(2, "from the phone")]))).unwrap();
+        s.drain();
+        assert_eq!(s.notes.text, "typing");
+        s.save_notes();
+        assert_eq!(saved(&cmds), [(2, "typing".into())]);
+    }
+
+    #[test]
+    fn typed_notes_go_to_their_paper_however_the_app_moves_on() {
+        let moves: [(&str, fn(&mut App, &Sender<Ev>)); 5] = [
+            ("another filter", |s, _| s.set_filter(Filter::Starred)),
+            ("a notification", |s, _| s.open_key("p2")),
+            ("a paper just added", |s, evs| {
+                evs.send(Ev::Added(vec![("x.pdf".into(), Ok((3, false)))])).unwrap();
+                s.drain();
+            }),
+            ("a paper that was here", |s, evs| {
+                evs.send(Ev::Added(vec![("x.pdf".into(), Ok((2, true)))])).unwrap();
+                s.drain();
+            }),
+            ("removing it", |s, _| s.remove(crate::undo::Undoable::Paper(1), "Removed")),
+        ];
+        for (what, go) in moves {
+            let (mut s, evs, cmds) = app(vec![paper(1, "one"), paper(2, "two")]);
+            s.notes = TextEdit::new("one, and more");
+            go(&mut s, &evs);
+            assert_eq!(saved(&cmds), [(1, "one, and more".into())], "{what}");
+            assert_eq!(s.notes_for, s.selected, "{what}");
+            assert_eq!(s.notes.text, if s.selected == Some(2) { "two" } else { "" }, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_snapshot_from_before_a_save_does_not_bring_old_notes_back() {
+        let (mut s, evs, cmds) = app(vec![paper(1, "old"), paper(2, "")]);
+        s.notes = TextEdit::new("new");
+        s.open_paper(2);
+        s.open_paper(1);
+        assert_eq!(s.notes.text, "new");
+        evs.send(Ev::Snapshot(snap(vec![paper(1, "old"), paper(2, "")]))).unwrap();
+        s.drain();
+        assert_eq!(s.notes.text, "new");
+        evs.send(Ev::NotesSaved(1, "new".into())).unwrap();
+        evs.send(Ev::Snapshot(snap(vec![paper(1, "new, then more elsewhere"), paper(2, "")]))).unwrap();
+        s.drain();
+        assert_eq!(s.notes.text, "new, then more elsewhere");
+        assert_eq!(saved(&cmds), [(1, "new".into())], "saved once");
+    }
+
+    #[test]
+    fn notes_that_could_not_be_saved_are_kept_and_sent_again() {
+        let (mut s, evs, cmds) = app(vec![paper(1, "old"), paper(2, "")]);
+        s.notes = TextEdit::new("new");
+        s.open_paper(2);
+        evs.send(Ev::NotesNotSaved(1, "new".into())).unwrap();
+        evs.send(Ev::Snapshot(snap(vec![paper(1, "old"), paper(2, "")]))).unwrap();
+        s.drain();
+        s.open_paper(1);
+        assert_eq!(s.notes.text, "new");
+        s.save_notes();
+        assert_eq!(saved(&cmds), [(1, "new".into()), (1, "new".into())]);
     }
 }

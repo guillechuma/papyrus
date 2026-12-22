@@ -14,7 +14,7 @@
 use crate::archive::LinkTo;
 use crate::library::{Library, content_hash};
 use crate::model::{Link, Reference, Status};
-use crate::library::{Config, expand};
+use crate::library::{Config, expand, modified};
 use crate::model::{Paper, ReadState};
 use crate::queue::{Queue, View, settle};
 use crate::sync::{self, Applied, Change, Changes, FeedState, FileRef, Op, PROTOCOL, PaperState, QueueState};
@@ -399,6 +399,22 @@ impl Library {
         Ok(())
     }
 
+    /// Move a PDF the home base refused to the inbox, for the person to deal with. It is not
+    /// taken in from there again.
+    fn keep_in_inbox(&self, pdf: &Path) -> Result<()> {
+        let stem = pdf.file_stem().map_or_else(|| "paper".into(), |s| s.to_string_lossy().into_owned());
+        let mut to = self.inbox().join(format!("{stem}.pdf"));
+        for n in 2.. {
+            if !to.exists() {
+                break;
+            }
+            to = self.inbox().join(format!("{stem} {n}.pdf"));
+        }
+        let md = std::fs::metadata(pdf)?;
+        self.db.mark_watch_seen(&to.display().to_string(), md.len(), modified(&md))?;
+        std::fs::rename(pdf, &to).with_context(|| format!("moving {} to the inbox", pdf.display()))
+    }
+
     /// PDFs waiting to be sent, in the order they came.
     fn outgoing(&self) -> Vec<Outgoing> {
         let mut dirs: Vec<PathBuf> = std::fs::read_dir(self.outgoing_dir()).into_iter().flatten().flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).map(|e| e.path()).collect();
@@ -490,8 +506,9 @@ impl Library {
             })?;
         }
 
-        // 2. PDFs. One the home base won't take is reported and dropped; one it couldn't take
-        // this time (its disk is full, say) stays, and holds up nothing else.
+        // 2. PDFs. One the home base won't take is reported, and goes (back) to the inbox if it
+        // was to be a new paper; one it couldn't take this time (its disk is full, say) stays,
+        // and holds up nothing else.
         let mut asked: Vec<(String, String, bool)> = Vec::new();
         for o in self.outgoing() {
             match home.send_pdf(o.key.as_deref(), &o.pdf) {
@@ -504,6 +521,9 @@ impl Library {
                 }
                 Err(e) if e.is::<Refused>() => {
                     report.rejected.push(format!("{}: {e:#}", o.line()));
+                    if o.key.is_none() {
+                        self.keep_in_inbox(&o.pdf)?;
+                    }
                     if let Some(p) = o.key.as_deref().map(|k| self.db.find_by_any_key(k)).transpose()?.flatten() {
                         self.unsend(&p);
                     }

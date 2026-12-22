@@ -222,6 +222,25 @@ pub fn citekey(authors: &[String], year: Option<i32>, title: &str) -> String {
     key
 }
 
+/// When a file was last changed, in seconds since 1970.
+pub(crate) fn modified(md: &std::fs::Metadata) -> i64 {
+    md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// What the key of a paper starts with until its authors, year and title are known. No citation
+/// key has a hyphen there.
+const PROVISIONAL: &str = "new-";
+
+/// Whether a key is one a paper was added under, to be replaced. They used to be `new` and the
+/// time, in digits.
+fn is_provisional(key: &str) -> bool {
+    key.starts_with(PROVISIONAL)
+        || key.strip_prefix("new").is_some_and(|rest| {
+            let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            after.len() < rest.len() && (after.len() <= 1 || after.starts_with('-'))
+        })
+}
+
 /// A fingerprint of a file's bytes, to spot the same PDF added twice (not cryptographic).
 pub fn content_hash(bytes: &[u8]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -322,7 +341,15 @@ impl Library {
                 return Ok(k);
             }
         }
-        Ok(format!("{base}-{}", now()))
+        // More than an alphabet of them.
+        let mut n = 27;
+        loop {
+            let k = format!("{base}-{n}");
+            if Some(k.as_str()) == current || !self.db.key_taken(&k)? {
+                return Ok(k);
+            }
+            n += 1;
+        }
     }
 
     /// Add a paper from what the person typed (DOI, arXiv id, link or PDF path). Returns its id
@@ -363,7 +390,9 @@ impl Library {
             }
             hash = Some(h);
         }
-        let provisional = self.unique_key(&format!("new{}", now() % 1_000_000), None)?;
+        // Random, so that papers added at the same moment (by two devices, say) don't share a key,
+        // and with it a PDF.
+        let provisional = format!("{PROVISIONAL}{}", self.db.new_uid()?);
         let mut p = Paper { key: provisional, doi, status: Status::Queued, ..Paper::default() };
         match &input {
             Input::PdfFile(path) => {
@@ -395,6 +424,23 @@ impl Library {
             }
         }
         Ok(())
+    }
+
+    /// Whether a paper's PDF here is the very file at `path`.
+    pub fn holds(&self, id: i64, path: &Path) -> Result<bool> {
+        let Some(pdf) = self.pdf_path(&self.db.paper(id)?) else { return Ok(false) };
+        let read = |p: &Path| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
+        Ok(read(&pdf)? == read(path)?)
+    }
+
+    /// Why a PDF that [`Library::add`] took for a paper already here was not kept, if the library
+    /// doesn't have it: a supplement gives its paper's DOI, and so does another version of it.
+    pub fn not_kept(&self, id: i64, path: &Path) -> Result<Option<String>> {
+        if self.holds(id, path)? {
+            return Ok(None);
+        }
+        let p = self.db.paper(id)?;
+        Ok(Some(format!("It gives the DOI of “{}”, which is in the library with another PDF, so it was not added", p.display_title())))
     }
 
     /// Attach a PDF to a paper (one that "needs PDF", or to replace its PDF) and queue it.
@@ -454,7 +500,7 @@ impl Library {
     /// Give a paper its real citation key once its authors, year and title are known, moving
     /// its files along.
     pub(crate) fn rekey(&self, p: &mut Paper) -> Result<()> {
-        if !p.key.starts_with("new") || p.title.is_empty() {
+        if !is_provisional(&p.key) || p.title.is_empty() {
             return Ok(());
         }
         let key = self.unique_key(&citekey(&p.authors, p.year, &p.title), Some(&p.key))?;
@@ -490,7 +536,10 @@ impl Library {
     /// Fetch, read and summarize a queued paper. Errors are recorded on the paper too.
     pub fn process(&self, id: i64, progress: &mut dyn FnMut(Status, &str)) -> Result<()> {
         let r = self.process_inner(id, progress);
-        if let Err(e) = &r {
+        // A paper removed meanwhile has nothing to record it on.
+        if let Err(e) = &r
+            && self.db.paper(id).is_ok()
+        {
             let msg = format!("{e:#}");
             self.db.set_status(id, Status::Failed, Some(&msg))?;
             progress(Status::Failed, &msg);
@@ -871,8 +920,8 @@ impl Library {
 
     /// Add every PDF in `dir` (and its subfolders) not taken in before. Files still being
     /// written (changed in the last few seconds) wait for the next look. With `consume`, a
-    /// file that was added (or was already in the library) is deleted from `dir`, as the inbox
-    /// does; one that failed stays, so the person sees it. Returns the new papers' ids and the
+    /// file that the library now holds is deleted from `dir`, as the inbox does; one that failed,
+    /// or that was not kept, stays, so the person sees it. Returns the new papers' ids and the
     /// errors, by file.
     pub fn import_folder(&self, dir: &Path, consume: bool) -> Result<(Vec<i64>, Vec<String>)> {
         let mut added = Vec::new();
@@ -881,8 +930,10 @@ impl Library {
             if !dup {
                 added.push(id);
             }
-            // The library holds its own copy now.
-            if consume && self.pdf_path(&self.db.paper(id)?).is_some_and(|p| p.is_file()) {
+            if consume {
+                if let Some(why) = self.not_kept(id, path)? {
+                    bail!(why);
+                }
                 let _ = std::fs::remove_file(path);
             }
             Ok(())
@@ -910,7 +961,7 @@ impl Library {
                 if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")) {
                     continue;
                 }
-                let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                let mtime = modified(&md);
                 if now_s - mtime < 3 {
                     continue;
                 }
@@ -1027,6 +1078,76 @@ mod tests {
         assert_eq!(lib.add(file.to_str().unwrap()).unwrap(), (id2, true));
         assert_eq!(lib.db.paper(id2).unwrap().status, Status::Unread);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A library in a folder of its own, that reads no settings.
+    fn throwaway(name: &str) -> Library {
+        let dir = std::env::temp_dir().join(format!("papyrus-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["pdfs", "notes", "text", "inbox"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        Library { db: crate::db::Db::open(&dir.join("l.db")).unwrap(), root: dir, config: Config::default() }
+    }
+
+    #[test]
+    fn the_inbox_keeps_a_pdf_the_library_does_not() {
+        let lib = throwaway("supplement");
+        let main = lib.root.join("main.pdf");
+        std::fs::write(&main, pdf_saying("The article. doi:10.1234/abc.5")).unwrap();
+        let (id, _) = lib.add(main.to_str().unwrap()).unwrap();
+        let mut p = lib.db.paper(id).unwrap();
+        p.doi = Some("10.1234/abc.5".into());
+        lib.db.update(&p).unwrap();
+        let inbox = |name: &str, line: &str| {
+            let path = lib.inbox().join(name);
+            std::fs::write(&path, pdf_saying(line)).unwrap();
+            let f = std::fs::File::options().write(true).open(&path).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+            path
+        };
+        let supplement = inbox("supplement.pdf", "Supplementary tables. doi:10.1234/abc.5");
+        let again = inbox("again.pdf", "The article. doi:10.1234/abc.5");
+        let (added, errors) = lib.import_folder(&lib.inbox(), true).unwrap();
+        assert!(added.is_empty() && errors.len() == 1 && errors[0].contains("supplement.pdf: It gives the DOI of"), "{errors:?}");
+        assert!(supplement.exists() && !again.exists(), "only the copy goes");
+        assert_eq!(lib.import_folder(&lib.inbox(), true).unwrap(), (vec![], vec![]), "said once");
+        let _ = std::fs::remove_dir_all(&lib.root);
+    }
+
+    #[test]
+    fn papers_added_at_the_same_moment_keep_apart() {
+        let lib = throwaway("at-once");
+        for i in 0..60 {
+            lib.add(&format!("10.1234/abc.{i}")).unwrap();
+        }
+        let threads: Vec<_> = (0..4)
+            .map(|t| {
+                let (root, config) = (lib.root.clone(), Config::default());
+                std::thread::spawn(move || {
+                    let lib = Library { db: crate::db::Db::open(&root.join("l.db")).unwrap(), root, config };
+                    for i in 0..10 {
+                        let file = lib.root.join(format!("{t}-{i}.pdf"));
+                        std::fs::write(&file, pdf_saying(&format!("Paper {i} of {t}"))).unwrap();
+                        let (id, here) = lib.add(file.to_str().unwrap()).unwrap();
+                        assert!(!here && lib.holds(id, &file).unwrap(), "paper {i} of {t} has its own PDF");
+                    }
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        assert_eq!(lib.db.paper_count().unwrap(), 100);
+        let _ = std::fs::remove_dir_all(&lib.root);
+    }
+
+    #[test]
+    fn only_a_key_given_when_adding_is_replaced() {
+        for key in ["new-0123456789abcdef", "new123456", "new123456b", "new123456-1790000000"] {
+            assert!(is_provisional(key), "{key}");
+        }
+        for key in ["newman2020single", "newton1999", "new2020single", "love2014moderated", "newborn"] {
+            assert!(!is_provisional(key), "{key}");
+        }
     }
 
     #[test]

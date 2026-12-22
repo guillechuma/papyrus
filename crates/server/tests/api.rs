@@ -3,6 +3,8 @@
 
 use papyrus_server::{Options, Server};
 use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -138,4 +140,63 @@ fn only_tailscale_or_loopback_addresses_are_served() {
         assert!(r.is_err_and(|e| e.to_string().contains("not a Tailscale address")), "{ip}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Send a request as it stands, and take the first of the answer.
+fn raw(server: &Server, request: &str) -> String {
+    let mut c = TcpStream::connect(server.addr()).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+    c.write_all(request.as_bytes()).unwrap();
+    let mut buf = [0u8; 4096];
+    let n = c.read(&mut buf).expect("an answer");
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+#[test]
+fn stalled_uploads_hold_up_nobody_else() {
+    let dir = setup("stalled");
+    let (server, _) = start(&dir);
+    let held: Vec<TcpStream> = ["/v1/pdfs?name=x", "/v1/nothing"]
+        .iter()
+        .cycle()
+        .take(12)
+        .map(|path| {
+            let mut c = TcpStream::connect(server.addr()).unwrap();
+            c.write_all(format!("POST {path} HTTP/1.1\r\nHost: homebase\r\nContent-Length: 100000\r\n\r\n%PDF-1.4 and then the phone sleeps").as_bytes()).unwrap();
+            c
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let t = Instant::now();
+    assert!(raw(&server, "GET /v1/status HTTP/1.1\r\nHost: homebase\r\n\r\n").starts_with("HTTP/1.1 200"));
+    assert!(t.elapsed() < Duration::from_secs(5));
+    drop(held);
+    server.stop();
+}
+
+#[test]
+fn web_pages_are_refused() {
+    let dir = setup("pages");
+    let (server, base) = start(&dir);
+    let lib = papyrus_core::Library::open(dir.join("lib")).unwrap();
+    lib.db.insert(&papyrus_core::Paper { key: "k2020".into(), title: "T".into(), ..Default::default() }).unwrap();
+    let body = json!({ "ops": [{ "op": "remove_paper", "key": "k2020" }] }).to_string();
+    let post = |headers: &str| raw(&server, &format!("POST /v1/ops HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len()));
+    let get = |host: &str| raw(&server, &format!("GET /v1/changes HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+
+    // As a page would send it, without the browser asking first; and by a name led here.
+    assert!(post("Host: homebase:7420\r\nOrigin: https://evil.example\r\nContent-Type: text/plain\r\n").starts_with("HTTP/1.1 403"));
+    assert!(post("Host: homebase:7420\r\nContent-Type: text/plain\r\n").starts_with("HTTP/1.1 400"));
+    for host in ["evil.example", "evil.example:7420", "homebase.ts.net.evil.example", "1.2.3.4.evil.example"] {
+        assert!(get(host).starts_with("HTTP/1.1 403"), "{host}");
+    }
+    assert_eq!(lib.db.paper_count().unwrap(), 1);
+
+    // The names a device may use.
+    for host in ["homebase", "homebase:7420", "homebase.tail1234.ts.net", "HomeBase.Tail1234.ts.net.:7420", "100.100.1.2:7420", "127.0.0.1", "[fd7a:115c:a1e0::1]:7420", "[fd7a:115c:a1e0::1]"] {
+        assert!(get(host).starts_with("HTTP/1.1 200"), "{host}");
+    }
+    assert_eq!(self::post(&base, "/v1/ops", serde_json::from_str(&body).unwrap()).0, 200);
+    assert_eq!(lib.db.paper_count().unwrap(), 0);
+    server.stop();
 }

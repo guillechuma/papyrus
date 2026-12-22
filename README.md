@@ -105,7 +105,8 @@ Choose the thinking level (default medium) in Settings too. In `config.json` the
 reads papers, and the other devices sync with it over [Tailscale](https://tailscale.com). It
 listens only on the machine's Tailscale address (found with `tailscale ip -4` when it starts;
 `--port` sets the port, 7420 by default) and answers only devices that belong to the same
-Tailscale user as the machine. `--address 127.0.0.1` runs it for this machine alone, to try it.
+Tailscale user as the machine. Requests from web pages are refused, and so is any name for the
+machine other than its Tailscale name or address. `--address 127.0.0.1` runs it for this machine alone, to try it.
 Nothing about your tailnet is stored in Papyrus.
 
 ```
@@ -171,7 +172,8 @@ is self-contained and portable, and it opens as an Obsidian vault:
 ```
 notes/<key>.md            one note per paper: front matter, #tags, [[links]], your notes
 pdfs/<key>.pdf
-inbox/                    drop PDFs here: they are added, then removed from the inbox
+inbox/                    drop PDFs here: they are added, then removed from the inbox (one that
+                          could not be added stays)
 text/<key>.md             the full text extracted from the PDF (what "Ask" searches)
 comparisons/<a>-vs-<b>.md saved comparisons
 .papyrus/library.db       SQLite: papers, tags, collections, links, citations, highlights,

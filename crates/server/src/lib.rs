@@ -3,7 +3,8 @@
 //!
 //! It listens only on the machine's Tailscale address (or, for tests and trying it out, on
 //! `127.0.0.1`), and on a Tailscale address serves only devices of the Tailscale user that
-//! owns the machine. Everything else is refused before a request is read.
+//! owns the machine. Everything else is refused before a request is read. A web page open in a
+//! browser on one of those devices is refused too: it is not the owner asking.
 //!
 //! ```text
 //! GET  /v1/status                  version, reader, queue, latest change
@@ -20,6 +21,7 @@
 //! GET  /v1/jobs/<id>               a question's or comparison's state and answer
 //! ```
 
+mod http;
 pub mod tailscale;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -36,12 +38,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tiny_http::{Header, Method, Request, Response};
+
+use http::{Listener, Request, Response, Service};
 
 /// The port when none is given.
 pub use papyrus_core::homebase::DEFAULT_PORT;
-/// Threads answering requests; readings, questions and upkeep have their own.
-const WORKERS: usize = 4;
+/// Open libraries kept for the next requests.
+const SPARE: usize = 4;
 /// The most a pull returns at once.
 const PAGE: usize = 200;
 const MAX_JSON: u64 = 16 << 20;
@@ -100,6 +103,7 @@ enum JobState {
 
 struct Shared {
     root: PathBuf,
+    spare: Mutex<Vec<Library>>,
     queue: Arc<Queue>,
     guard: Guard,
     serving: String,
@@ -109,9 +113,7 @@ struct Shared {
 
 /// A running home base.
 pub struct Server {
-    http: Arc<tiny_http::Server>,
-    addr: SocketAddr,
-    workers: Vec<std::thread::JoinHandle<()>>,
+    http: Listener,
 }
 
 impl Server {
@@ -144,59 +146,31 @@ impl Server {
         }
         drop(lib);
 
-        let http = Arc::new(tiny_http::Server::http(SocketAddr::new(ip, opts.port)).map_err(|e| anyhow!("listening on {ip}:{}: {e}", opts.port))?);
-        let addr = http.server_addr().to_ip().context("not listening on an IP address")?;
-        let shared = Arc::new(Shared { root: opts.root.clone(), queue: queue.clone(), guard, jobs: Arc::default(), serving, next_job: AtomicU64::new(1) });
+        let shared = Arc::new(Shared { spare: Mutex::default(), root: opts.root.clone(), queue: queue.clone(), guard, jobs: Arc::default(), serving, next_job: AtomicU64::new(1) });
+        let http = Listener::start(SocketAddr::new(ip, opts.port), http::SILENCE, shared.clone()).with_context(|| format!("listening on {ip}:{}", opts.port))?;
 
         let root = opts.root.clone();
         std::thread::Builder::new().name("papyrus-pipeline".into()).spawn(move || {
             queue::run(&root, &queue, &mut |e| log_event(&root, e));
         })?;
         if opts.upkeep {
-            let shared = shared.clone();
             std::thread::Builder::new().name("papyrus-upkeep".into()).spawn(move || upkeep(&shared))?;
         }
-        let mut workers = Vec::new();
-        for i in 0..WORKERS {
-            let http = http.clone();
-            let shared = shared.clone();
-            workers.push(std::thread::Builder::new().name(format!("papyrus-http-{i}")).spawn(move || {
-                let mut lib = None;
-                while let Ok(req) = http.recv() {
-                    if lib.is_none() {
-                        lib = Library::open(&shared.root).map_err(|e| eprintln!("opening the library: {e:#}")).ok();
-                    }
-                    match &lib {
-                        Some(lib) => handle(&shared, lib, req),
-                        None => {
-                            let _ = req.respond(Response::from_string("The library could not be opened").with_status_code(500));
-                        }
-                    }
-                }
-            })?);
-        }
-        Ok(Server { http, addr, workers })
+        Ok(Server { http })
     }
 
     pub fn addr(&self) -> SocketAddr {
-        self.addr
+        self.http.addr()
     }
 
     /// Answer requests until the process ends.
     pub fn wait(self) {
-        for w in self.workers {
-            let _ = w.join();
-        }
+        self.http.wait();
     }
 
-    /// Stop answering requests (the reading in progress goes on to its end).
+    /// Take no more requests (the reading in progress goes on to its end).
     pub fn stop(self) {
-        for _ in &self.workers {
-            self.http.unblock();
-        }
-        for w in self.workers {
-            let _ = w.join();
-        }
+        self.http.stop();
     }
 }
 
@@ -253,51 +227,97 @@ enum Reply {
     NotModified,
 }
 
-fn handle(shared: &Shared, lib: &Library, mut req: Request) {
-    let allowed = req.remote_addr().is_some_and(|a| shared.guard.allows(a.ip()));
-    if !allowed {
-        let _ = req.respond(Response::from_string("Not one of this library's devices").with_status_code(403));
-        return;
+impl Service for Shared {
+    fn admits(&self, peer: IpAddr) -> bool {
+        self.guard.allows(peer)
     }
-    let method = req.method().clone();
-    let url = req.url().to_string();
+
+    fn answer(&self, req: &mut Request) -> Response {
+        let spare = self.spare.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let lib = match spare.map_or_else(|| Library::open(&self.root), Ok) {
+            Ok(lib) => lib,
+            Err(e) => {
+                eprintln!("opening the library: {e:#}");
+                return failure(&Fail(500, "The library could not be opened".into()));
+            }
+        };
+        let res = handle(self, &lib, req);
+        let mut spare = self.spare.lock().unwrap_or_else(|e| e.into_inner());
+        if spare.len() < SPARE {
+            spare.push(lib);
+        }
+        res
+    }
+}
+
+/// Refuse what a web page sends. A browser names the page a request comes from in `Origin`, and
+/// in `Host` the name it was sent to: a page that had its own name lead here would show there.
+fn from_a_page(req: &Request) -> Option<Fail> {
+    if req.header("Origin").is_some() {
+        return Some(Fail(403, "Web pages may not use this home base".into()));
+    }
+    let host = req.header("Host").filter(|h| !names_this_machine(h))?;
+    Some(Fail(403, format!("{host} is not a name this home base answers to. Use the machine's Tailscale name or address")))
+}
+
+/// Whether a `Host` is one nobody outside can point here: an address, a name without a domain,
+/// or a tailnet's.
+fn names_this_machine(host: &str) -> bool {
+    if host.parse::<SocketAddr>().is_ok() || host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    let name = host.split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    !name.contains('.') || name.ends_with(".ts.net")
+}
+
+fn failure(Fail(status, msg): &Fail) -> Response {
+    reply_json(&json!({ "error": msg }), *status)
+}
+
+fn reply_json(v: &Value, status: u16) -> Response {
+    Response::new(status, serde_json::to_vec(v).unwrap_or_default()).with("Content-Type", "application/json")
+}
+
+fn handle(shared: &Shared, lib: &Library, req: &mut Request) -> Response {
+    let method = req.method.clone();
+    let url = req.url.clone();
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
     let path = path.trim_end_matches('/').to_string();
     let query: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), decode(v))).collect();
     let started = Instant::now();
-    let result = route(shared, lib, &mut req, &method, &path, &query);
+    let result = match from_a_page(req) {
+        Some(no) => Err(no),
+        None => route(shared, lib, req, &method, &path, &query),
+    };
     let status = match &result {
         Ok(Reply::NotModified) => 304,
         Ok(_) => 200,
         Err(Fail(s, _)) => *s,
     };
-    if method != Method::Get || status >= 400 {
+    if method != "GET" || status >= 400 {
         eprintln!("{method} {path} {status} ({} ms)", started.elapsed().as_millis());
     }
-    let json = |v: &Value, status: u16| {
-        Response::from_data(serde_json::to_vec(v).unwrap_or_default()).with_status_code(status).with_header(header("Content-Type", "application/json"))
-    };
-    let _ = match result {
-        Ok(Reply::Json(v)) => req.respond(json(&v, 200)),
-        Ok(Reply::NotModified) => req.respond(Response::empty(304)),
+    match result {
+        Ok(Reply::Json(v)) => reply_json(&v, 200),
+        Ok(Reply::NotModified) => Response::new(304, ""),
         Ok(Reply::File(path, hash)) => match std::fs::File::open(&path) {
-            Ok(f) => req.respond(Response::from_file(f).with_header(header("Content-Type", content_type(&path))).with_header(header("ETag", &format!("\"{hash}\"")))),
-            Err(_) => req.respond(json(&json!({ "error": "That file is gone" }), 404)),
+            Ok(f) => Response::file(f).with("Content-Type", content_type(&path)).with("ETag", format!("\"{hash}\"")),
+            Err(_) => failure(&Fail(404, "That file is gone".into())),
         },
-        Err(Fail(status, msg)) => req.respond(json(&json!({ "error": msg }), status)),
-    };
+        Err(no) => failure(&no),
+    }
 }
 
-fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &Method, path: &str, query: &HashMap<String, String>) -> Result<Reply, Fail> {
+fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: &str, query: &HashMap<String, String>) -> Result<Reply, Fail> {
     let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match (method, segs.as_slice()) {
-        (Method::Get, ["v1", "status"]) => status(shared, lib),
-        (Method::Get, ["v1", "changes"]) => {
+        ("GET", ["v1", "status"]) => status(shared, lib),
+        ("GET", ["v1", "changes"]) => {
             let since = query.get("since").map_or(Ok(0), |s| s.parse::<i64>()).map_err(|_| bad("since must be a number"))?;
             let limit = query.get("limit").and_then(|s| s.parse::<usize>().ok()).unwrap_or(PAGE).clamp(1, PAGE);
             Ok(Reply::Json(serde_json::to_value(lib.changes(since, limit)?).map_err(anyhow::Error::from)?))
         }
-        (Method::Post, ["v1", "ops"]) => {
+        ("POST", ["v1", "ops"]) => {
             #[derive(Deserialize)]
             struct Body {
                 ops: Vec<Op>,
@@ -306,7 +326,7 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &Method, pat
             let results = sync::apply_all(lib, &shared.queue, &body.ops);
             Ok(Reply::Json(json!({ "results": results, "latest": lib.db.latest_change()? })))
         }
-        (Method::Get, ["v1", "files", rest @ ..]) => {
+        ("GET", ["v1", "files", rest @ ..]) => {
             let rel = rest.join("/");
             if !sync::shareable(&rel) {
                 return Err(Fail(404, "No such file".into()));
@@ -317,13 +337,13 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &Method, pat
                 return Err(Fail(404, "No such file".into()));
             }
             let r = sync::file_ref(&lib.root, &rel)?;
-            let wanted = req.headers().iter().find(|h| h.field.equiv("If-None-Match")).map(|h| h.value.as_str().trim_matches('"').to_string());
-            if wanted.as_deref() == Some(r.hash.as_str()) {
+            let wanted = req.header("If-None-Match").map(|h| h.trim_matches('"'));
+            if wanted == Some(r.hash.as_str()) {
                 return Ok(Reply::NotModified);
             }
             Ok(Reply::File(file, r.hash))
         }
-        (Method::Put, ["v1", "pdfs", key]) => {
+        ("PUT", ["v1", "pdfs", key]) => {
             let p = lib.db.find_by_any_key(key)?.ok_or_else(|| Fail(404, format!("No paper {key} in the library")))?;
             let upload = receive_pdf(req, lib, "upload")?;
             let r = lib.attach_pdf(p.id, &upload);
@@ -332,24 +352,28 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &Method, pat
             shared.queue.push(Job::Process(p.id));
             Ok(Reply::Json(json!({ "key": p.key })))
         }
-        (Method::Post, ["v1", "pdfs"]) => {
+        ("POST", ["v1", "pdfs"]) => {
             let name = query.get("name").map(|n| safe_name(n)).unwrap_or_else(|| "paper".into());
             let upload = receive_pdf(req, lib, &name)?;
-            let r = lib.add(&upload.to_string_lossy());
+            let r = lib.add(&upload.to_string_lossy()).and_then(|(id, here)| Ok((id, here, if here { lib.not_kept(id, &upload)? } else { None })));
             remove_upload(&upload);
-            let (id, here) = r?;
+            let (id, here, not_kept) = r?;
+            // Refused, so that the device keeps it.
+            if let Some(why) = not_kept {
+                return Err(Fail(409, why));
+            }
             if !here {
                 shared.queue.push(Job::Process(id));
             }
             Ok(Reply::Json(json!({ "key": lib.db.paper(id)?.key, "new": !here })))
         }
-        (Method::Get, ["v1", "queue"]) => Ok(Reply::Json(serde_json::to_value(lib.queue_state(&shared.queue.view())).map_err(anyhow::Error::from)?)),
-        (Method::Get, ["v1", "papers"]) => {
+        ("GET", ["v1", "queue"]) => Ok(Reply::Json(serde_json::to_value(lib.queue_state(&shared.queue.view())).map_err(anyhow::Error::from)?)),
+        ("GET", ["v1", "papers"]) => {
             lib.backfill_hashes()?;
             let papers: Vec<PaperId> = lib.db.paper_ids()?;
             Ok(Reply::Json(serde_json::to_value(papers).map_err(anyhow::Error::from)?))
         }
-        (Method::Post, ["v1", "import"]) => {
+        ("POST", ["v1", "import"]) => {
             let file = receive(req, lib, "papers.papyrus", MAX_IMPORT)?;
             let r = lib.import_archive(&file);
             remove_upload(&file);
@@ -360,7 +384,7 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &Method, pat
             }
             Ok(Reply::Json(serde_json::to_value(taken).map_err(anyhow::Error::from)?))
         }
-        (Method::Post, ["v1", "ask"]) => {
+        ("POST", ["v1", "ask"]) => {
             #[derive(Deserialize)]
             struct Body {
                 question: String,
@@ -371,7 +395,7 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &Method, pat
             }
             Ok(Reply::Json(json!({ "job": start_job(shared, move |lib| lib.ask(&body.question)) })))
         }
-        (Method::Post, ["v1", "compare"]) => {
+        ("POST", ["v1", "compare"]) => {
             #[derive(Deserialize)]
             struct Body {
                 keys: Vec<String>,
@@ -385,7 +409,7 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &Method, pat
             }
             Ok(Reply::Json(json!({ "job": start_job(shared, move |lib| lib.compare(&ids, &body.focus).map(|(text, _)| text)) })))
         }
-        (Method::Get, ["v1", "jobs", id]) => {
+        ("GET", ["v1", "jobs", id]) => {
             let id: u64 = id.parse().map_err(|_| Fail(404, "No such job".into()))?;
             let jobs = shared.jobs.lock().unwrap_or_else(|e| e.into_inner());
             Ok(Reply::Json(match jobs.get(&id) {
@@ -440,8 +464,12 @@ fn start_job(shared: &Shared, work: impl FnOnce(&Library) -> Result<String> + Se
 }
 
 fn json_body<T: serde::de::DeserializeOwned>(req: &mut Request) -> Result<T, Fail> {
+    // A page may send other kinds without the browser asking first.
+    if !req.header("Content-Type").is_some_and(|t| t.to_ascii_lowercase().starts_with("application/json")) {
+        return Err(bad("Send this as application/json"));
+    }
     let mut buf = Vec::new();
-    req.as_reader().take(MAX_JSON + 1).read_to_end(&mut buf).map_err(|e| bad(format!("reading the request: {e}")))?;
+    req.take(MAX_JSON + 1).read_to_end(&mut buf).map_err(|e| bad(format!("reading the request: {e}")))?;
     if buf.len() as u64 > MAX_JSON {
         return Err(Fail(413, "Too large".into()));
     }
@@ -471,14 +499,10 @@ fn receive(req: &mut Request, lib: &Library, name: &str, max: u64) -> Result<Pat
         Fail(status, msg)
     };
     let mut file = std::fs::File::create(&path).map_err(|e| fail(500, format!("saving the file: {e}")))?;
-    let n = std::io::copy(&mut req.as_reader().take(max + 1), &mut file).map_err(|e| fail(500, format!("receiving the file: {e}")))?;
+    let n = std::io::copy(&mut req.take(max + 1), &mut file).map_err(|e| fail(500, format!("receiving the file: {e}")))?;
     drop(file);
     if n > max {
         return Err(fail(413, "That file is too large".into()));
-    }
-    // One cut short (the device went away) is not to be taken for the whole.
-    if req.body_length().is_some_and(|want| want as u64 != n) {
-        return Err(fail(500, "The file did not arrive whole".into()));
     }
     Ok(path)
 }
@@ -517,10 +541,6 @@ fn decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-fn header(k: &str, v: &str) -> Header {
-    Header::from_bytes(k.as_bytes(), v.as_bytes()).expect("a valid header")
 }
 
 fn content_type(path: &Path) -> &'static str {

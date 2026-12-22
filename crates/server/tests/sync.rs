@@ -309,3 +309,27 @@ fn following_a_home_base() {
     loops.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_pdf_the_home_base_does_not_keep_goes_back_to_the_inbox() {
+    common::stand_in_reader();
+    let dir = folder("refused");
+    let server = Server::start(Options { root: dir.join("home"), address: Some("127.0.0.1".parse().unwrap()), port: 0, upkeep: false }).unwrap();
+    let home = HomeBase::new(&format!("http://{}", server.addr())).unwrap();
+    let home_lib = Library::open(dir.join("home")).unwrap();
+    std::fs::write(home_lib.root.join("pdfs/doe2024.pdf"), common::pdf()).unwrap();
+    home_lib.db.insert(&Paper { key: "doe2024".into(), title: "The article".into(), doi: Some("10.1234/abc.5".into()), pdf: Some("pdfs/doe2024.pdf".into()), status: Status::Ready, ..Paper::default() }).unwrap();
+
+    let mac = Library::open(dir.join("mac")).unwrap();
+    let supplement = mac.inbox().join("supplement.pdf");
+    let bytes = common::pdf_saying("Supplementary tables. doi:10.1234/abc.5");
+    std::fs::write(&supplement, &bytes).unwrap();
+    std::fs::File::options().write(true).open(&supplement).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+    assert_eq!(mac.send_folder(&mac.inbox(), true).unwrap(), (1, vec![]));
+    let r = mac.sync(&home).unwrap();
+    assert!(r.rejected.len() == 1 && r.rejected[0].contains("The article"), "{r:?}");
+    assert_eq!(std::fs::read(&supplement).unwrap(), bytes);
+    assert_eq!(mac.send_folder(&mac.inbox(), true).unwrap(), (0, vec![]), "and is not sent again");
+    assert!(!mac.has_waiting().unwrap());
+    server.stop();
+}

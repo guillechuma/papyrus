@@ -8,8 +8,16 @@ use std::sync::OnceLock;
 
 /// A one-page PDF with enough words to be read.
 pub fn pdf() -> Vec<u8> {
+    pdf_saying("")
+}
+
+/// The same, with a line of its own at the top.
+pub fn pdf_saying(first: &str) -> Vec<u8> {
     let words = "Seed and extend aligners map short reads against a reference genome quickly and accurately";
     let mut content = String::from("BT /F1 9 Tf 40 760 Td 11 TL\n");
+    if !first.is_empty() {
+        content.push_str(&format!("({first}) '\n"));
+    }
     for i in 0..40 {
         content.push_str(&format!("(Line {i}: {words}.) '\n"));
     }
