@@ -11,6 +11,7 @@ mod alerts;
 mod home;
 mod phone;
 mod place;
+mod touch;
 mod undo;
 mod ui;
 mod worker;
@@ -58,6 +59,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let changed = s.tick(now, tx) | s.take_alert_clicks();
     s.keep_place(tx);
     let changed = changed | s.keep_screens(tx);
+    let changed = changed | s.pdf_touch.poll(&mut s.pdf, now, tx);
     s.pdf.poll(tx) | s.math.changed() | s.zoom.poll(now, tx) | changed
 }
 

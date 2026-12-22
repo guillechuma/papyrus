@@ -216,6 +216,7 @@ pub struct App {
     pub toast: Option<(String, bool)>,
     pub toast_until: f64,
     pub pdf: PdfView,
+    pub pdf_touch: crate::touch::PdfTouch,
     /// Renders LaTeX in Markdown off the UI thread.
     pub math: rune_kit::math::Client,
     pub pdf_for: Option<i64>,
@@ -335,6 +336,7 @@ impl App {
             toast: None,
             toast_until: 0.0,
             pdf: PdfView::new(),
+            pdf_touch: Default::default(),
             math: rune_kit::math::Client::default(),
             pdf_for: None,
             files_failed: HashMap::new(),
@@ -1008,6 +1010,7 @@ impl App {
             return;
         }
         self.pdf_for = self.selected;
+        self.pdf_touch = Default::default();
         let path = self.selected_paper().and_then(|p| p.pdf.as_ref()).map(|rel| self.root.join(rel));
         if let Some(id) = self.selected.filter(|_| path.is_some() && self.on_home_base()) {
             self.fetch_files(id);

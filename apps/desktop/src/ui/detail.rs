@@ -1177,7 +1177,8 @@ fn pdf_pane(s: &App, p: &Paper, k: &Kit) -> El {
         };
     }
     let theme = reader_rune_view::PdfViewTheme::for_appearance(k.dark);
-    reader_rune_view::view(s, |s: &App| &s.pdf, |s: &mut App| &mut s.pdf).key("pdf-view").theme(&theme).build().grow(1.0).min_h(0.0)
+    let view = reader_rune_view::view(s, |s: &App| &s.pdf, |s: &mut App| &mut s.pdf).key("pdf-view").theme(&theme).build().grow(1.0).min_h(0.0);
+    crate::touch::fingers(view, "pdf-view", s.compact.get())
 }
 
 fn highlight_button(k: &Kit) -> El {
