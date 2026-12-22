@@ -189,6 +189,25 @@ impl HomeBase {
         }
     }
 
+    /// Every file of its library that is backed up.
+    pub(crate) fn stored_files(&self) -> Result<Vec<crate::backup::Stored>> {
+        self.answer(self.agent.get(format!("{}/v1/backup", self.base)).call())
+    }
+
+    /// Save what it answers to `path` as a new file at `to`. Returns false if it has no such thing.
+    pub(crate) fn download(&self, path: &str, to: &Path) -> Result<bool> {
+        let mut r = self.files.get(format!("{}{path}", self.base)).call().map_err(|e| self.unreachable(e))?;
+        match r.status().as_u16() {
+            200 => {
+                let mut file = std::fs::File::create(to).with_context(|| format!("creating {}", to.display()))?;
+                std::io::copy(&mut r.body_mut().with_config().limit(1 << 36).reader(), &mut file).with_context(|| format!("saving {}", to.display()))?;
+                Ok(true)
+            }
+            404 => Ok(false),
+            s => bail!("The home base answered {path} with HTTP {s}"),
+        }
+    }
+
     /// Send a PDF: for the paper `key`, or as a new paper. Returns the paper's key.
     pub fn send_pdf(&self, key: Option<&str>, path: &Path) -> Result<String> {
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
@@ -228,7 +247,7 @@ impl HomeBase {
 }
 
 /// `%`-encode a query value.
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 

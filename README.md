@@ -117,6 +117,7 @@ GET  /v1/files/<path>             a paper's PDF, text or figure (ETag: its conte
 PUT  /v1/pdfs/<key>               the PDF for a paper; POST /v1/pdfs?name=… adds a new one
 GET  /v1/queue                    what is being read and what waits
 GET  /v1/papers                   which papers it has (key, DOI, PDF hash)
+GET  /v1/backup                   every file, for a backup; …/library.db and …/file?path= give them
 POST /v1/import                   a .papyrus file: papers from a library that joins
 POST /v1/ask, /v1/compare         start a question or comparison; GET /v1/jobs/<id> for it
 ```
@@ -139,6 +140,17 @@ papers on the device again; its copy stays.
 `papyrus-cli sync` does one sync without the app, for a daily job. With a home base set, the
 other commands go through it too: `add`, `import`, `read`, `retry`, `reread`, `mark`, `feed`,
 `ask` and `compare`.
+
+### Backups
+
+`papyrus-cli backup <folder>`, on any device of the home base's, copies the home base's library
+into a new folder there, named by date. Each is a whole library folder. Only new and changed files
+are fetched, the index is checked, and the newest 30 are kept (`--keep N`). On a Mac,
+`scripts/backup-macos.sh` does it every day (`--stop` ends that).
+
+To put one back: stop `papyrus-cli serve`, move the home base's library folder away, copy the
+backup into its place under the same name, and start it again. Devices notice, and give back what
+they have that the backup lacks. Papers removed since the backup return.
 
 ## iPhone and iPad
 

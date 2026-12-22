@@ -29,6 +29,10 @@
 //! papyrus-cli feed subject <bioRxiv subject> [-- words]   everything new in a bioRxiv subject
 //! papyrus-cli sync [--home-base NAME]       sync with the home base: send this library's edits,
 //!                                           take in the home base's changes and files
+//! papyrus-cli backup <folder> [--keep N] [--daily]
+//!                                           copy the home base's library into a new dated folder
+//!                                           in <folder>, and keep the newest N (30); --daily does
+//!                                           nothing if there is one from the last 20 hours
 //! papyrus-cli serve [--port N] [--address IP]
 //!                                           be this library's home base: read papers and
 //!                                           answer its devices, on this machine's Tailscale
@@ -44,7 +48,7 @@ use papyrus_core::sync::Op;
 use papyrus_core::{Library, Status, default_root};
 
 fn usage() -> ! {
-    eprintln!("usage: papyrus-cli <add|list|show|search|ask|tags|retry|notes|bib|reread|mark|refs|compare|import|export|read|feed|sync|serve> [args]\nlibrary: {}", default_root().display());
+    eprintln!("usage: papyrus-cli <add|list|show|search|ask|tags|retry|notes|bib|reread|mark|refs|compare|import|export|read|feed|sync|backup|serve> [args]\nlibrary: {}", default_root().display());
     std::process::exit(2)
 }
 
@@ -72,6 +76,9 @@ fn main() -> Result<()> {
     let rest = &args[1..];
     if cmd == "serve" {
         return serve(rest);
+    }
+    if cmd == "backup" {
+        return backup(rest);
     }
     let lib = Library::open(default_root())?;
     if cmd == "sync" {
@@ -293,6 +300,36 @@ fn home_base(lib: &Library, args: &[String]) -> Result<HomeBase> {
         bail!("No home base is set: put its Tailscale name in Settings (home_base), or pass --home-base NAME");
     }
     HomeBase::new(&setting)
+}
+
+/// `backup <folder> [--keep N] [--daily]`.
+fn backup(args: &[String]) -> Result<()> {
+    use papyrus_core::backup::{age, back_up};
+    let (mut folder, mut keep, mut daily) = (None, 30, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--keep" => keep = it.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0).unwrap_or_else(|| usage()),
+            "--daily" => daily = true,
+            a if a.starts_with("--") => usage(),
+            a if folder.is_none() => folder = Some(papyrus_core::expand(a)),
+            _ => usage(),
+        }
+    }
+    let folder = folder.unwrap_or_else(|| usage());
+    if daily && age(&folder).is_some_and(|a| a < std::time::Duration::from_secs(20 * 3600)) {
+        return Ok(());
+    }
+    let setting = papyrus_core::Config::load().home_base;
+    if setting.trim().is_empty() {
+        bail!("No home base is set: put its Tailscale name in Settings (home_base)");
+    }
+    let b = back_up(&HomeBase::new(&setting)?, &folder, keep)?;
+    println!("{}: {} papers, {} files, {} of them new or changed ({:.1} MB fetched)", b.folder.display(), b.papers, b.files, b.fetched, b.bytes as f64 / 1e6);
+    if b.removed > 0 {
+        println!("removed {} older", b.removed);
+    }
+    Ok(())
 }
 
 /// `sync [--home-base NAME]`.

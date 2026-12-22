@@ -12,6 +12,9 @@
 //! GET  /v1/changes?since=N&limit=M records changed after N, as they are now (sync pull)
 //! POST /v1/ops                     {"ops": [...]}: a device's edits and requests (sync push)
 //! GET  /v1/files/<path>            a paper's PDF, text or figure; ETag is its content hash
+//! GET  /v1/backup                  every file of the library, with its size and time
+//! GET  /v1/backup/library.db       a copy of its index as it stands
+//! GET  /v1/backup/file?path=<path> one of those files
 //! PUT  /v1/pdfs/<key>              the PDF for a paper (one that needs it, say), then read it
 //! POST /v1/pdfs?name=<file name>   a new paper from a PDF, then read it
 //! GET  /v1/queue                   what is being read and what waits
@@ -26,6 +29,7 @@ mod http;
 pub mod tailscale;
 
 use anyhow::{Context, Result, anyhow, bail};
+use papyrus_core::backup;
 use papyrus_core::homebase::{PaperId, Taken};
 use papyrus_core::queue::{self, Event, Job, Outcome, Queue};
 use papyrus_core::sync::{self, Op, PROTOCOL};
@@ -241,6 +245,7 @@ fn bad(msg: impl Into<String>) -> Fail {
 enum Reply {
     Json(Value),
     File(PathBuf, String),
+    Open(std::fs::File),
     NotModified,
 }
 
@@ -321,8 +326,16 @@ fn handle(shared: &Shared, lib: &Library, req: &mut Request) -> Response {
             Ok(f) => Response::file(f).with("Content-Type", content_type(&path)).with("ETag", format!("\"{hash}\"")),
             Err(_) => failure(&Fail(404, "That file is gone".into())),
         },
+        Ok(Reply::Open(f)) => Response::file(f).with("Content-Type", "application/octet-stream"),
         Err(no) => failure(&no),
     }
+}
+
+/// A file of the library by its path in it, wherever links lead.
+fn own_file(lib: &Library, rel: &str) -> Result<PathBuf, Fail> {
+    let file = lib.root.join(rel);
+    let inside = matches!((file.canonicalize(), lib.root.canonicalize()), (Ok(f), Ok(r)) if f.starts_with(&r));
+    if inside && file.is_file() { Ok(file) } else { Err(Fail(404, "No such file".into())) }
 }
 
 fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: &str, query: &HashMap<String, String>) -> Result<Reply, Fail> {
@@ -352,17 +365,25 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
             if !sync::shareable(&rel) {
                 return Err(Fail(404, "No such file".into()));
             }
-            let file = lib.root.join(&rel);
-            let inside = matches!((file.canonicalize(), lib.root.canonicalize()), (Ok(f), Ok(r)) if f.starts_with(&r));
-            if !inside || !file.is_file() {
-                return Err(Fail(404, "No such file".into()));
-            }
+            let file = own_file(lib, &rel)?;
             let r = sync::file_ref(&lib.root, &rel)?;
             let wanted = req.header("If-None-Match").map(|h| h.trim_matches('"'));
             if wanted == Some(r.hash.as_str()) {
                 return Ok(Reply::NotModified);
             }
             Ok(Reply::File(file, r.hash))
+        }
+        ("GET", ["v1", "backup"]) => Ok(Reply::Json(serde_json::to_value(lib.stored_files()?).map_err(anyhow::Error::from)?)),
+        ("GET", ["v1", "backup", "library.db"]) => {
+            let copy = upload_path(lib, "library.db")?;
+            let opened = lib.db.copy_to(&copy).and_then(|_| Ok(std::fs::File::open(&copy)?));
+            // Open, it can be read to its end; its name isn't needed.
+            remove_upload(&copy);
+            Ok(Reply::Open(opened?))
+        }
+        ("GET", ["v1", "backup", "file"]) => {
+            let rel = query.get("path").filter(|p| backup::belongs(p)).ok_or_else(|| Fail(404, "No such file".into()))?;
+            Ok(Reply::Open(std::fs::File::open(own_file(lib, rel)?).map_err(|_| Fail(404, "No such file".into()))?))
         }
         ("PUT", ["v1", "pdfs", key]) => {
             let p = lib.db.find_by_any_key(key)?.ok_or_else(|| Fail(404, format!("No paper {key} in the library")))?;
@@ -513,12 +534,17 @@ fn receive_pdf(req: &mut Request, lib: &Library, name: &str) -> Result<PathBuf, 
     Ok(path)
 }
 
-/// Save what a request carries as `.papyrus/uploads/<n>/<name>`; [`remove_upload`] when done.
-fn receive(req: &mut Request, lib: &Library, name: &str, max: u64) -> Result<PathBuf, Fail> {
+/// A place for a passing file, `.papyrus/uploads/<n>/<name>`; [`remove_upload`] when done.
+fn upload_path(lib: &Library, name: &str) -> Result<PathBuf, Fail> {
     static N: AtomicU64 = AtomicU64::new(0);
     let dir = lib.root.join(".papyrus").join("uploads").join(format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
     std::fs::create_dir_all(&dir).map_err(|e| Fail(500, format!("creating {}: {e}", dir.display())))?;
-    let path = dir.join(name);
+    Ok(dir.join(name))
+}
+
+/// Save what a request carries; [`remove_upload`] when done.
+fn receive(req: &mut Request, lib: &Library, name: &str, max: u64) -> Result<PathBuf, Fail> {
+    let path = upload_path(lib, name)?;
     let fail = |status: u16, msg: String| {
         remove_upload(&path);
         Fail(status, msg)

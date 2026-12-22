@@ -155,6 +155,21 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// The time now, here, as SQLite's `strftime` writes it.
+pub fn local_time(format: &str) -> Result<String> {
+    Ok(Connection::open_in_memory()?.query_row("SELECT strftime(?1, 'now', 'localtime')", [format], |r| r.get(0))?)
+}
+
+/// Check a copy made by [`Db::copy_to`], without changing it. Returns its papers' keys and PDFs.
+pub fn check_copy(path: &Path) -> Result<Vec<(String, Option<String>)>> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let found: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    ensure!(found == "ok", "it is damaged: {found}");
+    let mut st = conn.prepare("SELECT key, pdf FROM papers")?;
+    let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    Ok(v)
+}
+
 /// Columns added after the first release: (name, declaration).
 const ADDED_COLUMNS: &[(&str, &str)] = &[("read_state", "TEXT NOT NULL DEFAULT 'to-read'"), ("pdf_hash", "TEXT"), ("refs_at", "INTEGER")];
 
@@ -349,6 +364,12 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&conn)?;
         Ok(Db { conn })
+    }
+
+    /// Write a copy of the index as it stands now to a new file at `path`.
+    pub fn copy_to(&self, path: &Path) -> Result<()> {
+        self.conn.execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
+        Ok(())
     }
 
     /// The latest change to each record changed after `since`, oldest first, at most `limit`

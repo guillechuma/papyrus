@@ -556,3 +556,62 @@ fn figures_survive_joining_a_home_base() {
     server.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_backup_is_a_library_that_can_be_put_back() {
+    use papyrus_core::backup::{age, back_up, backups};
+    let dir = folder("backup");
+    let (root, kept) = (dir.join("home"), dir.join("backups"));
+    let base = Library::open(&root).unwrap();
+    std::fs::write(base.root.join("pdfs/k2020.pdf"), common::pdf()).unwrap();
+    std::fs::write(base.text_path("k2020"), "The text.").unwrap();
+    std::fs::write(base.root.join("comparisons/k vs l, 100% & more.md"), "Compared.").unwrap();
+    let id = base.db.insert(&Paper { key: "k2020".into(), title: "A study of something quite particular".into(), pdf: Some("pdfs/k2020.pdf".into()), status: Status::Ready, ..Paper::default() }).unwrap();
+    base.db.set_user_notes(id, "before").unwrap();
+    let (server, home) = serve(root.clone());
+    wait_for("the figures", || base.figures_dir("k2020").join("figures.json").is_file());
+    assert!(age(&kept).is_none());
+
+    let first = back_up(&home, &kept, 2).unwrap();
+    assert_eq!((first.papers, first.fetched), (1, first.files), "{first:?}");
+    assert!(age(&kept).unwrap() < Duration::from_secs(60));
+    assert!(!root.join(".papyrus/uploads").read_dir().is_ok_and(|mut d| d.next().is_some()), "nothing is left on the home base");
+
+    // A mistake on the home base reaches the next backup, not the one before; only what changed
+    // is fetched.
+    base.db.set_user_notes(id, "after").unwrap();
+    std::fs::write(base.text_path("k2020"), "Other text.").unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    let second = back_up(&home, &kept, 2).unwrap();
+    assert_eq!((second.files, second.fetched), (first.files, 1), "{second:?}");
+    let read = |b: &std::path::Path, rel: &str| std::fs::read_to_string(b.join(rel)).unwrap();
+    assert_eq!((read(&first.folder, "text/k2020.md"), read(&second.folder, "text/k2020.md")), ("The text.".into(), "Other text.".into()));
+    assert_eq!(read(&second.folder, "comparisons/k vs l, 100% & more.md"), "Compared.");
+
+    // Only the newest are kept, and nothing that isn't a backup is touched.
+    std::fs::create_dir(kept.join("mine")).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    let third = back_up(&home, &kept, 2).unwrap();
+    assert_eq!((third.removed, third.fetched), (1, 0));
+    assert_eq!(backups(&kept), [second.folder.clone(), third.folder]);
+    assert!(kept.join("mine").is_dir());
+    server.stop();
+
+    // Unreachable: an error, and the backups there stay as they are.
+    assert!(back_up(&home, &kept, 1).is_err());
+    assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 3);
+
+    // Put back, it is the library it was.
+    drop(base);
+    copy(&second.folder, &root);
+    let base = Library::open(&root).unwrap();
+    let p = paper(&base, "k2020").unwrap();
+    assert_eq!(p.user_notes, "after");
+    assert_eq!(std::fs::read(base.pdf_path(&p).unwrap()).unwrap(), common::pdf());
+    let (server, home) = serve(root.clone());
+    let mac = Library::open(dir.join("mac")).unwrap();
+    assert!(mac.sync(&home).unwrap().errors.is_empty());
+    assert_eq!(paper(&mac, "k2020").unwrap().user_notes, "after");
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

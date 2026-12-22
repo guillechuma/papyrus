@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod archive;
+pub mod backup;
 pub mod bibimport;
 pub mod db;
 pub mod extract;
