@@ -30,7 +30,8 @@ for p in json.load(sys.stdin)["packages"]:
         d = os.path.dirname(p["manifest_path"])
         print(os.path.dirname(os.path.dirname(d)))')
 
-out=target/ios
+# ".noindex" keeps Spotlight from listing this build beside the Mac app.
+out=target/ios.noindex
 mkdir -p "$out"
 sed -e "s/@BUNDLE_ID@/$bundle/" -e "s/@VERSION@/$version/" -e "s/@MIN_OS@/$min/" apps/desktop/ios/Info.plist > "$out/Info.plist"
 
