@@ -348,6 +348,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
         }
         Act::Tag if id.is_some() => {
             s.page = Page::Library;
+            s.leave_pdf();
             s.tags_editing = true;
             s.tag_adding = true;
             s.tag_edit = TextEdit::new("");
@@ -355,6 +356,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
         }
         Act::Collection if id.is_some() => {
             s.page = Page::Library;
+            s.leave_pdf();
             s.tags_editing = true;
             s.collection_menu = true;
             s.collection_edit = TextEdit::new("");

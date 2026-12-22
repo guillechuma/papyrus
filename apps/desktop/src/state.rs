@@ -184,7 +184,10 @@ pub struct App {
     /// The figure shown filling the window (its index on the Figures tab), and its zoom.
     pub figure_open: Option<usize>,
     pub zoom: rune_kit::ImageZoom,
-    pub detail_scroll: std::rc::Rc<std::cell::Cell<f32>>,
+    pub detail_scroll: std::rc::Rc<std::cell::Cell<(Option<(i64, Tab)>, f32)>>,
+    /// The paper and tab last shown, and how far down each of its tabs was.
+    pub tab_shown: Option<(i64, Tab)>,
+    pub tab_scrolls: [f32; 7],
     /// A scroll position to go back to once the page is laid out.
     pub scroll_back: Option<f32>,
     /// A PDF page to go back to once the viewer is ready, and when to give up on it.
@@ -319,6 +322,8 @@ impl App {
             undo: None,
             link_hover: None,
             detail_scroll: Default::default(),
+            tab_shown: None,
+            tab_scrolls: [0.0; 7],
             figure_open: None,
             zoom: rune_kit::ImageZoom::new(),
             scroll_back: None,
@@ -655,10 +660,18 @@ impl App {
         self.reading_harness().name()
     }
 
+    /// What edits a paper opens under its title, which the PDF has no room for.
+    pub fn leave_pdf(&mut self) {
+        if self.tab == Tab::Pdf {
+            self.tab = Tab::Overview;
+        }
+    }
+
     /// Open the read-again panel with the current settings picked.
     pub fn open_reread(&mut self) {
         self.reread_open = !self.reread_open;
         if self.reread_open {
+            self.leave_pdf();
             (self.reread_model, self.reread_effort) = self.reading_defaults();
             if let Some(id) = self.selected {
                 self.send(crate::worker::Cmd::LoadHistory(id));

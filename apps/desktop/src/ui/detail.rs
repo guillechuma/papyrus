@@ -666,7 +666,7 @@ fn sentence(s: &str) -> String {
     }
 }
 
-fn header(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
+fn header(s: &App, p: &Paper, k: &Kit) -> El {
     let c = &k.c;
     // What kind of paper, and in what field: the reader's first orientation.
     let mut kicker = row().gap(10.0).items_center().shrink().grow(1.0).min_w(0.0);
@@ -710,8 +710,7 @@ fn header(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut out = col()
         .w_full()
         .gap(14.0)
-        // On a phone the actions are in the bar above.
-        .child(if compact { kicker } else { row().w_full().items_center().gap(8.0).child(kicker).child(el_spacer()).child(actions(s, p, k, layer)) })
+        .child(row().w_full().child(kicker))
         .child(col().w_full().gap(10.0).child(title).child(byline))
         .child(filing_row(s, p, k));
     if s.collection_menu {
@@ -744,48 +743,31 @@ fn header(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     out
 }
 
-/// The tabs on a phone or tablet: too many to share its width, so they scroll sideways.
-fn tab_strip(s: &App, k: &Kit) -> El {
+/// The tabs. They look the same everywhere, and scroll sideways where there is no room for all.
+fn tabs(s: &App, k: &Kit) -> El {
     let c = &k.c;
-    let mut r = row().gap(4.0).items_center();
+    let touch = k.touch_controls();
+    let mut r = row().gap(if touch { 4.0 } else { 2.0 }).items_center();
     for (i, label) in Tab::LABELS.iter().enumerate() {
         let on = i == s.tab.index();
         r = r.child(
             row()
-                .h(44.0)
-                .px(10.0)
+                .h(if touch { 44.0 } else { BAR_HEIGHT })
+                .px(if touch { 10.0 } else { 8.0 })
                 .items_center()
                 .border_sides([0.0, 0.0, 2.0, 0.0], if on { c.text_accent } else { rune::Color::TRANSPARENT })
                 .role("tab")
                 .checked(on)
                 .label(*label)
-                .on_press(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App| {
                     s.save_notes();
                     s.tab = Tab::ALL[i];
-                    tx.scroll_into_view(format!("tab-{i}"));
                 })
                 .child(text(*label).font(k.ty.ui_medium).color(if on { c.text_strong } else { c.text_muted }))
                 .key(format!("tab-{i}")),
         );
     }
-    row().key("tabs").w_full().scroll_x().role("tablist").border_sides([0.0, 0.0, 1.0, 0.0], c.border_weak).child(r)
-}
-
-fn tabs(s: &App, k: &Kit) -> El {
-    // A tablet's paper pane is as narrow, beside the list.
-    if s.compact.get() || MOBILE {
-        return tab_strip(s, k);
-    }
-    SegmentedControl::new(&Tab::LABELS, Some(s.tab.index()))
-        .as_tabs()
-        // Seven tabs: each as wide as its label, sharing the width.
-        .width(None)
-        .on_pick(|s: &mut App, i, _: &mut Tx| {
-            s.save_notes();
-            s.tab = Tab::ALL[i.min(Tab::ALL.len() - 1)];
-        })
-        .build(k)
-        .key("tabs")
+    row().key("tabs").min_w(0.0).shrink().grow(1.0).scroll_x().role("tablist").child(r)
 }
 
 fn connections(s: &App, p: &Paper, k: &Kit) -> El {
@@ -1188,55 +1170,49 @@ fn pdf_pane(s: &App, p: &Paper, k: &Kit) -> El {
     crate::touch::fingers(view, "pdf-view", s.compact.get())
 }
 
-fn highlight_button(k: &Kit) -> El {
-    Button::new(format!("{} Highlight", g::BRUSH))
-        .variant(ButtonVariant::Outline)
-        .control_size(ControlSize::Small)
-        .help("Keep the selected passage (H)")
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            if s.capture_highlight() {
-                tx.focus("highlight-note", false);
-            }
-        })
-        .build(k)
-        .key("highlight-btn")
+fn highlight(s: &mut App, tx: &mut Tx) {
+    if s.capture_highlight() {
+        tx.focus("highlight-note", false);
+    }
 }
 
-/// The PDF's bar: the tabs, its highlights, and the button that keeps a passage.
-fn pdf_bar(s: &App, p: &Paper, k: &Kit) -> El {
-    let mut bar = row()
-        .w_full()
-        .px(20.0)
-        .py(10.0)
-        .gap(12.0)
-        .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(tabs(s, k));
-    if p.pdf.is_some() {
-        let n = s.snap.highlights.get(&p.id).map_or(0, Vec::len);
-        bar = bar.child(el_spacer());
-        if n > 0 {
-            bar = bar.child(text(format!("{n} highlight{}", if n == 1 { "" } else { "s" })).font(k.ty.small).color(k.c.text_muted).role("link").help("See them on the Notes tab").on_press(|s: &mut App| s.tab = Tab::Notes));
-        }
-        bar = bar.child(highlight_button(k));
+const BAR_HEIGHT: f32 = 42.0;
+
+/// Whether there is anything to tab between.
+fn has_tabs(p: &Paper) -> bool {
+    p.summary.is_some() || p.pdf.is_some()
+}
+
+/// Whether the pane says what paper this is. The overview does; the other tabs go straight to
+/// their matter, unless something in the header is being edited or needs the person.
+pub fn shows_header(s: &App, p: &Paper) -> bool {
+    s.tab != Tab::Pdf && (s.tab == Tab::Overview || !has_tabs(p) || p.status != Status::Ready || s.tags_editing || s.tag_adding || s.collection_menu || s.reread_open)
+}
+
+/// The bar over the paper, the same on every tab: the tabs, and what you do with the paper.
+fn bar(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
+    let mut bar = row().w_full().h(if k.touch_controls() { 44.0 } else { BAR_HEIGHT }).pl(28.0).pr(16.0).gap(8.0).items_center().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
+    bar = if has_tabs(p) { bar.child(tabs(s, k)) } else { bar.child(el_spacer()) };
+    if s.tab == Tab::Pdf && p.pdf.is_some() {
+        // Lit once a passage is selected.
+        let picked = s.pdf.selected_text().is_some_and(|t| !t.trim().is_empty());
+        bar = bar.child(gbtn(g::BRUSH, "Highlight the selected passage (H)", k).fill(if picked { crate::theme::selected(k) } else { rune::Color::TRANSPARENT }).on_press(highlight).key("highlight-btn"));
     }
-    if p.pdf.is_none() {
-        bar = bar.child(el_spacer());
-    }
-    let reading = s.reading;
-    bar = bar.child(
-        gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave focus mode (Esc)" } else { "Focus mode: this paper alone, nothing around it (F)" }, k)
-            .on_press(move |s: &mut App| s.set_reading(!reading))
-            .key("reading-btn-pdf"),
-    );
-    bar
+    bar.child(actions(s, p, k, layer))
+}
+
+/// On a phone, whose actions are in the bar above.
+fn phone_bar(s: &App, k: &Kit) -> El {
+    row().w_full().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak).child(tabs(s, k))
 }
 
 /// On a phone: the tabs, and once a passage is selected, a row to keep it.
 fn phone_pdf_bar(s: &App, k: &Kit) -> El {
     let picked = s.highlight_draft.is_none() && s.pdf.selected_text().is_some_and(|t| !t.trim().is_empty());
-    col().w_full().child(tabs(s, k)).children(picked.then(|| {
-        row().w_full().px(14.0).py(4.0).items_center().fill(k.c.layer_01).child(text("Keep this passage?").font(k.ty.ui).color(k.c.text_muted)).child(el_spacer()).child(highlight_button(k))
+    col().w_full().child(phone_bar(s, k)).children(picked.then(|| {
+        row().w_full().px(14.0).py(4.0).items_center().fill(k.c.layer_01).child(text("Keep this passage?").font(k.ty.ui).color(k.c.text_muted)).child(el_spacer()).child(
+            Button::new(format!("{} Highlight", g::BRUSH)).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(highlight).build(k).key("highlight-btn"),
+        )
     }))
 }
 
@@ -1246,7 +1222,7 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     };
     let compact = s.compact.get();
     if s.tab == Tab::Pdf {
-        let bar = if compact { phone_pdf_bar(s, k) } else { pdf_bar(s, p, k) };
+        let bar = if compact { phone_pdf_bar(s, k) } else { bar(s, p, k, layer) };
         let mut pane = col().key("detail").grow(1.0).shrink().h_full().min_h(0.0).child(bar);
         if let Some(d) = s.highlight_draft.as_ref().filter(|d| d.paper == p.id) {
             pane = pane.child(
@@ -1288,27 +1264,33 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .pt(if compact { 16.0 } else { 26.0 })
         .pb(56.0)
         .gap(20.0)
-        .child(header(s, p, k, layer));
+        .children(shows_header(s, p).then(|| header(s, p, k)));
     // Until Claude has read it, there is nothing to tab between: show the abstract, if any.
     // A paper found by a search shows where the words are.
     let found = if s.hits.as_ref().is_some_and(|h| h.contains(&p.id)) { s.search_terms() } else { Vec::new() };
-    let content = if p.summary.is_some() || p.pdf.is_some() {
-        content.child(tabs(s, k)).child(body(s, p, k).key(format!("body-{}-{:?}", p.id, s.tab)))
+    let content = if has_tabs(p) {
+        content.child(body(s, p, k).key(format!("body-{}-{:?}", p.id, s.tab)))
     } else if let Some(a) = &p.abstract_ {
         content.child(markdown(&format!("## Abstract\n\n{a}\n"), k))
     } else {
         content
     };
     let content = crate::theme::mark(content, &found, k);
+    let bar = match compact {
+        true => has_tabs(p).then(|| phone_bar(s, k)),
+        false => Some(bar(s, p, k, layer)),
+    };
     col()
         .key("detail")
         .grow(1.0)
         .shrink()
         .h_full()
         .min_h(0.0)
+        .children(bar)
         .child(col().key("detail-scroll").w_full().grow(1.0).min_h(0.0).items_center().scroll(ScrollSpec::default()).on_scroll_offset({
             let at = s.detail_scroll.clone();
-            move |p: rune::ScrollPos| at.set(p.offset[1])
+            let here = (p.id, s.tab);
+            move |p: rune::ScrollPos| at.set((Some(here), p.offset[1]))
         }).child(content))
 }
 

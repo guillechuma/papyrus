@@ -219,11 +219,11 @@ fn panes(s: &App, cx: &mut Cx<App>, k: &Kit, layer: &mut Vec<El>) -> El {
         Page::Library => row().w_full().h_full().min_h(0.0).child(list::list(s, k, layer)).child(detail::detail(s, k, layer)),
         page => page_view(s, page, k, layer),
     };
-    let title = match s.page {
-        Page::Library => s.selected_paper().map(|p| p.display_title().to_owned()).unwrap_or_else(|| "Papyrus".into()),
-        page => page_title(page).into(),
+    // Pages and a paper's overview say their own title; the bar says a paper's while they don't.
+    let toolbar = match s.selected_paper().filter(|p| s.page == Page::Library && !detail::shows_header(s, p)) {
+        Some(p) => Toolbar::new().title(p.display_title()),
+        None => Toolbar::new().label(page_title(s.page)),
     };
-    let toolbar = Toolbar::new().title(title);
     let split = SplitView::new(main).toolbar(toolbar).titlebar_inset(cx.titlebar_inset()).reduced_motion(cx.is_reduced_motion());
     let split = if reading {
         split.hide_sidebar_toggle()

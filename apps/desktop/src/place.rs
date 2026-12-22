@@ -77,7 +77,7 @@ impl App {
             paper: self.selected_paper().map(|p| p.key.clone()),
             open: self.compact.get() && self.screens().contains(&crate::phone::Screen::Paper),
             tab: self.tab.index(),
-            scroll: self.detail_scroll.get().round() as i32,
+            scroll: self.detail_scroll.get().1.round() as i32,
             pdf_page: if self.pdf_for.is_some() && self.pdf_for == self.selected { self.pdf.current_page() } else { 0 },
         }
     }
@@ -115,6 +115,28 @@ impl App {
         // The page last, since selecting a paper shows the library.
         self.page = PAGES.iter().find(|(_, n)| *n == p.page).map_or(Page::Library, |(pg, _)| *pg);
         self.place_saved = Some(self.place());
+    }
+
+    /// Called each frame: each tab of a paper is where you left it, and another paper starts at
+    /// its top.
+    pub fn keep_tab_scroll(&mut self, tx: &mut Tx) {
+        let now = self.selected.map(|id| (id, self.tab));
+        if now == self.tab_shown {
+            if let (Some(at), y) = self.detail_scroll.get() {
+                if Some(at) == now {
+                    self.tab_scrolls[at.1.index()] = y;
+                }
+            }
+            return;
+        }
+        let before = std::mem::replace(&mut self.tab_shown, now);
+        // The first one is where the last run left off.
+        let (Some(before), Some((id, tab))) = (before, now) else { return };
+        if before.0 != id {
+            self.tab_scrolls = [0.0; 7];
+        }
+        tx.scroll_to("detail-scroll", 0.0, self.tab_scrolls[tab.index()]);
+        tx.scroll_into_view(format!("tab-{}", tab.index()));
     }
 
     /// Called each frame: scroll back once the page is laid out, and write the place a moment
