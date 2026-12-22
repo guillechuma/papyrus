@@ -2,6 +2,7 @@
 //! `[[links]]` and `#tags`), built from sections the app also shows on their own.
 
 use crate::model::{LinkView, Paper, Summary};
+use crate::sources::link_accessions;
 use std::fmt::Write;
 
 fn yaml_str(s: &str) -> String {
@@ -58,6 +59,11 @@ pub fn methods(s: &Summary) -> String {
     if !m.study_design.trim().is_empty() {
         writeln!(out, "**Design:** {}\n", m.study_design.trim()).ok();
     }
+    // Short, and often what one comes for: before the long parts.
+    let said = m.data_code_availability.trim();
+    if !said.trim_end_matches('.').eq_ignore_ascii_case("not stated") {
+        para(&mut out, "Data & code availability", &link_accessions(said));
+    }
     para(&mut out, "How it was done", &m.overview);
     if !s.equations.is_empty() {
         out.push_str("## Key equations\n\n");
@@ -72,10 +78,11 @@ pub fn methods(s: &Summary) -> String {
             }
         }
     }
+    let datasets: Vec<String> = m.datasets.iter().map(|d| link_accessions(d)).collect();
     let lists: [(&str, &Vec<String>); 4] = [
         ("Techniques", &m.techniques),
         ("Organisms & systems", &m.organisms_or_systems),
-        ("Datasets", &m.datasets),
+        ("Datasets", &datasets),
         ("Software & models", &m.software),
     ];
     for (h, items) in lists {
@@ -87,7 +94,6 @@ pub fn methods(s: &Summary) -> String {
     }
     para(&mut out, "Sample size", &m.sample_size);
     para(&mut out, "Statistics", &m.statistics);
-    para(&mut out, "Data & code availability", &m.data_code_availability);
     out
 }
 
@@ -230,6 +236,9 @@ pub fn note(p: &Paper, cx: &NoteContext) -> String {
     }
     if let Some(d) = &p.doi {
         byline.push(format!("[doi:{d}](https://doi.org/{d})"));
+    }
+    for c in p.summary.as_ref().map(crate::sources::code).unwrap_or_default() {
+        byline.push(format!("[{}]({})", c.label, c.url));
     }
     if !byline.is_empty() {
         writeln!(out, "{}\n", byline.join(" · ")).ok();

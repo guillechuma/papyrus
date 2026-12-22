@@ -208,6 +208,9 @@ pub struct Summary {
     pub summary: String,
     pub key_findings: Vec<Finding>,
     pub methods: Methods,
+    /// Addresses of the paper's own code; none in readings from before it was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<Vec<String>>,
     pub results: String,
     pub key_numbers: Vec<KeyNumber>,
     pub equations: Vec<Equation>,

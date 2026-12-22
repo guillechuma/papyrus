@@ -100,6 +100,8 @@ pub mod g {
     pub const SEARCH: &str = "\u{f002}";
     pub const PLUS: &str = "\u{f067}";
     pub const PDF: &str = "\u{f1c1}";
+    pub const GITHUB: &str = "\u{f09b}";
+    pub const CODE: &str = "\u{f121}";
     pub const LINK: &str = "\u{f0c1}";
     pub const TRASH: &str = "\u{f1f8}";
     pub const EXTERNAL: &str = "\u{f08e}";

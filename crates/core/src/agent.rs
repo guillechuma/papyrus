@@ -190,10 +190,11 @@ pub fn summary_schema() -> Value {
                     "sample_size": s("Sample sizes / replicates"),
                     "statistics": s("Statistical methods and key thresholds"),
                     "software": str_list("Software, packages, models with versions if given"),
-                    "data_code_availability": s("Where data and code are available, or 'not stated'")
+                    "data_code_availability": s("Where data and code are available. Give every accession or project number exactly as printed (SRA, ENA, BioProject, GEO, ArrayExpress, EGA, dbGaP, PRIDE…) with what it holds, and full web addresses. 'not stated' when the paper doesn't say")
                 },
                 "required": ["overview", "study_design", "techniques", "datasets", "organisms_or_systems", "sample_size", "statistics", "software", "data_code_availability"]
             },
+            "code": str_list("Web addresses, exactly as printed, of the code THIS paper releases: its repository (GitHub, GitLab, Zenodo…) or, without one, its software's home page. Not tools by others that it only uses. Empty when it gives none"),
             "results": s("Markdown: the results in more detail, by section or experiment"),
             "key_numbers": {
                 "type": "array",
@@ -229,7 +230,7 @@ pub fn summary_schema() -> Value {
                 }, "required": ["key", "relation", "note"] }
             }
         },
-        "required": ["title", "authors", "year", "venue", "doi", "paper_type", "field", "tldr", "research_question", "summary", "key_findings", "methods", "results", "key_numbers", "equations", "conclusions", "strengths", "limitations", "future_directions", "significance", "glossary", "tags", "related"]
+        "required": ["title", "authors", "year", "venue", "doi", "paper_type", "field", "tldr", "research_question", "summary", "key_findings", "methods", "code", "results", "key_numbers", "equations", "conclusions", "strengths", "limitations", "future_directions", "significance", "glossary", "tags", "related"]
     })
 }
 

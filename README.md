@@ -2,7 +2,7 @@
 
 A scientific paper reader, summarizer and knowledge base, for the Mac and iPhone. Give it a DOI, an
 arXiv id, a link or a PDF. Claude reads the paper and files a structured digest: a one-sentence
-summary, key findings with their evidence and page, methods, datasets, statistics, limitations, key
+summary, key findings with their evidence and page, methods, links to its code and data, statistics, limitations, key
 equations and a glossary. It tags the paper and links it to related ones in your library.
 
 ![A paper open in Papyrus](docs/papyrus.png)

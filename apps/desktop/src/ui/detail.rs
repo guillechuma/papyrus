@@ -692,6 +692,23 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
     }
     meta_row = meta_row.child(text(format!("added {}", ago(p.added_at))).font(k.ty.small).color(c.text_faint));
     byline = byline.child(meta_row);
+    let code = p.summary.as_ref().map(papyrus_core::sources::code).unwrap_or_default();
+    if !code.is_empty() {
+        let mut r = row().w_full().gap(14.0).flex_wrap().items_center().key("code");
+        for x in code {
+            let glyph = if x.label.ends_with(" on GitHub") { g::GITHUB } else { g::CODE };
+            r = r.child(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .min_w(0.0)
+                    .shrink()
+                    .child(icon(glyph, GLYPH_SMALL, c.icon_muted, k))
+                    .child(text(x.label).font(k.ty.small).color(c.text_accent).href(x.url).help("Open the paper's code").truncate().shrink()),
+            );
+        }
+        byline = byline.child(r);
+    }
     let mut out = col()
         .w_full()
         .gap(12.0)
