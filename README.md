@@ -79,6 +79,10 @@ cargo run --release -p papyrus            # the app
 cargo run --release -p papyrus-cli -- add 10.1186/s13059-014-0550-8 arXiv:1303.3997 ~/paper.pdf
 ```
 
+On macOS, `scripts/install-macos.sh` builds both and installs `~/Applications/Papyrus.app`
+with its icon. The icon is drawn in `apps/desktop/assets/icon/papyrus.svg`; its `build.sh`
+renders `Papyrus.icns` from it.
+
 The CLI (`papyrus-cli help`) also has `list`, `show <key>`, `ask`, `bib`, `reread <key> [model] [effort]`,
 `mark <key> to-read|reading|read`, `refs <key>`, `compare <k1> <k2>… [-- focus]`,
 `import <folder>`, `import <file.papyrus|file.bib|file.ris>`, `read [key…]`,
