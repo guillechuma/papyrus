@@ -123,7 +123,6 @@ impl Default for Config {
     }
 }
 
-pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 fn home() -> PathBuf {
@@ -155,6 +154,19 @@ pub fn config_path() -> PathBuf {
 impl Config {
     pub fn load() -> Config {
         std::fs::read_to_string(config_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    /// Change the settings on disk. Ones that can't be read are left as they are, not replaced.
+    pub fn change(with: impl FnOnce(&mut Config)) -> Result<Config> {
+        let path = config_path();
+        let mut c = match std::fs::read_to_string(&path) {
+            Ok(s) => serde_json::from_str(&s).with_context(|| format!("The settings in {} can't be read", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        with(&mut c);
+        c.save()?;
+        Ok(c)
     }
 
     pub fn save(&self) -> Result<()> {

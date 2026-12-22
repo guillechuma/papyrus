@@ -92,7 +92,7 @@ Papyrus reads papers with a coding agent you are already logged in to, run headl
 your own login. Choose it under Reader in Settings:
 
 - **[Claude Code](https://claude.com/claude-code)** (`claude`, the default), run as `claude -p`.
-  Choose the model (default Opus).
+  Choose the model and its version (default: the latest Opus).
 - **[pi](https://pi.dev)** (`pi`), run as `pi --mode json` with read-only tools. It reads with
   pi's default model, or the one you name as pi names it (`pi --list-models` lists yours).
 
@@ -121,6 +121,7 @@ GET  /v1/changes?since=N          records changed after N, as they are now (sync
 POST /v1/ops                      {"ops": [...], "ids": [...]}: a device's edits and requests (sync push)
 GET  /v1/files/<path>             a paper's PDF, text or figure (ETag: its content hash)
 PUT  /v1/pdfs/<key>               the PDF for a paper; POST /v1/pdfs?name=… adds a new one
+PUT  /v1/reading                  {"model", "effort", "show_figures"}: how it reads from now on
 GET  /v1/queue                    what is being read and what waits
 GET  /v1/papers                   which papers it has (key, DOI, PDF hash)
 GET  /v1/backup                   every file, for a backup; …/library.db and …/file?path= give them
@@ -144,6 +145,9 @@ same lines, both versions stay.
 The first sync joins the two libraries: papers only this device has are added to the home base,
 readings and PDFs included, and nothing already there is overwritten. Clear the field to read
 papers on the device again; its copy stays.
+
+The home base's model, thinking level and whether it looks at figures are set from any device, under
+**Reading** in Settings, and apply from the next paper on.
 
 `papyrus-cli sync` does one sync without the app, for a daily job. With a home base set, the
 other commands go through it too: `add`, `import`, `read`, `retry`, `reread`, `mark`, `feed`,

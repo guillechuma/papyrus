@@ -71,8 +71,31 @@ pub struct BaseStatus {
     pub harness: String,
     pub model: String,
     pub effort: String,
+    /// Whether it looks at the figures too.
+    pub show_figures: bool,
+    /// Its reader's settings can be changed from a device ([`HomeBase::set_reading`]).
+    pub reading_settable: bool,
     pub latest: i64,
     pub papers: usize,
+}
+
+/// How a home base reads, as a device may set it. What reads (Claude Code or pi) is its own.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Reading {
+    pub model: String,
+    pub effort: String,
+    pub show_figures: bool,
+}
+
+impl Reading {
+    /// What is wrong with it, if anything: it ends up on a command line.
+    pub fn check(&self) -> Result<()> {
+        let m = &self.model;
+        let plain = m.len() <= 100 && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._/:[]@*".contains(c));
+        ensure!(plain, "“{m}” is not a model's name");
+        ensure!(crate::EFFORTS.contains(&self.effort.as_str()), "“{}” is not a thinking level", self.effort);
+        Ok(())
+    }
 }
 
 /// What a paper is known by: enough to tell whether the home base has it, and its PDF.
@@ -142,6 +165,12 @@ impl HomeBase {
 
     pub fn queue(&self) -> Result<QueueState> {
         self.answer(self.news.get(format!("{}/v1/queue", self.base)).call())
+    }
+
+    /// Change how the home base reads, from the next paper on.
+    pub fn set_reading(&self, r: &Reading) -> Result<()> {
+        let _: Value = self.answer(self.news.put(format!("{}/v1/reading", self.base)).send_json(r))?;
+        Ok(())
     }
 
     /// Every paper the home base has.

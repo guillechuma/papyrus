@@ -6,7 +6,7 @@ use crate::theme::{ago, g};
 use crate::worker::Cmd;
 use anyhow::{Context, Result};
 use papyrus_core::Library;
-use papyrus_core::homebase::HomeState;
+use papyrus_core::homebase::{HomeState, Reading};
 use papyrus_core::sync::Op;
 
 /// What the home base is sent for a command, or the command back when it is this device's own
@@ -99,7 +99,10 @@ impl App {
     pub fn describe_reader(&self) -> String {
         match (self.on_home_base(), self.home.status.reader.is_empty()) {
             (false, _) => self.snap.config.describe_reader(),
-            (true, false) => format!("{} on the home base", self.home.status.reader),
+            (true, false) => {
+                let r = self.reading_now();
+                format!("{} on the home base", papyrus_core::agent::describe(self.reading_harness(), &r.model, &r.effort))
+            }
             (true, true) => "the home base".into(),
         }
     }
@@ -110,6 +113,31 @@ impl App {
         } else {
             self.snap.config.harness()
         }
+    }
+
+    /// How papers are read from now on: this device's settings, or the home base's.
+    pub fn reading_now(&self) -> Reading {
+        let (model, effort) = self.reading_defaults();
+        let show_figures = if self.on_home_base() { self.home.status.show_figures } else { self.snap.config.show_figures };
+        Reading { model, effort, show_figures }
+    }
+
+    /// Change it, here or on the home base. It shows at once.
+    pub fn set_reading_to(&mut self, change: impl FnOnce(&mut Reading)) {
+        let mut r = self.reading_now();
+        change(&mut r);
+        if self.on_home_base() {
+            let now = &mut self.home.status;
+            (now.model, now.effort, now.show_figures) = (r.model.clone(), r.effort.clone(), r.show_figures);
+            self.send(Cmd::SetReading(r));
+            return;
+        }
+        let c = &mut self.snap.config;
+        if c.harness() == papyrus_core::Harness::Claude {
+            c.model = r.model;
+        }
+        (c.effort, c.show_figures) = (r.effort, r.show_figures);
+        self.save_settings();
     }
 
     /// The model and effort a reading gets unless asked otherwise.

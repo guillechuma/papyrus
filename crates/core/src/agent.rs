@@ -55,7 +55,7 @@ impl Harness {
         }
     }
 
-    fn exe(self) -> &'static str {
+    pub fn exe(self) -> &'static str {
         match self {
             Harness::Claude => "claude",
             Harness::Pi => "pi",
@@ -73,10 +73,60 @@ impl Harness {
 
 /// A reader as people see it: "Claude (opus, medium effort)", "pi (its default model, high thinking)".
 pub fn describe(harness: Harness, model: &str, effort: &str) -> String {
-    let model = if model.trim().is_empty() { "its default model" } else { model.trim() };
+    let model = if model.trim().is_empty() { "its default model".to_string() } else { model_name(model) };
     match harness {
         Harness::Claude => format!("Claude ({model}, {effort} effort)"),
         Harness::Pi => format!("pi ({model}, {effort} thinking)"),
+    }
+}
+
+/// A family of Claude models.
+pub struct Family {
+    /// What Claude Code calls its latest one: `opus`.
+    pub alias: &'static str,
+    pub name: &'static str,
+    /// Those it can be asked for by number, newest first.
+    pub versions: &'static [&'static str],
+}
+
+/// The Claude models to choose from. A family's alias goes on to newer ones by itself.
+pub const FAMILIES: [Family; 3] = [
+    Family { alias: "opus", name: "Opus", versions: &["5.6", "5.5"] },
+    Family { alias: "sonnet", name: "Sonnet", versions: &["5.6", "5.5"] },
+    Family { alias: "haiku", name: "Haiku", versions: &["5.5"] },
+];
+
+impl Family {
+    /// A version's model id: `claude-opus-5-6`.
+    pub fn id(&self, version: &str) -> String {
+        format!("claude-{}-{}", self.alias, version.replace('.', "-"))
+    }
+}
+
+/// A Claude model as its family's place in [`FAMILIES`] and its version (`None` for the latest).
+/// Nothing for one written another way.
+pub fn model_parts(model: &str) -> Option<(usize, Option<String>)> {
+    let model = model.trim();
+    if let Some(i) = FAMILIES.iter().position(|f| f.alias == model) {
+        return Some((i, None));
+    }
+    let (family, version) = model.strip_prefix("claude-")?.split_once('-')?;
+    let i = FAMILIES.iter().position(|f| f.alias == family)?;
+    let mut parts: Vec<&str> = version.split('-').collect();
+    // A release's date.
+    if parts.len() > 1 && parts.last().is_some_and(|p| p.len() == 8) {
+        parts.pop();
+    }
+    let number = parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    number.then(|| (i, Some(parts.join("."))))
+}
+
+/// A model as people call it: "Opus 5.6", "latest Opus", or as it is written.
+pub fn model_name(model: &str) -> String {
+    match model_parts(model) {
+        Some((i, Some(v))) => format!("{} {v}", FAMILIES[i].name),
+        Some((i, None)) => format!("latest {}", FAMILIES[i].name),
+        None => model.trim().to_string(),
     }
 }
 
@@ -885,6 +935,25 @@ mod tests {
         let said = agent.ask(&q, &[], &root).unwrap();
         assert!(said.contains("marker-inside-4402") && !said.contains("marker-outside-7731"), "{said}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn models_are_named_with_their_version() {
+        for (id, name) in [
+            ("opus", "latest Opus"),
+            ("claude-opus-5-6", "Opus 5.6"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("claude-haiku-5-5-20260901", "Haiku 5.5"),
+            ("claude-opus-5-6[1m]", "claude-opus-5-6[1m]"),
+            ("openai/gpt-test", "openai/gpt-test"),
+        ] {
+            assert_eq!(super::model_name(id), name);
+        }
+        for (i, f) in super::FAMILIES.iter().enumerate() {
+            for v in f.versions {
+                assert_eq!(super::model_parts(&f.id(v)), Some((i, Some(v.to_string()))));
+            }
+        }
     }
 
     #[test]

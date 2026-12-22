@@ -98,6 +98,8 @@ pub enum Cmd {
     /// The person is opening a paper's PDF: fetch its files from the home base if they aren't
     /// here, and count them as in use.
     OpenFiles(i64),
+    /// Change how the home base reads papers.
+    SetReading(papyrus_core::homebase::Reading),
     /// Look for news from the home base now.
     SyncNow,
     /// A small picture of a PDF page (zero-based), for a `[p. N]` preview.
@@ -697,6 +699,22 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 std::thread::spawn(move || {
                                     let r = Library::open(&root).and_then(|l| compare(&l, &ids, &focus)).map_err(err);
                                     let _ = ev.send(Ev::Compared(generation, r));
+                                    wake();
+                                });
+                                false
+                            }
+                            Cmd::SetReading(r) => {
+                                let home = lib.home_base()?;
+                                let ev = ev_tx.clone();
+                                let wake = wake.clone();
+                                let news = home_tx.clone();
+                                std::thread::spawn(move || {
+                                    let _ = ev.send(match home.set_reading(&r) {
+                                        Ok(()) => Ev::Info("Saved on the home base, from the next paper on".into()),
+                                        Err(e) => Ev::Error(format!("Not changed. {}", err(e))),
+                                    });
+                                    // What it says now shows again, changed or not.
+                                    let _ = news.send(());
                                     wake();
                                 });
                                 false

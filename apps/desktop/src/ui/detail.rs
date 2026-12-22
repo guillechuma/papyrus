@@ -6,7 +6,7 @@ use crate::ui::list::el_spacer;
 use crate::undo::Undoable;
 use crate::worker::Cmd;
 use papyrus_core::model::relation_label;
-use papyrus_core::{EFFORTS, Harness, MODELS, Paper, ReadState, Status, note};
+use papyrus_core::{EFFORTS, Harness, Paper, ReadState, Status, note};
 use crate::phone::MOBILE;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, SegmentedControl, Spinner, TextArea, TextInput};
@@ -270,28 +270,35 @@ fn reading_control(p: &Paper, k: &Kit) -> El {
     r
 }
 
+/// The model of a reading, as people call it.
+fn read_by(model: &str) -> String {
+    if model.is_empty() { "unknown model".into() } else { papyrus_core::agent::model_name(model) }
+}
+
 /// Read the paper again, perhaps with another model or effort, and earlier readings.
 fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
     let c = &k.c;
     let mut panel = col().w_full().gap(12.0).px(16.0).py(14.0).radius(k.radius.lg).fill(c.layer_01).border(1.0, c.border_weak).key("reread-panel");
     let current = p.summary.as_ref().map(|sm| {
         let effort = if sm.effort.is_empty() { String::new() } else { format!(", {} effort", sm.effort) };
-        format!("Current reading: {}{effort}, {}", if sm.model.is_empty() { "unknown model" } else { &sm.model }, ago(sm.generated_at))
+        format!("Current reading: {}{effort}, {}", read_by(&sm.model), ago(sm.generated_at))
     });
     panel = panel
         .child(row().gap(8.0).items_center().child(icon(g::REFRESH, 12.0, c.text_accent, k)).child(text("Read it again").font(k.ty.ui_medium).color(c.text_base)))
         .child(text(current.unwrap_or_else(|| "Not read yet".into())).font(k.ty.small).color(c.text_muted));
-    let model_at = MODELS.iter().position(|m| *m == s.reread_model);
     // pi's models are whatever pi is signed in to: it reads with the one in Settings.
     let model_pick = match s.reading_harness() {
-        Harness::Claude => SegmentedControl::new(&["Opus", "Sonnet", "Haiku"], model_at).fit().on_pick(|s: &mut App, i, _: &mut Tx| s.reread_model = MODELS[i.min(2)].into()).build(k).key("reread-model"),
+        Harness::Claude => crate::ui::pages::model_picker(&s.reread_model, "reread-model", k, |s: &mut App, m| s.reread_model = m),
         Harness::Pi => text(format!("pi, {} (set in {})", if s.reread_model.is_empty() { "its default model" } else { s.reread_model.as_str() }, if s.on_home_base() { "the home base's settings" } else { "Settings" })).font(k.ty.small).color(c.text_base).key("reread-model"),
     };
     panel = panel
-        .child(row().w_full().gap(10.0).items_center().child(text("Model").font(k.ty.small).color(c.text_muted).w(60.0)).child(model_pick))
+        .child({
+            let label = text("Model").font(k.ty.small).color(c.text_muted);
+            if s.compact.get() { col().w_full().gap(6.0).child(label).child(model_pick) } else { row().w_full().gap(10.0).items_center().child(label.w(60.0)).child(model_pick) }
+        })
         .child(
             {
-                let pick = SegmentedControl::new(&["Low", "Medium", "High", "XHigh", "Max"], EFFORTS.iter().position(|e| *e == s.reread_effort))
+                let pick = SegmentedControl::new(&crate::ui::pages::effort_names(s), EFFORTS.iter().position(|e| *e == s.reread_effort))
                     .on_pick(|s: &mut App, i, _: &mut Tx| s.reread_effort = EFFORTS[i.min(4)].into());
                 let label = text("Thinking").font(k.ty.small).color(c.text_muted);
                 // Five levels need a phone's whole width.
@@ -341,7 +348,7 @@ fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
                             .grow(1.0)
                             .shrink()
                             .gap(2.0)
-                            .child(text(format!("{}{effort}, {}", if v.summary.model.is_empty() { "unknown model" } else { &v.summary.model }, ago(v.created_at))).font(k.ty.small).color(c.text_muted))
+                            .child(text(format!("{}{effort}, {}", read_by(&v.summary.model), ago(v.created_at))).font(k.ty.small).color(c.text_muted))
                             .child(text(tldr).font(k.ty.small).color(c.text_faint).wrap().max_lines(2)),
                     )
                     .child(Button::new("Restore").variant(ButtonVariant::Outline).control_size(ControlSize::Small).help("Make this the current reading; the current one is kept").on_press(move |s: &mut App| s.send(Cmd::RestoreSummary(vid, id))).build(k).key(format!("restore-{vid}")))

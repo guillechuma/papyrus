@@ -18,6 +18,7 @@
 //! GET  /v1/backup/file?path=<path> one of those files
 //! PUT  /v1/pdfs/<key>              the PDF for a paper (one that needs it, say), then read it
 //! POST /v1/pdfs?name=<file name>   a new paper from a PDF, then read it
+//! PUT  /v1/reading                {"model", "effort", "show_figures"}: how it reads from now on
 //! GET  /v1/queue                   what is being read and what waits
 //! GET  /v1/papers                  every paper's key, DOI and PDF hash
 //! POST /v1/import                  merge a .papyrus export into the library
@@ -31,10 +32,10 @@ pub mod tailscale;
 
 use anyhow::{Context, Result, anyhow, bail};
 use papyrus_core::backup;
-use papyrus_core::homebase::{PaperId, Taken};
+use papyrus_core::homebase::{PaperId, Reading, Taken};
 use papyrus_core::queue::{self, Event, Job, Outcome, Queue};
 use papyrus_core::sync::{self, Op, PROTOCOL};
-use papyrus_core::{Config, Library, Status};
+use papyrus_core::{Config, Harness, Library, Status};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -264,7 +265,8 @@ impl Service for Shared {
     fn answer(&self, req: &mut Request) -> Response {
         let spare = self.spare.lock().unwrap_or_else(|e| e.into_inner()).pop();
         let lib = match spare.map_or_else(|| Library::open(&self.root), Ok) {
-            Ok(lib) => lib,
+            // The settings may have changed since it was opened.
+            Ok(lib) => Library { config: Config::load(), ..lib },
             Err(e) => {
                 eprintln!("opening the library: {e:#}");
                 return failure(&Fail(500, "The library could not be opened".into()));
@@ -436,6 +438,21 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
             }
             Ok(Reply::Json(json!({ "key": lib.db.paper(id)?.key, "new": !here })))
         }
+        ("PUT", ["v1", "reading"]) => {
+            let r: Reading = json_body(req)?;
+            r.check().map_err(|e| bad(format!("{e:#}")))?;
+            let _one = shared.edits.lock().unwrap_or_else(|e| e.into_inner());
+            let c = Config::change(|c| {
+                match c.harness() {
+                    Harness::Claude => c.model = r.model.clone(),
+                    Harness::Pi => c.pi_model = r.model.clone(),
+                }
+                c.effort = r.effort.clone();
+                c.show_figures = r.show_figures;
+            })?;
+            eprintln!("Reading with {} from now on", c.describe_reader());
+            Ok(Reply::Json(json!({ "reader": c.describe_reader() })))
+        }
         ("GET", ["v1", "queue"]) => Ok(Reply::Json(serde_json::to_value(lib.queue_state(&shared.queue.view())).map_err(anyhow::Error::from)?)),
         ("GET", ["v1", "papers"]) => {
             lib.backfill_hashes()?;
@@ -509,6 +526,8 @@ fn status(shared: &Shared, lib: &Library, query: &HashMap<String, String>) -> Re
         "harness": config.harness().as_str(),
         "model": config.reading_model(),
         "effort": config.reading_effort(),
+        "show_figures": config.show_figures,
+        "reading_settable": true,
         "latest": lib.db.latest_change()?,
         "papers": lib.db.paper_count()?,
         "queue": {

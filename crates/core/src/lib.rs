@@ -20,5 +20,5 @@ pub mod sync;
 
 pub use agent::Harness;
 pub use archive::{ExportReport, ImportReport};
-pub use library::{Config, EFFORTS, Library, MODELS, config_path, default_root, expand};
+pub use library::{Config, EFFORTS, Library, config_path, default_root, expand};
 pub use model::{Collection, Feed, FeedItem, Highlight, Link, LinkView, Paper, ReadState, Reference, Status, Summary, SummaryVersion, TagCount};

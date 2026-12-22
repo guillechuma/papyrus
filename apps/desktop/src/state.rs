@@ -127,12 +127,10 @@ pub struct App {
     pub qa_gen: u64,
     pub rename_tag: Option<(String, TextEdit)>,
     pub settings_home: TextEdit,
-    pub settings_model: TextEdit,
     pub settings_claude: TextEdit,
     pub settings_pi_model: TextEdit,
     pub settings_pi_path: TextEdit,
     pub settings_email: TextEdit,
-    pub settings_effort: String,
     pub settings_library: TextEdit,
     pub settings_watch: TextEdit,
     pub settings_proxy: TextEdit,
@@ -275,12 +273,10 @@ impl App {
             qa_gen: 0,
             rename_tag: None,
             settings_home: TextEdit::new(c.home_base),
-            settings_model: TextEdit::new(c.model),
             settings_claude: TextEdit::new(c.claude_path),
             settings_pi_model: TextEdit::new(c.pi_model),
             settings_pi_path: TextEdit::new(c.pi_path),
             settings_email: TextEdit::new(c.contact_email),
-            settings_effort: if c.effort.is_empty() { "medium".into() } else { c.effort },
             settings_library: TextEdit::new(c.library),
             settings_watch: TextEdit::new(c.watch_folder),
             settings_proxy: TextEdit::new(c.library_proxy.clone()),
@@ -587,19 +583,41 @@ impl App {
 
     pub fn save_settings(&mut self) {
         let mut c = self.snap.config.clone();
-        c.model = self.settings_model.text.trim().to_string();
         c.claude_path = self.settings_claude.text.trim().to_string();
         c.pi_model = self.settings_pi_model.text.trim().to_string();
         c.pi_path = self.settings_pi_path.text.trim().to_string();
         c.contact_email = self.settings_email.text.trim().to_string();
-        c.effort = self.settings_effort.clone();
-        let moved = c.library.trim() != self.settings_library.text.trim();
-        c.library = self.settings_library.text.trim().to_string();
         c.watch_folder = self.settings_watch.text.trim().to_string();
         c.library_proxy = self.settings_proxy.text.trim().to_string();
         self.snap.config = c.clone();
         self.send(Cmd::SaveConfig(c));
-        self.notify(if moved { "Settings saved. Restart Papyrus to open the new library folder." } else { "Settings saved" }, false);
+        self.notify("Settings saved", false);
+    }
+
+    /// Save what was typed in Settings, if anything was. The library folder and the home base have
+    /// buttons of their own: half typed, they must not take effect.
+    pub fn save_typed(&mut self) {
+        let c = &self.snap.config;
+        let same = [
+            (&self.settings_claude, &c.claude_path),
+            (&self.settings_pi_model, &c.pi_model),
+            (&self.settings_pi_path, &c.pi_path),
+            (&self.settings_email, &c.contact_email),
+            (&self.settings_watch, &c.watch_folder),
+            (&self.settings_proxy, &c.library_proxy),
+        ]
+        .iter()
+        .all(|(typed, saved)| typed.text.trim() == saved.trim());
+        if !same {
+            self.save_settings();
+        }
+    }
+
+    /// The library folder typed in Settings.
+    pub fn save_library_folder(&mut self) {
+        self.snap.config.library = self.settings_library.text.trim().to_string();
+        self.save_settings();
+        self.notify("Saved. Restart Papyrus to open that library.", false);
     }
 
     /// The home base typed in Settings, with everything else there. Only on asking: picking a
@@ -614,12 +632,6 @@ impl App {
         self.save_settings();
     }
 
-    /// Model or effort picked from a segmented control: saved right away.
-    pub fn pick_model(&mut self, m: &str) {
-        self.settings_model = TextEdit::new(m);
-        self.save_settings();
-    }
-
     /// The reader picked in Settings: saved right away.
     pub fn pick_harness(&mut self, h: papyrus_core::Harness) {
         self.snap.config.harness = h.as_str().to_string();
@@ -629,11 +641,6 @@ impl App {
     /// Who reads papers, as people see it in a sentence: "Claude", "pi".
     pub fn reader(&self) -> &'static str {
         self.reading_harness().name()
-    }
-
-    pub fn pick_effort(&mut self, e: &str) {
-        self.settings_effort = e.to_string();
-        self.save_settings();
     }
 
     /// Open the read-again panel with the current settings picked.
@@ -1231,5 +1238,25 @@ mod tests {
         assert_eq!(s.notes.text, "new");
         s.save_notes();
         assert_eq!(saved(&cmds), [(1, "new".into()), (1, "new".into())]);
+    }
+
+    #[test]
+    fn picking_a_model_changes_the_reader_and_nothing_half_typed() {
+        let (mut s, _evs, cmds) = app(vec![paper(1, "")]);
+        s.settings_library = TextEdit::new("/half/ty");
+        s.settings_home = TextEdit::new("home-ba");
+        s.set_reading_to(|r| r.model = "claude-opus-5-5".into());
+        let Ok(Cmd::SaveConfig(c)) = cmds.try_recv() else { panic!("not saved") };
+        assert_eq!((c.model.as_str(), c.library.as_str(), c.home_base.as_str()), ("claude-opus-5-5", "", ""));
+
+        // With a home base, it is the home base's reader that changes.
+        s.snap.config.home_base = "homebase".into();
+        (s.home.status.harness, s.home.status.model, s.home.status.effort) = ("claude".into(), "opus".into(), "medium".into());
+        s.set_reading_to(|r| r.effort = "high".into());
+        let Ok(Cmd::SetReading(r)) = cmds.try_recv() else { panic!("not sent") };
+        assert_eq!((r.model.as_str(), r.effort.as_str()), ("opus", "high"));
+        assert_eq!(s.reading_now(), r, "it shows at once");
+        assert_eq!(s.snap.config.model, "claude-opus-5-5");
+        assert!(cmds.try_recv().is_err());
     }
 }
