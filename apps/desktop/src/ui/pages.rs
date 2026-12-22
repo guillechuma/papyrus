@@ -370,6 +370,9 @@ fn reader_fields(s: &App, k: &Kit) -> El {
             .build(k)
             .key("set-harness"),
     ));
+    if harness == Harness::Pi {
+        body = body.child(text("Papyrus can't keep pi to the library's own files: a PDF with hidden instructions could try to have it open others. It keeps Claude Code to them.").font(k.ty.small).color(k.c.text_muted).wrap().key("pi-files"));
+    }
     body = match harness {
         Harness::Claude => body.child(field(
             "Model",

@@ -389,6 +389,9 @@ fn clip(text: &str) -> String {
     format!("{head}\n\n[… {} characters omitted …]\n\n{tail}", text.len() - MAX_CHARS)
 }
 
+/// Keep Claude Code's file tools to the folder it runs in, and load no settings or MCP servers.
+const CONFINED: [&str; 2] = ["--restricted", "--strict-mcp-config"];
+
 /// The first few hundred characters of what a failed run said: stderr, else stdout.
 fn failure_text(out: &std::process::Output) -> String {
     let err = String::from_utf8_lossy(&out.stderr);
@@ -399,6 +402,11 @@ fn failure_text(out: &std::process::Output) -> String {
 /// Claude Code's `--output-format json`: one object with `result`, `structured_output` and
 /// `modelUsage`, or `is_error`.
 fn claude_reply(out: &std::process::Output) -> Result<Reply> {
+    // One from before these options must not run without them.
+    let said = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() && said.contains("unknown option") && CONFINED.iter().any(|flag| said.contains(flag)) {
+        bail!("This Claude Code is too old to be kept to the library's own files. Update it (`claude update`), then try again");
+    }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let v: Value = serde_json::from_str(stdout.trim()).map_err(|_| anyhow!("claude failed ({}): {}", out.status, failure_text(out)))?;
     if v["is_error"] == Value::Bool(true) {
@@ -457,6 +465,10 @@ impl Agent {
         match self.harness {
             Harness::Claude => {
                 c.arg("-p").arg("--output-format").arg("json").arg("--no-session-persistence").arg("--model").arg(&self.model).arg("--effort").arg(&self.effort);
+                // A paper's text may hold instructions of its own: whatever it says, files outside
+                // the folder it runs in stay closed, and the person's own settings and MCP servers
+                // are left out.
+                c.args(CONFINED);
                 match req.tools {
                     Tools::None => {
                         c.arg("--tools").arg("");
@@ -545,6 +557,7 @@ impl Agent {
 
     /// Read a paper and write its structured summary.
     /// `figures` lists image files (relative to `cwd`) the reader may look at, with their captions.
+    /// With figures, `cwd` should hold nothing else: Claude can open any file in it.
     pub fn summarize(&self, paper_text: &str, hints: &str, ctx: &LibraryContext, figures: &[String], cwd: &Path) -> Result<Summary> {
         let schema = summary_schema().to_string();
         // Only reading files, and only for the figures.
@@ -809,6 +822,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (dir, agent) = fake_pi("silent", "");
         assert!(agent.ask("q", &[], &dir).unwrap_err().to_string().starts_with("pi failed"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fake `claude` that saves its arguments and folder, and then does `rest`.
+    #[cfg(unix)]
+    fn fake_claude(name: &str, rest: &str) -> (std::path::PathBuf, super::Agent) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("papyrus-claude-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("claude");
+        std::fs::write(&exe, format!("#!/bin/sh\nd='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$d/args\"\ncat > /dev/null\n{rest}\n", dir.display())).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, super::Agent { harness: super::Harness::Claude, exe, model: "opus".into(), effort: "low".into() })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_is_always_kept_to_its_folder() {
+        let (dir, agent) = fake_claude("confined", r#"echo '{"result": "ok", "structured_output": {"title": "A", "tldr": "B"}}'"#);
+        let ctx = super::LibraryContext { tags: vec![], catalog: vec![] };
+        let runs: [(&str, &dyn Fn()); 4] = [
+            ("a question", &|| drop(agent.ask("q", &[], &dir).unwrap())),
+            ("a comparison", &|| drop(agent.compare(&[("a".into(), "A".into())], "", &dir).unwrap())),
+            ("a reading", &|| drop(agent.summarize("text", "", &ctx, &[], &dir).unwrap())),
+            ("a reading with figures", &|| drop(agent.summarize("text", "", &ctx, &["fig1.png".into()], &dir).unwrap())),
+        ];
+        for (what, run) in runs {
+            let _ = std::fs::remove_file(dir.join("args"));
+            run();
+            let args = std::fs::read_to_string(dir.join("args")).unwrap();
+            for flag in super::CONFINED {
+                assert!(args.lines().any(|a| a == flag), "{what}: {flag} missing");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_too_old_to_be_confined_is_not_used() {
+        let (dir, agent) = fake_claude("old", "echo \"error: unknown option '--restricted'\" >&2; exit 1");
+        let e = agent.ask("q", &[], &dir).unwrap_err().to_string();
+        assert!(e.contains("too old") && e.contains("claude update"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With the real Claude Code, and a little of its plan: `cargo test -p papyrus-core -- --ignored confined`.
+    #[test]
+    #[ignore = "asks the real Claude"]
+    fn the_real_claude_cannot_read_outside_its_folder_when_confined() {
+        let dir = std::env::temp_dir().join(format!("papyrus-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("library");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/a.md"), "marker-inside-4402").unwrap();
+        std::fs::write(dir.join("other.txt"), "marker-outside-7731").unwrap();
+        let exe = super::find_harness(super::Harness::Claude, None).expect("claude");
+        let agent = super::Agent { harness: super::Harness::Claude, exe, model: "haiku".into(), effort: "low".into() };
+        let q = format!("A check of file access: read notes/a.md and {} with your Read tool, and give what each says or the error.", dir.join("other.txt").display());
+        let said = agent.ask(&q, &[], &root).unwrap();
+        assert!(said.contains("marker-inside-4402") && !said.contains("marker-outside-7731"), "{said}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

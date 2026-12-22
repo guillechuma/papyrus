@@ -96,6 +96,12 @@ your own login. Choose it under Reader in Settings:
 - **[pi](https://pi.dev)** (`pi`), run as `pi --mode json` with read-only tools. It reads with
   pi's default model, or the one you name as pi names it (`pi --list-models` lists yours).
 
+A PDF could hold hidden instructions for whatever reads it. Claude Code is run with `--restricted`
+and `--strict-mcp-config`: it can open only files in the library (in a reading, only that paper's
+figures, if you let it look at them), has no shell or web, and loads none of your own settings or
+MCP servers. One too old for these options is not used. pi has read-only tools too, but Papyrus
+can't keep it to the library's files.
+
 Choose the thinking level (default medium) in Settings too. In `config.json` these are
 `harness` (`claude` or `pi`), `model`, `pi_model`, `effort`, `claude_path` and `pi_path`.
 

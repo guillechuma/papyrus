@@ -713,7 +713,7 @@ impl Library {
                 .iter()
                 .map(|f| {
                     let cap: String = f.caption.chars().take(160).collect();
-                    format!("figures/{}/{} (p. {}) — {cap}", p.key, f.file, f.page)
+                    format!("{} (p. {}) — {cap}", f.file, f.page)
                 })
                 .collect()
         } else {
@@ -732,7 +732,9 @@ impl Library {
                 p.doi.clone().unwrap_or_default()
             );
         }
-        let mut summary = agent.summarize(text, &hints, &ctx, &shown, &self.root)?;
+        // Looking at figures, it runs in their folder: a paper's text can't have it open the others.
+        let folder = if shown.is_empty() { self.root.clone() } else { self.figures_dir(&p.key) };
+        let mut summary = agent.summarize(text, &hints, &ctx, &shown, &folder)?;
         // Page references must name pages the PDF has.
         crate::pages::check_summary(&mut summary, crate::pages::count(text));
 
