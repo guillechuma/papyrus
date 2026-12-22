@@ -5,6 +5,7 @@ pub mod list;
 pub mod pages;
 pub mod lightbox;
 pub mod palette;
+pub mod phone;
 pub mod preview;
 pub mod sidebar;
 
@@ -59,7 +60,7 @@ fn status_bar(s: &App, k: &Kit) -> El {
             .hover_fill(c.layer_01)
             .radius(4.0)
             .px(4.0)
-            .on_press(|s: &mut App| s.page = crate::state::Page::Queue);
+            .on_press(|s: &mut App| s.go(Page::Queue));
     } else {
         let ready = s.snap.papers.iter().filter(|p| p.status == Status::Ready).count();
         let links: usize = s.snap.links.values().map(Vec::len).sum::<usize>() / 2;
@@ -76,9 +77,10 @@ fn status_bar(s: &App, k: &Kit) -> El {
         .fill(c.bg_base)
         .child(left)
         .child(list::el_spacer())
-        .child(palette::hint(s, k))
+        .children(phone::hint(s, k))
         .children(s.on_home_base().then(|| home_base(s, k)))
-        .child(text(format!("{} {}", g::BOOK, s.root.display())).font(k.ty.small).color(c.text_faint).truncate_head().max_w(300.0))
+        // A tablet's folder is inside the app: nothing to know.
+        .children((!crate::phone::MOBILE).then(|| text(format!("{} {}", g::BOOK, s.root.display())).font(k.ty.small).color(c.text_faint).truncate_head().max_w(300.0)))
 }
 
 /// How this copy stands with the home base; the queue page has the details.
@@ -94,7 +96,7 @@ fn home_base(s: &App, k: &Kit) -> El {
         .hover_fill(c.layer_01)
         .role("button")
         .help(help)
-        .on_press(|s: &mut App| s.page = Page::Queue)
+        .on_press(|s: &mut App| s.go(Page::Queue))
         .child(icon(glyph, 10.0, if wrong { c.warning.icon } else { c.icon_faint }, k))
         .child(text(line).font(k.ty.small).color(if wrong { c.text_base } else { c.text_faint }))
         .key("home-base")
@@ -143,62 +145,98 @@ fn drop_veil(s: &App, k: &Kit) -> Option<El> {
     )
 }
 
+/// A full-width page: anything but the library.
+fn page_view(s: &App, page: Page, k: &Kit, layer: &mut Vec<El>) -> El {
+    match page {
+        // The library is a list and a paper; the caller lays them out.
+        Page::Library => rune::el(),
+        Page::Ask => pages::ask(s, k),
+        Page::Tags => pages::tags(s, k),
+        Page::Settings => pages::settings(s, k),
+        Page::Feed => pages::feed(s, k, layer),
+        Page::Compare => pages::compare(s, k),
+        Page::Queue => pages::queue(s, k),
+    }
+}
+
+fn page_title(page: Page) -> &'static str {
+    match page {
+        Page::Library => "Papyrus",
+        Page::Ask => "Ask the library",
+        Page::Tags => "Tags",
+        Page::Settings => "Settings",
+        Page::Feed => "New papers",
+        Page::Compare => "Compare",
+        Page::Queue => "Reading queue",
+    }
+}
+
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
-    let k = theme::kit(cx.system_dark());
+    let window = cx.window_size();
+    let compact = crate::phone::compact(window);
+    s.compact.set(compact);
+    let k = theme::kit(cx.system_dark()).with_touch_controls(compact || cx.touch_controls()).with_fill_fields(compact);
     let mut layer: Vec<El> = Vec::new();
+    let mut root = if phone::needs_home(s) {
+        phone::connect(s, cx, &k)
+    } else if compact {
+        phone::screens(s, cx, &k, &mut layer)
+    } else {
+        panes(s, cx, &k, &mut layer)
+    }
+    .key("root")
+    .fill(k.c.page)
+    .on_drop_files(|s: &mut App, paths: &[std::path::PathBuf], _: &mut Tx| {
+        s.drop_hover = false;
+        let target = s.selected_paper().filter(|p| matches!(p.status, Status::NeedsPdf | Status::Failed) || p.status == Status::Unread && p.pdf.is_none()).map(|p| p.id);
+        match (target, paths) {
+            (Some(id), [one]) if one.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) => s.send(Cmd::AttachPdf(id, one.clone())),
+            _ => s.add_files(paths),
+        }
+    })
+    .on_drop_hover(|s: &mut App, on: bool, _: &mut Tx| s.drop_hover = on);
+    if !k.touch_controls() {
+        preview::preview(s, &k, &mut layer);
+    }
+    lightbox::lightbox(s, &k, window, cx.is_reduced_motion(), cx.safe_area()[0], &mut layer);
+    palette::palette(s, &k, &mut layer);
+    palette::help(s, &k, &mut layer);
+    for o in layer {
+        root = root.child(o);
+    }
+    if let Some(v) = drop_veil(s, &k) {
+        root = root.child(v);
+    }
+    root
+}
+
+/// The desktop's window, and an iPad's: sidebar, list and paper side by side.
+fn panes(s: &App, cx: &mut Cx<App>, k: &Kit, layer: &mut Vec<El>) -> El {
     // Reading mode: the open paper alone, no sidebar, list or status bar.
     let reading = s.reading && s.page == Page::Library && s.selected_paper().is_some();
     let main: El = match s.page {
-        Page::Library if reading => row().w_full().h_full().min_h(0.0).child(detail::detail(s, &k, &mut layer)),
-        Page::Library => row().w_full().h_full().min_h(0.0).child(list::list(s, &k)).child(detail::detail(s, &k, &mut layer)),
-        Page::Ask => pages::ask(s, &k),
-        Page::Tags => pages::tags(s, &k),
-        Page::Settings => pages::settings(s, &k),
-        Page::Feed => pages::feed(s, &k, &mut layer),
-        Page::Compare => pages::compare(s, &k),
-        Page::Queue => pages::queue(s, &k),
+        Page::Library if reading => row().w_full().h_full().min_h(0.0).child(detail::detail(s, k, layer)),
+        Page::Library => row().w_full().h_full().min_h(0.0).child(list::list(s, k)).child(detail::detail(s, k, layer)),
+        page => page_view(s, page, k, layer),
     };
-    preview::preview(s, &k, &mut layer);
-    lightbox::lightbox(s, &k, cx.window_size(), cx.is_reduced_motion(), &mut layer);
-    palette::palette(s, &k, &mut layer);
-    palette::help(s, &k, &mut layer);
     let title = match s.page {
         Page::Library => s.selected_paper().map(|p| p.display_title().to_owned()).unwrap_or_else(|| "Papyrus".into()),
-        Page::Ask => "Ask the library".into(),
-        Page::Tags => "Tags".into(),
-        Page::Settings => "Settings".into(),
-        Page::Feed => "New papers".into(),
-        Page::Compare => "Compare".into(),
-        Page::Queue => "Reading queue".into(),
+        page => page_title(page).into(),
     };
     let toolbar = Toolbar::new().title(title);
     let split = SplitView::new(main).toolbar(toolbar).titlebar_inset(cx.titlebar_inset()).reduced_motion(cx.is_reduced_motion());
     let split = if reading {
         split.hide_sidebar_toggle()
     } else {
-        split.sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, sidebar::sidebar(s, &k)).sidebar_padding(14.0, 8.0).sidebar_toggle(SidebarToggle::new().in_header())
+        split.sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, sidebar::sidebar(s, k)).sidebar_padding(14.0, 8.0).sidebar_toggle(SidebarToggle::new().in_header())
     }
-    .build(&k);
-    let mut root = col().key("root").w_full().h_full().fill(k.c.page).child(col().w_full().grow(1.0).min_h(0.0).child(split));
+    .build(k);
+    // Clear of an iPad's status bar, home indicator and keyboard; all zero on a Mac.
+    let [top, right, bottom, left] = cx.safe_area();
+    let mut root = col().w_full().h_full().pt(top).pr(right).pb(bottom.max(cx.keyboard_inset())).pl(left).child(col().w_full().grow(1.0).min_h(0.0).child(split));
     // In reading mode the bar shows only to offer Undo.
     if !reading || s.undo.is_some() {
-        root = root.child(status_bar(s, &k));
-    }
-    let mut root = root
-        .on_drop_files(|s: &mut App, paths: &[std::path::PathBuf], _: &mut Tx| {
-            s.drop_hover = false;
-            let target = s.selected_paper().filter(|p| matches!(p.status, Status::NeedsPdf | Status::Failed) || p.status == Status::Unread && p.pdf.is_none()).map(|p| p.id);
-            match (target, paths) {
-                (Some(id), [one]) if one.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) => s.send(Cmd::AttachPdf(id, one.clone())),
-                _ => s.add_files(paths),
-            }
-        })
-        .on_drop_hover(|s: &mut App, on: bool, _: &mut Tx| s.drop_hover = on);
-    for o in layer {
-        root = root.child(o);
-    }
-    if let Some(v) = drop_veil(s, &k) {
-        root = root.child(v);
+        root = root.child(status_bar(s, k));
     }
     root
 }

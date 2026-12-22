@@ -9,6 +9,7 @@ mod state;
 mod theme;
 mod alerts;
 mod home;
+mod phone;
 mod place;
 mod undo;
 mod ui;
@@ -50,11 +51,13 @@ fn setup(s: &mut App, waker: Waker) {
         s.worker = Some(worker::start(s.root.clone(), s.reading_queue.clone(), !headless() || std::env::var_os("PAPYRUS_HOME").is_some(), move || w()));
     }
     s.load_notes();
+    s.set_screens();
 }
 
 fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let changed = s.tick(now, tx) | s.take_alert_clicks();
     s.keep_place(tx);
+    let changed = changed | s.keep_screens(tx);
     s.pdf.poll(tx) | s.math.changed() | s.zoom.poll(now, tx) | changed
 }
 
@@ -213,7 +216,25 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         s.compare = Some(state::CompareRun { generation: 1, ids, focus: "small sample sizes".into(), result });
         s.page = Page::Compare;
     }),
+    // One screen at a time: with `--size 393x852`.
+    ("phone-menu", |s| s.menu_open = true),
+    ("phone-paper", |s| phone_paper(s, Tab::Overview)),
+    ("phone-pdf", |s| phone_paper(s, Tab::Pdf)),
+    ("phone-figures", |s| phone_paper(s, Tab::Figures)),
+    ("phone-reread", |s| {
+        phone_paper(s, Tab::Overview);
+        s.open_reread();
+    }),
+    ("phone-connect", |s| s.show_connect = true),
 ];
+
+/// The first paper that has been read, open on a phone.
+fn phone_paper(s: &mut App, tab: Tab) {
+    if let Some(id) = s.snap.papers.iter().find(|p| p.status == papyrus_core::Status::Ready).map(|p| p.id) {
+        s.open_paper(id);
+        s.tab = tab;
+    }
+}
 
 fn main() {
     let spec = AppSpec {
@@ -226,6 +247,10 @@ fn main() {
         min_size: Some((900.0, 560.0)),
         ..AppSpec::new("Papyrus", (1360.0, 860.0), init, ui::view)
     };
-    rune::App::new(spec).compositor(reader_rune_view::PdfCompositor::new(|s: &App| &s.pdf)).run();
+    rune::App::new(spec)
+        .compositor(reader_rune_view::PdfCompositor::new(|s: &App| &s.pdf))
+        .on_open_url(phone::open_url)
+        .on_visibility(phone::visibility)
+        .run();
     reader_rune_view::gpu::settle();
 }

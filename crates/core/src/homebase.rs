@@ -15,7 +15,7 @@ use crate::archive::LinkTo;
 use crate::library::{Library, content_hash};
 use crate::model::{Link, Reference, Status};
 use crate::library::{Config, expand};
-use crate::model::Paper;
+use crate::model::{Paper, ReadState};
 use crate::queue::{Queue, View, settle};
 use crate::sync::{self, Applied, Change, Changes, FeedState, FileRef, Op, PROTOCOL, PaperState, QueueState};
 use anyhow::{Context, Result, bail, ensure};
@@ -100,6 +100,8 @@ impl HomeBase {
                 .http_status_as_error(false)
                 .timeout_connect(Some(Duration::from_secs(10)))
                 .timeout_global(Some(Duration::from_secs(global)))
+                // A phone's connections die while it sleeps; asking over one would hang.
+                .max_idle_age(Duration::from_secs(5))
                 .build()
                 .into()
         };
@@ -586,6 +588,9 @@ impl Library {
             }
         }
         self.save_pending_files(&left)?;
+        if report.files > 0 {
+            self.trim_files(KEPT, None)?;
+        }
         Ok(report)
     }
 
@@ -815,11 +820,23 @@ impl Library {
     }
 
     /// Fetch a paper's files that are missing here or differ, and drop its figures that the
-    /// home base no longer has.
+    /// home base no longer has. A device that keeps only some files leaves the PDF and figures
+    /// of most papers for when they are opened.
     fn fetch_files(&self, home: &HomeBase, key: &str, refs: &[FileRef], report: &mut SyncReport) -> Result<()> {
         let Some(p) = self.db.find_by_key(key)? else { return Ok(()) };
+        self.db.set_home_files(p.id, refs)?;
+        let all = self.config.keeps_all_files() || at_hand(&p);
+        self.fetch(home, &p, refs, all, report)
+    }
+
+    /// Fetch what is missing or differs of `refs`; without `all`, a PDF or figure that isn't
+    /// here is left there.
+    fn fetch(&self, home: &HomeBase, p: &Paper, refs: &[FileRef], all: bool, report: &mut SyncReport) -> Result<()> {
         for f in refs.iter().filter(|f| sync::shareable(&f.path)) {
             let dst = self.root.join(&f.path);
+            if !all && heavy(&f.path) && !dst.is_file() {
+                continue;
+            }
             let have = dst.is_file().then(|| sync::file_ref(&self.root, &f.path).ok()).flatten().map(|r| r.hash);
             if have.as_deref() == Some(f.hash.as_str()) {
                 continue;
@@ -846,6 +863,97 @@ impl Library {
         }
         self.write_note(&self.db.paper(p.id)?)?;
         Ok(())
+    }
+
+    /// Whether some of a paper's files are on the home base and not here.
+    pub fn files_away(&self, id: i64) -> Result<bool> {
+        Ok(self.has_home_base() && self.db.home_files(id)?.iter().any(|f| !self.root.join(&f.path).is_file()))
+    }
+
+    /// Bring a paper's PDF and figures here from the home base: it is being opened. When that
+    /// makes more than a device keeping only some files should hold, those of the papers
+    /// opened longest ago go.
+    pub fn fetch_paper(&self, id: i64) -> Result<()> {
+        let p = self.db.paper(id)?;
+        let refs = self.db.home_files(id)?;
+        self.fetch(&self.home_base()?, &p, &refs, true, &mut SyncReport::default())?;
+        self.opened(id)?;
+        self.trim_files(KEPT, Some(id))
+    }
+
+    /// Note that a paper's files are in use: its PDF's date says when.
+    pub fn opened(&self, id: i64) -> Result<()> {
+        if let Some(pdf) = self.db.paper(id)?.pdf.filter(|_| self.has_home_base() && !self.config.keeps_all_files())
+            && let Ok(f) = std::fs::File::options().append(true).open(self.root.join(pdf))
+        {
+            f.set_modified(std::time::SystemTime::now())?;
+        }
+        Ok(())
+    }
+
+    /// Have every file the home base has fetched at the next sync (the person now wants all).
+    pub fn fetch_everything(&self) -> Result<()> {
+        let mut files = self.pending_files();
+        for p in self.db.papers()? {
+            if self.files_away(p.id)? && !files.iter().any(|(k, _)| *k == p.key) {
+                files.push((p.key.clone(), self.db.home_files(p.id)?));
+            }
+        }
+        self.save_pending_files(&files)
+    }
+
+    /// On a device that keeps only some files: while its PDFs and figures take more than
+    /// `limit` bytes, remove those of the papers opened longest ago, but not `keep`'s. Only a
+    /// file the home base has just the same is removed.
+    fn trim_files(&self, limit: u64, keep: Option<i64>) -> Result<()> {
+        if self.config.keeps_all_files() || !self.has_home_base() {
+            return Ok(());
+        }
+        let mut held = Vec::new();
+        for p in self.db.papers()? {
+            let files: Vec<FileRef> = self.db.home_files(p.id)?.into_iter().filter(|f| heavy(&f.path) && self.root.join(&f.path).is_file()).collect();
+            let size: u64 = files.iter().map(|f| f.size).sum();
+            let used = files.iter().filter_map(|f| std::fs::metadata(self.root.join(&f.path)).ok()?.modified().ok()).max();
+            held.push((used, p.id, size, files));
+        }
+        let mut total: u64 = held.iter().map(|h| h.2).sum();
+        held.sort_by_key(|h| (h.0, h.1));
+        for (_, id, size, files) in held {
+            if total <= limit {
+                break;
+            }
+            if Some(id) == keep || size == 0 {
+                continue;
+            }
+            for f in &files {
+                if sync::file_ref(&self.root, &f.path).is_ok_and(|here| here.hash == f.hash) {
+                    std::fs::remove_file(self.root.join(&f.path))?;
+                }
+            }
+            total -= size;
+        }
+        Ok(())
+    }
+}
+
+/// How much a device that keeps only some files holds of PDFs and figures.
+const KEPT: u64 = 1_000_000_000;
+/// How long a new paper on the To read shelf counts as at hand.
+const NEW_FOR: i64 = 30 * 86_400;
+
+/// A PDF or figure: what a phone doesn't keep for every paper. The extracted text is small, and
+/// is searched and quoted from.
+fn heavy(path: &str) -> bool {
+    !path.starts_with("text/")
+}
+
+/// The papers whose files a phone fetches before they are opened: those being read, starred,
+/// or new and waiting to be read.
+fn at_hand(p: &Paper) -> bool {
+    match p.read_state {
+        ReadState::Reading => true,
+        ReadState::ToRead => p.starred || crate::db::now() - p.added_at < NEW_FOR,
+        _ => p.starred,
     }
 }
 
@@ -988,6 +1096,43 @@ mod tests {
         assert_eq!(url(" homebase:8000 ").unwrap(), "http://homebase:8000");
         assert_eq!(url("http://127.0.0.1:9000/").unwrap(), "http://127.0.0.1:9000");
         assert!(url("").is_err() && url("a b").is_err());
+    }
+
+    #[test]
+    fn a_phone_lets_go_of_the_files_opened_longest_ago() {
+        let dir = std::env::temp_dir().join(format!("papyrus-trim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut lib = Library::open(&dir).unwrap();
+        lib.config.home_base = "homebase".into();
+        lib.config.keep_files = "some".into();
+        let mut ids = Vec::new();
+        for (i, key) in ["old2000", "mid2001", "new2002", "own2003"].iter().enumerate() {
+            let rel = format!("pdfs/{key}.pdf");
+            std::fs::write(dir.join(&rel), vec![i as u8; 100]).unwrap();
+            let f = std::fs::File::options().append(true).open(dir.join(&rel)).unwrap();
+            f.set_modified(std::time::SystemTime::now() - Duration::from_secs(1000 - i as u64 * 100)).unwrap();
+            let id = lib.db.insert(&Paper { key: key.to_string(), pdf: Some(rel.clone()), ..Paper::default() }).unwrap();
+            // The home base doesn't have the last one.
+            if i < 3 {
+                lib.db.set_home_files(id, &[sync::file_ref(&dir, &rel).unwrap()]).unwrap();
+            }
+            ids.push(id);
+        }
+        let here = |lib: &Library| -> Vec<bool> { ids.iter().map(|id| lib.root.join(lib.db.paper(*id).unwrap().pdf.unwrap()).is_file()).collect() };
+        lib.trim_files(300, None).unwrap();
+        assert_eq!(here(&lib), [true; 4], "within the limit");
+        lib.opened(ids[0]).unwrap();
+        lib.trim_files(200, None).unwrap();
+        assert_eq!(here(&lib), [true, false, true, true], "the one opened longest ago went");
+        assert!(lib.files_away(ids[1]).unwrap() && !lib.files_away(ids[0]).unwrap());
+        lib.trim_files(0, Some(ids[2])).unwrap();
+        assert_eq!(here(&lib), [false, false, true, true], "not the one being opened, nor what only this device has");
+        lib.config.keep_files = "all".into();
+        lib.trim_files(0, None).unwrap();
+        assert_eq!(here(&lib), [false, false, true, true]);
+        lib.fetch_everything().unwrap();
+        assert_eq!(lib.pending_files().len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

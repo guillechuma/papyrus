@@ -313,7 +313,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
             if !s.visible().iter().any(|p| p.id == pid) {
                 s.set_filter(Filter::All);
             }
-            s.select(pid);
+            s.open_paper(pid);
             tx.scroll_into_view_in("paper-list", format!("paper-{pid}"));
         }
         Act::Filter(f) => s.set_filter(f),
@@ -321,7 +321,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
             s.page = Page::Ask;
             tx.focus("ask-input", true);
         }
-        Act::Page(p) => s.page = p,
+        Act::Page(p) => s.go(p),
         Act::Tab(t) => {
             s.page = Page::Library;
             s.tab = t;

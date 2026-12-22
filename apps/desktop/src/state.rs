@@ -149,6 +149,16 @@ pub struct App {
     pub compare_sel: Vec<i64>,
     /// Focus mode: the open paper alone in the window (F, Esc to leave).
     pub reading: bool,
+    /// On a phone, where one screen shows at a time (see `phone`): whether it is the menu, or
+    /// a paper, and the page a paper was opened from.
+    pub menu_open: bool,
+    pub paper_open: bool,
+    pub back_to: Option<Page>,
+    pub nav: rune_kit::NavigationStackState<crate::phone::Screen>,
+    /// Whether the window shows one screen at a time; the view says, from its size.
+    pub compact: std::cell::Cell<bool>,
+    /// The first screen of a phone with no home base, for snapshots of it.
+    pub show_connect: bool,
     /// "Go to anything" (⌘P): its query and the highlighted row.
     pub palette_open: bool,
     pub palette_query: TextEdit,
@@ -203,6 +213,8 @@ pub struct App {
     /// Renders LaTeX in Markdown off the UI thread.
     pub math: rune_kit::math::Client,
     pub pdf_for: Option<i64>,
+    /// Papers whose files the home base couldn't send, and why.
+    pub files_failed: HashMap<i64, String>,
     pub drop_hover: bool,
     pub now: f64,
 }
@@ -269,6 +281,12 @@ impl App {
             compare_mode: false,
             compare_sel: Vec::new(),
             reading: false,
+            menu_open: false,
+            paper_open: false,
+            back_to: None,
+            nav: crate::phone::first_screens(),
+            compact: Default::default(),
+            show_connect: false,
             palette_open: false,
             palette_query: TextEdit::new(""),
             palette_at: 0,
@@ -304,6 +322,7 @@ impl App {
             pdf: PdfView::new(),
             math: rune_kit::math::Client::default(),
             pdf_for: None,
+            files_failed: HashMap::new(),
             drop_hover: false,
             now: 0.0,
         }
@@ -373,7 +392,7 @@ impl App {
     }
 
     pub fn set_filter(&mut self, f: Filter) {
-        self.page = Page::Library;
+        self.go(Page::Library);
         self.filter = f;
         if let Some(first) = self.visible().first().map(|p| p.id) {
             if !self.visible().iter().any(|p| Some(p.id) == self.selected) {
@@ -413,7 +432,7 @@ impl App {
                 self.hits = None;
                 self.search = TextEdit::new("");
             }
-            self.select(id);
+            self.open_paper(id);
             self.tab = Tab::Overview;
         }
     }
@@ -434,7 +453,7 @@ impl App {
 
     pub fn submit_add(&mut self) {
         let text = self.add.text.trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() || !self.can_add() {
             return;
         }
         // Several DOIs or paths at once: one per line (or separated by spaces when none
@@ -446,6 +465,9 @@ impl App {
     }
 
     pub fn add_files(&mut self, paths: &[PathBuf]) {
+        if !self.can_add() {
+            return;
+        }
         let is = |p: &PathBuf, ext: &str| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
         let exports: Vec<&PathBuf> = paths.iter().filter(|p| is(p, papyrus_core::archive::EXTENSION) || papyrus_core::bibimport::is_reference_file(p)).collect();
         let pdfs: Vec<String> = paths.iter().filter(|p| is(p, "pdf")).map(|p| p.display().to_string()).collect();
@@ -711,6 +733,18 @@ impl App {
         }
         for ev in evs {
             match ev {
+                Ev::Files(id, r) => match r {
+                    Ok(()) => {
+                        // The viewer looks again.
+                        if self.pdf_for == Some(id) {
+                            self.pdf_for = None;
+                        }
+                        self.figures.remove(&id);
+                    }
+                    Err(e) => {
+                        self.files_failed.insert(id, e);
+                    }
+                },
                 Ev::Snapshot(s) => {
                     let first_load = self.snap.papers.is_empty();
                     // Which references are in the library changes as papers come and go.
@@ -727,6 +761,7 @@ impl App {
                     self.progress.retain(|id, _| busy.contains(id));
                     if self.selected.is_none_or(|id| self.paper(id).is_none()) {
                         self.selected = self.visible().first().map(|p| p.id);
+                        self.paper_open = false;
                         self.load_notes();
                     }
                     if first_load || self.notes_for != self.selected {
@@ -921,6 +956,9 @@ impl App {
         }
         self.pdf_for = self.selected;
         let path = self.selected_paper().and_then(|p| p.pdf.as_ref()).map(|rel| self.root.join(rel));
+        if let Some(id) = self.selected.filter(|_| path.is_some() && self.on_home_base()) {
+            self.fetch_files(id);
+        }
         match path.filter(|p| p.is_file()) {
             Some(p) => {
                 if let Err(e) = self.pdf.open_path(&p, None) {
@@ -929,6 +967,27 @@ impl App {
             }
             None => self.pdf = PdfView::new(),
         }
+    }
+
+    /// Have a paper's PDF and figures here, from the home base if need be.
+    pub fn fetch_files(&mut self, id: i64) {
+        self.files_failed.remove(&id);
+        self.send(Cmd::OpenFiles(id));
+    }
+
+    /// Hand the PDF to another app, through the system's share sheet.
+    pub fn share_pdf(&mut self, id: i64, tx: &mut Tx) {
+        let Some(path) = self.paper(id).and_then(|p| p.pdf.as_ref()).map(|rel| self.root.join(rel)) else { return };
+        if !path.is_file() {
+            self.fetch_files(id);
+            self.notify("Getting the PDF from the home base. Share it once it's here.", false);
+            return;
+        }
+        tx.share(rune::Share::new().file(path), "share-pdf", |s: &mut App, r: rune::ShareResult, _: &mut Tx| {
+            if let Err(e) = r {
+                s.notify(format!("Couldn't share it: {e}"), true);
+            }
+        });
     }
 
     pub fn tick(&mut self, now: f64, tx: &mut Tx) -> bool {

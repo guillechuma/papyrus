@@ -9,17 +9,23 @@ use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use papyrus_core::{EFFORTS, Harness, MODELS};
 use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Kit, SegmentedControl, Spinner, TextArea, TextInput};
 
-fn page(title: &str, subtitle: &str, body: El, k: &Kit) -> El {
+fn page(s: &App, title: &str, subtitle: &str, body: El, k: &Kit) -> El {
+    // On a phone the bar above says the title.
+    let compact = s.compact.get();
+    let mut head = col().gap(6.0);
+    if !compact {
+        head = head.child(text(title.to_owned()).font(style(k.ty.body_medium, 22.0, 650.0)).color(k.c.text_strong));
+    }
     col().grow(1.0).h_full().min_h(0.0).child(
         col().key("page-scroll").w_full().grow(1.0).min_h(0.0).items_center().scroll(ScrollSpec::default()).child(
             col()
                 .w_full()
                 .max_w(820.0)
-                .px(36.0)
-                .pt(28.0)
+                .px(if compact { 18.0 } else { 36.0 })
+                .pt(if compact { 16.0 } else { 28.0 })
                 .pb(40.0)
                 .gap(18.0)
-                .child(col().gap(6.0).child(text(title.to_owned()).font(style(k.ty.body_medium, 22.0, 650.0)).color(k.c.text_strong)).child(text(subtitle.to_owned()).font(k.ty.ui).color(k.c.text_muted).wrap()))
+                .child(head.child(text(subtitle.to_owned()).font(k.ty.ui).color(k.c.text_muted).wrap()))
                 .child(body),
         ),
     )
@@ -98,11 +104,12 @@ pub fn ask(s: &App, k: &Kit) -> El {
         )
         .child(Button::new("Ask").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).disabled(ready == 0).on_press(|s: &mut App| s.ask()).build(k).key("ask-btn"));
     let subtitle = format!(
-        "{} searches the notes and full texts of your {ready} summarized paper{} and answers with citations you can click. Return sends, Shift+Return adds a line.",
+        "{} searches the notes and full texts of your {ready} summarized paper{} and answers with citations you can {}",
         s.reader(),
-        if ready == 1 { "" } else { "s" }
+        if ready == 1 { "" } else { "s" },
+        if k.touch_controls() { "open." } else { "click. Return sends, Shift+Return adds a line." }
     );
-    page("Ask the library", &subtitle, col().w_full().gap(18.0).child(composer).child(thread), k)
+    page(s, "Ask the library", &subtitle, col().w_full().gap(18.0).child(composer).child(thread), k)
 }
 
 pub fn tags(s: &App, k: &Kit) -> El {
@@ -142,7 +149,7 @@ pub fn tags(s: &App, k: &Kit) -> El {
                 .hover_fill(c.layer_01)
                 .items_center()
                 .child(name)
-                .child(text(format!("{} paper{}", t.count, if t.count == 1 { "" } else { "s" })).font(k.ty.small).color(c.text_faint))
+                .child(text(if s.compact.get() { t.count.to_string() } else { format!("{} paper{}", t.count, if t.count == 1 { "" } else { "s" }) }).font(k.ty.small).color(c.text_faint))
                 .child(el_spacer())
                 .child(
                     gbtn(g::PENCIL, "Rename or merge", k)
@@ -156,7 +163,7 @@ pub fn tags(s: &App, k: &Kit) -> El {
                 .key(format!("tagrow-{tag}")),
         );
     }
-    page("Tags", "Rename a tag onto another to merge them. Every note on disk is updated too.", list, k)
+    page(s, "Tags", "Rename a tag onto another to merge them. Every note on disk is updated too.", list, k)
 }
 
 pub fn settings(s: &App, k: &Kit) -> El {
@@ -166,67 +173,16 @@ pub fn settings(s: &App, k: &Kit) -> El {
     let body = if s.on_home_base() { col().w_full().gap(20.0).child(base).key("settings-synced") } else { reader_fields(s, k).child(base).key("settings-alone") };
     let body = body
         .child(Button::new("Save settings").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(|s: &mut App| s.save_home_base()).build(k).key("save-settings").self_start())
-        .child(rune::el().w_full().h(1.0).fill(c.border_weak))
-        .child(field(
-            "Library folder",
-            &format!(
-                "Now open: {}. PDFs go in pdfs/, new ones can be dropped in inbox/, one Markdown note per paper in notes/ (open the folder as an Obsidian vault), the extracted full text in text/, and the index in .papyrus/. A new folder takes effect after a restart. Settings are kept in {}.",
-                s.root.display(),
-                papyrus_core::config_path().display()
-            ),
-            row()
-                .w_full()
-                .gap(8.0)
-                .items_center()
-                .child(TextInput::new(&s.settings_library).placeholder("~/Papyrus").on_edit(|s: &mut App| &mut s.settings_library).on_submit(|s: &mut App, _: &mut Tx| s.save_settings()).build(k).key("set-library").shrink())
-                .child(Button::new(format!("{} Open", g::FOLDER_OPEN)).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut App, tx: &mut Tx| { let _ = tx.open_path(&s.root); }).build(k).key("open-root")),
-        ));
-    let inbox = s.root.join("inbox");
-    let body = body.child(field(
-        "Inbox",
-        &format!(
-            "PDFs saved in {} are added, read, and then moved out of it: the library keeps its copy in pdfs/, so nothing is stored twice. Point your browser's downloads for papers here, or drag files in.",
-            inbox.display()
-        ),
-        Button::new(format!("{} Open the inbox", g::FOLDER_OPEN))
-            .variant(ButtonVariant::Outline)
-            .control_size(ControlSize::Small)
-            .on_press(move |_: &mut App, tx: &mut Tx| {
-                let _ = std::fs::create_dir_all(&inbox);
-                let _ = tx.open_path(&inbox);
-            })
-            .build(k)
-            .key("open-inbox")
-            .self_start(),
-    ));
-    let body = body.child(field(
-        "Watch folder (optional)",
-        "Also take in PDFs from a folder of your own. Papyrus only copies from it and never deletes there, so it suits a folder like Downloads that holds other files too. Each file is taken in once; a PDF already in the library is skipped. Leave empty to turn it off.",
-        row()
-            .w_full()
-            .gap(8.0)
-            .items_center()
-            .child(TextInput::new(&s.settings_watch).placeholder("~/Downloads/papers").on_edit(|s: &mut App| &mut s.settings_watch).on_submit(|s: &mut App, _: &mut Tx| s.save_settings()).build(k).key("set-watch").shrink())
-            .child(
-                Button::new(format!("{} Choose…", g::FOLDER_OPEN))
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Small)
-                    .on_press(|_: &mut App, tx: &mut Tx| {
-                        let opts = rune::FileDialogOptions { title: "Folder to watch for new PDFs".into(), ..rune::FileDialogOptions::default() };
-                        tx.open_folder(opts, |s: &mut App, r, _: &mut Tx| {
-                            if let Ok(Some(dir)) = r {
-                                s.settings_watch = TextEdit::new(dir.display().to_string());
-                                s.save_settings();
-                            }
-                        });
-                    })
-                    .build(k)
-                    .key("choose-watch"),
-            ),
-    ));
+        .children(s.on_home_base().then(|| kept_files_field(s, k)))
+        .child(rune::el().w_full().h(1.0).fill(c.border_weak));
+    let body = if crate::phone::MOBILE { body } else { folder_fields(s, body, k) };
     let body = body.child(field(
         "Your library's access (optional)",
-        "For papers with no open-access copy. Paste your university library's proxy link (in its off-campus access help; EZproxy's ends in login?url=). A paper that needs its PDF then gets a button that opens it through your library. Save the PDF to the inbox, or drop it on the window, and it goes to its paper.",
+        if crate::phone::MOBILE {
+            "For papers with no open-access copy. Paste your university library's proxy link (in its off-campus access help; EZproxy's ends in login?url=). A paper that needs its PDF then gets a button that opens it through your library. Share the PDF to Papyrus from there and it goes to its paper."
+        } else {
+            "For papers with no open-access copy. Paste your university library's proxy link (in its off-campus access help; EZproxy's ends in login?url=). A paper that needs its PDF then gets a button that opens it through your library. Save the PDF to the inbox, or drop it on the window, and it goes to its paper."
+        },
         TextInput::new(&s.settings_proxy)
             .placeholder("https://login.ezproxy.yourlibrary.edu/login?url=")
             .on_edit(|s: &mut App| &mut s.settings_proxy)
@@ -249,8 +205,8 @@ pub fn settings(s: &App, k: &Kit) -> El {
             .gap(10.0)
             .child(
                 rune_kit::Checkbox::new(personal)
-                    .label("Include my notes, highlights, stars and reading status")
-                    .description("Leave this off to share papers and readings only.")
+                    .label(if s.compact.get() { "Include what is mine" } else { "Include my notes, highlights, stars and reading status" })
+                    .description(if s.compact.get() { "Notes, highlights, stars and reading status. Leave this off to share papers and readings only." } else { "Leave this off to share papers and readings only." })
                     .on_toggle(|s: &mut App| s.export_personal = !s.export_personal)
                     .build(k)
                     .key("export-personal"),
@@ -284,7 +240,70 @@ pub fn settings(s: &App, k: &Kit) -> El {
         Harness::Claude => "Papyrus reads papers with Claude Code, using your own Claude login.",
         Harness::Pi => "Papyrus reads papers with pi, using the models you have signed in to in pi.",
     };
-    page("Settings", intro, body, k)
+    page(s, "Settings", intro, body, k)
+}
+
+/// The library's folder, and those new PDFs are taken from: a computer's concern.
+fn folder_fields(s: &App, body: El, k: &Kit) -> El {
+    let field = |label: &str, hint: &str, input: El| field(label, hint, input, k);
+    let body = body
+        .child(field(
+            "Library folder",
+            &format!(
+                "Now open: {}. PDFs go in pdfs/, new ones can be dropped in inbox/, one Markdown note per paper in notes/ (open the folder as an Obsidian vault), the extracted full text in text/, and the index in .papyrus/. A new folder takes effect after a restart. Settings are kept in {}.",
+                s.root.display(),
+                papyrus_core::config_path().display()
+            ),
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(TextInput::new(&s.settings_library).placeholder("~/Papyrus").on_edit(|s: &mut App| &mut s.settings_library).on_submit(|s: &mut App, _: &mut Tx| s.save_settings()).build(k).key("set-library").shrink())
+                .child(Button::new(format!("{} Open", g::FOLDER_OPEN)).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut App, tx: &mut Tx| { let _ = tx.open_path(&s.root); }).build(k).key("open-root")),
+        ));
+    let inbox = s.root.join("inbox");
+    let body = body.child(field(
+        "Inbox",
+        &format!(
+            "PDFs saved in {} are added, read, and then moved out of it: the library keeps its copy in pdfs/, so nothing is stored twice. Point your browser's downloads for papers here, or drag files in.",
+            inbox.display()
+        ),
+        Button::new(format!("{} Open the inbox", g::FOLDER_OPEN))
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(move |_: &mut App, tx: &mut Tx| {
+                let _ = std::fs::create_dir_all(&inbox);
+                let _ = tx.open_path(&inbox);
+            })
+            .build(k)
+            .key("open-inbox")
+            .self_start(),
+    ));
+    body.child(field(
+        "Watch folder (optional)",
+        "Also take in PDFs from a folder of your own. Papyrus only copies from it and never deletes there, so it suits a folder like Downloads that holds other files too. Each file is taken in once; a PDF already in the library is skipped. Leave empty to turn it off.",
+        row()
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .child(TextInput::new(&s.settings_watch).placeholder("~/Downloads/papers").on_edit(|s: &mut App| &mut s.settings_watch).on_submit(|s: &mut App, _: &mut Tx| s.save_settings()).build(k).key("set-watch").shrink())
+            .child(
+                Button::new(format!("{} Choose…", g::FOLDER_OPEN))
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(|_: &mut App, tx: &mut Tx| {
+                        let opts = rune::FileDialogOptions { title: "Folder to watch for new PDFs".into(), ..rune::FileDialogOptions::default() };
+                        tx.open_folder(opts, |s: &mut App, r, _: &mut Tx| {
+                            if let Ok(Some(dir)) = r {
+                                s.settings_watch = TextEdit::new(dir.display().to_string());
+                                s.save_settings();
+                            }
+                        });
+                    })
+                    .build(k)
+                    .key("choose-watch"),
+            ),
+    ))
 }
 
 /// A setting: its name, its control, and what it does.
@@ -296,12 +315,16 @@ fn field(label: &str, hint: &str, input: El, k: &Kit) -> El {
 fn home_base_field(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let input = TextInput::new(&s.settings_home).placeholder("none: this library stands alone").on_edit(|s: &mut App| &mut s.settings_home).on_submit(|s: &mut App, _: &mut Tx| s.save_home_base()).build(k).key("set-home");
-    let el = field(
-        "Home base (optional)",
-        "An always-on computer that holds the library and reads the papers, running `papyrus-cli serve`. Enter its Tailscale name. This device then keeps a copy that syncs with it: papers you add are read there, and your edits go there, waiting here while it can't be reached. The first time, this library's papers are added to the home base's. Leave empty to read papers on this device.",
-        input,
-        k,
-    );
+    let el = if crate::phone::MOBILE {
+        field("Home base", "The Tailscale name of the computer that holds the library and reads the papers, running `papyrus-cli serve`. This device keeps a copy that syncs with it.", input, k)
+    } else {
+        field(
+            "Home base (optional)",
+            "An always-on computer that holds the library and reads the papers, running `papyrus-cli serve`. Enter its Tailscale name. This device then keeps a copy that syncs with it: papers you add are read there, and your edits go there, waiting here while it can't be reached. The first time, this library's papers are added to the home base's. Leave empty to read papers on this device.",
+            input,
+            k,
+        )
+    };
     if !s.on_home_base() {
         return el;
     }
@@ -318,6 +341,19 @@ fn home_base_field(s: &App, k: &Kit) -> El {
         None => row().gap(8.0).items_center().child(Spinner::new().build(k)).child(text("Connecting…").font(k.ty.small).color(c.text_muted)),
     };
     el.child(status.key("home-status"))
+}
+
+/// Whether this device keeps every PDF and figure the home base has.
+fn kept_files_field(s: &App, k: &Kit) -> El {
+    rune_kit::Checkbox::new(s.snap.config.keeps_all_files())
+        .label("Keep every PDF and figure on this device")
+        .description("When off, those of papers you are reading, have starred or added lately are kept, and the rest come from the home base when you open them. Readings, notes and texts are always here.")
+        .on_toggle(|s: &mut App| {
+            s.snap.config.keep_files = if s.snap.config.keeps_all_files() { "some" } else { "all" }.into();
+            s.save_settings();
+        })
+        .build(k)
+        .key("keep-files")
 }
 
 /// What reads papers on this device, when no home base does.
@@ -589,7 +625,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         let words = topic.map(|f| crate::theme::terms(&f.query)).unwrap_or_default();
         body = body.child(crate::theme::mark(card, &words, k).key(format!("item-{iid}")));
     }
-    page("New papers", "Recent papers on the topics you follow. Add what's worth reading.", body, k)
+    page(s, "New papers", "Recent papers on the topics you follow. Add what's worth reading.", body, k)
 }
 
 /// The latest comparison.
@@ -601,13 +637,13 @@ pub fn compare(s: &App, k: &Kit) -> El {
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Regular)
                 .on_press(|s: &mut App| {
-                    s.page = Page::Library;
+                    s.go(Page::Library);
                     s.compare_mode = true;
                 })
                 .build(k)
                 .self_start(),
         );
-        return page("Compare", "Papers side by side: designs, data, results, where they agree and disagree.", body, k);
+        return page(s, "Compare", "Papers side by side: designs, data, results, where they agree and disagree.", body, k);
     };
     let mut chips = row().w_full().gap(6.0).flex_wrap().items_center();
     for id in &run.ids {
@@ -655,7 +691,7 @@ pub fn compare(s: &App, k: &Kit) -> El {
                 .child(markdown(&wikilinks_short(md, s), k).key("compare-md"));
         }
     }
-    page("Compare", "Papers side by side: designs, data, results, where they agree and disagree.", body, k)
+    page(s, "Compare", "Papers side by side: designs, data, results, where they agree and disagree.", body, k)
 }
 
 /// "2026-12-15" → "15 Dec 2026" (the year only when it isn't this one).
@@ -681,7 +717,7 @@ pub fn queue(s: &App, k: &Kit) -> El {
     let link = |id: i64, font| {
         text(title(id)).font(font).color(c.text_base).truncate().shrink().min_w(0.0).cursor(rune::Cursor::Pointer).on_press(move |s: &mut App| {
             s.set_filter(Filter::All);
-            s.select(id);
+            s.open_paper_from(id, Page::Queue);
         })
     };
     let heading = |label: String| text(label).font(k.ty.small_medium).color(c.text_faint);
@@ -760,7 +796,7 @@ pub fn queue(s: &App, k: &Kit) -> El {
         for (i, &id) in q.waiting.iter().enumerate() {
             let mut r = row()
                 .w_full()
-                .h(34.0)
+                .h(if k.touch_controls() { 48.0 } else { 34.0 })
                 .gap(10.0)
                 .px(10.0)
                 .items_center()
@@ -835,5 +871,5 @@ pub fn queue(s: &App, k: &Kit) -> El {
         body = body.child(text("Nothing to read. Papers you add or ask to have read wait here, and are read one at a time.").font(k.ty.ui).color(c.text_muted).wrap());
     }
     let subtitle = format!("Papers are read one at a time by {}{}.", s.describe_reader(), if s.on_home_base() { "" } else { "; change that in Settings" });
-    page("Reading queue", &subtitle, body, k)
+    page(s, "Reading queue", &subtitle, body, k)
 }

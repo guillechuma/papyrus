@@ -37,6 +37,7 @@ impl App {
             let at = ids.iter().position(|x| *x == id).unwrap_or(0);
             self.selected = ids.get(at + 1).or(at.checked_sub(1).and_then(|i| ids.get(i))).copied();
             self.reading = false;
+            self.paper_open = false;
             self.load_notes();
         }
         if matches!(what, Undoable::FeedItem(id) if self.feed_at == Some(id)) {

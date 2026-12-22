@@ -135,6 +135,28 @@ papers on the device again; its copy stays.
 other commands go through it too: `add`, `import`, `read`, `retry`, `reread`, `mark`, `feed`,
 `ask` and `compare`.
 
+## iPhone and iPad
+
+The same app runs on iOS, from the same crate (`apps/desktop`), as a home base's device: it reads
+nothing itself, and asks for the home base's address the first time it opens.
+
+```sh
+scripts/ios.sh                  # build it and open it in the booted simulator
+scripts/ios.sh --device --sign "Apple Development: …" --provisioning-profile FILE
+```
+
+A real iPhone or iPad needs your own signing identity and provisioning profile, for the bundle id
+in `PAPYRUS_BUNDLE_ID` (`app.papyrus.reader` by default), and the Tailscale app, connected.
+
+An iPhone, and an iPad held upright, show one screen at a time; an iPad on its side shows the
+desktop's three panes. Share a PDF to Papyrus from another app to add it. iOS stops apps in the
+background, so it syncs while it is open and as soon as you return to it.
+
+Every reading, note and text is kept on the device. PDFs and figures are kept for papers you are
+reading, have starred, or added to read in the last 30 days; the rest come from the home base when
+you open them, and those opened longest ago are let go past 1 GB. **Keep every PDF and figure on
+this device** in Settings keeps them all (`keep_files` in the settings file: `all` or `some`).
+
 ## Library on disk
 
 Settings live in `~/.config/papyrus/config.json` (`$XDG_CONFIG_HOME` respected,

@@ -7,6 +7,7 @@ use crate::undo::Undoable;
 use crate::worker::Cmd;
 use papyrus_core::model::relation_label;
 use papyrus_core::{EFFORTS, Harness, MODELS, Paper, ReadState, Status, note};
+use crate::phone::MOBILE;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, SegmentedControl, Spinner, TextArea, TextInput};
 
@@ -190,7 +191,7 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
 /// A small text button in the muted ink.
 fn link_btn(label: &str, k: &Kit) -> El {
     row()
-        .h(22.0)
+        .h(if k.touch_controls() { 40.0 } else { 22.0 })
         .px(6.0)
         .radius(k.radius.sm)
         .items_center()
@@ -246,8 +247,8 @@ fn reading_control(p: &Paper, k: &Kit) -> El {
     for (i, st) in ReadState::MARKED.into_iter().enumerate() {
         let on = p.read_state == st;
         let mut seg = row()
-            .h(28.0)
-            .px(10.0)
+            .h(if k.touch_controls() { 40.0 } else { 28.0 })
+            .px(if k.touch_controls() { 13.0 } else { 10.0 })
             .gap(6.0)
             .items_center()
             .fill(if on { c.layer_03 } else { rune::Color::TRANSPARENT })
@@ -289,18 +290,17 @@ fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
     panel = panel
         .child(row().w_full().gap(10.0).items_center().child(text("Model").font(k.ty.small).color(c.text_muted).w(60.0)).child(model_pick))
         .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .items_center()
-                .child(text("Thinking").font(k.ty.small).color(c.text_muted).w(60.0))
-                .child(
-                    SegmentedControl::new(&["Low", "Medium", "High", "XHigh", "Max"], EFFORTS.iter().position(|e| *e == s.reread_effort))
-                        .fit()
-                        .on_pick(|s: &mut App, i, _: &mut Tx| s.reread_effort = EFFORTS[i.min(4)].into())
-                        .build(k)
-                        .key("reread-effort"),
-                ),
+            {
+                let pick = SegmentedControl::new(&["Low", "Medium", "High", "XHigh", "Max"], EFFORTS.iter().position(|e| *e == s.reread_effort))
+                    .on_pick(|s: &mut App, i, _: &mut Tx| s.reread_effort = EFFORTS[i.min(4)].into());
+                let label = text("Thinking").font(k.ty.small).color(c.text_muted);
+                // Five levels need a phone's whole width.
+                if s.compact.get() {
+                    col().w_full().gap(6.0).child(label).child(pick.width(None).build(k).key("reread-effort"))
+                } else {
+                    row().w_full().gap(10.0).items_center().child(label.w(60.0)).child(pick.fit().build(k).key("reread-effort"))
+                }
+            },
         );
     let id = p.id;
     panel = panel.child(
@@ -353,7 +353,7 @@ fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
 }
 
 /// What you do with a paper: star it, open its PDF, and the rest in one menu.
-fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
+pub fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     let id = p.id;
     let starred = p.starred;
     let mut r = row().gap(4.0).items_center();
@@ -363,13 +363,19 @@ fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
             .key("star-btn"),
     );
     let reading = s.reading;
-    r = r.child(
-        gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave focus mode (Esc)" } else { "Focus mode: this paper alone, nothing around it (F)" }, k)
-            .on_press(move |s: &mut App| s.set_reading(!reading))
-            .key("reading-btn"),
-    );
+    if !s.compact.get() {
+        r = r.child(
+            gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave focus mode (Esc)" } else { "Focus mode: this paper alone, nothing around it (F)" }, k)
+                .on_press(move |s: &mut App| s.set_reading(!reading))
+                .key("reading-btn"),
+        );
+    }
     if let Some(pdf) = p.pdf.as_ref().map(|rel| s.root.join(rel)) {
-        r = r.child(gbtn(g::EXTERNAL, "Open the PDF in another app", k).on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_path(&pdf); }).key("open-pdf"));
+        if MOBILE {
+            r = r.child(gbtn(g::SHARE, "Share the PDF", k).on_press(move |s: &mut App, tx: &mut Tx| s.share_pdf(id, tx)).key("share-pdf"));
+        } else {
+            r = r.child(gbtn(g::EXTERNAL, "Open the PDF in another app", k).on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_path(&pdf); }).key("open-pdf"));
+        }
     }
     let note_path = s.root.join("notes").join(format!("{}.md", p.key));
     let text_path = s.root.join("text").join(format!("{}.md", p.key));
@@ -413,13 +419,15 @@ fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
                 s.more_open = false;
                 s.export(Some(vec![id]), &key, tx);
             }
-        }))
-        .separator()
-        .item(rune_kit::MenuItem::new("Open the Markdown note").on_select_tx(move |s: &mut App, tx: &mut Tx| {
+        }));
+    // A phone's files are inside the app, where no other app opens them.
+    if !MOBILE {
+        menu = menu.separator().item(rune_kit::MenuItem::new("Open the Markdown note").on_select_tx(move |s: &mut App, tx: &mut Tx| {
             s.more_open = false;
             let _ = tx.open_path(&note_path);
         }));
-    if text_path.exists() {
+    }
+    if !MOBILE && text_path.exists() {
         menu = menu.item(rune_kit::MenuItem::new("Open the extracted text").on_select_tx(move |s: &mut App, tx: &mut Tx| {
             s.more_open = false;
             let _ = tx.open_path(&text_path);
@@ -496,7 +504,7 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
             } else if p.doi.is_some() || p.url.is_some() {
                 "Papyrus fetches an open-access PDF first."
             } else {
-                "It has no PDF yet: drop one on this window, or choose it."
+                if k.touch_controls() { "It has no PDF yet: choose it." } else { "It has no PDF yet: drop one on this window, or choose it." }
             };
             let mut buttons = row().w_full().gap(8.0).flex_wrap().items_center().child(
                 Button::new(format!("{}  Read with {}", g::BULB, s.reader()))
@@ -559,7 +567,11 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                 .fill(c.layer_01)
                 .border(1.0, c.border_weak)
                 .child(row().gap(8.0).items_center().child(icon(g::PDF, 13.0, c.warning.icon, k)).child(text("Papyrus needs the PDF").font(k.ty.ui_medium).color(c.text_strong)))
-                .child(text(format!("No open-access copy was found. Download the PDF from the publisher (or through your library), then drop it anywhere on this window, choose it, or save it to the inbox: it finds its paper by DOI and {} reads it right away.", s.reader())).font(k.ty.ui).color(c.text_muted).wrap())
+                .child(text(if k.touch_controls() {
+                    format!("No open-access copy was found. Download the PDF from the publisher (or through your library), then choose it here or share it to Papyrus: it finds its paper by DOI and {} reads it right away.", s.reader())
+                } else {
+                    format!("No open-access copy was found. Download the PDF from the publisher (or through your library), then drop it anywhere on this window, choose it, or save it to the inbox: it finds its paper by DOI and {} reads it right away.", s.reader())
+                }).font(k.ty.ui).color(c.text_muted).wrap())
                 .child(buttons);
             if !tried.is_empty() {
                 let line = tried.iter().map(|(src, why)| format!("{src}: {why}")).collect::<Vec<_>>().join("   ");
@@ -663,7 +675,8 @@ fn header(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
             kicker = kicker.child(text(sm.field.clone()).font(k.ty.small).color(c.text_faint).truncate().shrink());
         }
     }
-    let title = text(p.display_title().to_owned()).font(style(k.ty.body_medium, 23.0, 680.0)).color(c.text_strong).wrap().selectable(true).key("paper-title");
+    let compact = s.compact.get();
+    let title = text(p.display_title().to_owned()).font(style(k.ty.body_medium, if compact { 20.0 } else { 23.0 }, 680.0)).color(c.text_strong).wrap().selectable(true).key("paper-title");
     let mut byline = col().gap(5.0);
     if !p.authors.is_empty() {
         byline = byline.child(text(p.authors.join(", ")).font(k.ty.ui).color(c.text_muted).wrap().max_lines(2).selectable(true));
@@ -675,7 +688,10 @@ fn header(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(y) = p.year {
         source.push_str(&if source.is_empty() { y.to_string() } else { format!(", {y}") });
     }
-    let mut meta_row = row().gap(14.0).items_center();
+    let mut meta_row = row().gap(if compact { 10.0 } else { 14.0 }).items_center();
+    if compact {
+        meta_row = meta_row.w_full().flex_wrap();
+    }
     if !source.is_empty() {
         meta_row = meta_row.child(text(source).font(k.ty.small).color(c.text_faint).truncate().shrink());
     }
@@ -687,7 +703,8 @@ fn header(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut out = col()
         .w_full()
         .gap(14.0)
-        .child(row().w_full().items_center().gap(8.0).child(kicker).child(el_spacer()).child(actions(s, p, k, layer)))
+        // On a phone the actions are in the bar above.
+        .child(if compact { kicker } else { row().w_full().items_center().gap(8.0).child(kicker).child(el_spacer()).child(actions(s, p, k, layer)) })
         .child(col().w_full().gap(10.0).child(title).child(byline))
         .child(filing_row(s, p, k));
     if s.collection_menu {
@@ -720,7 +737,38 @@ fn header(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     out
 }
 
+/// The tabs on a phone or tablet: too many to share its width, so they scroll sideways.
+fn tab_strip(s: &App, k: &Kit) -> El {
+    let c = &k.c;
+    let mut r = row().gap(4.0).items_center();
+    for (i, label) in Tab::LABELS.iter().enumerate() {
+        let on = i == s.tab.index();
+        r = r.child(
+            row()
+                .h(44.0)
+                .px(10.0)
+                .items_center()
+                .border_sides([0.0, 0.0, 2.0, 0.0], if on { c.text_accent } else { rune::Color::TRANSPARENT })
+                .role("tab")
+                .checked(on)
+                .label(*label)
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    s.save_notes();
+                    s.tab = Tab::ALL[i];
+                    tx.scroll_into_view(format!("tab-{i}"));
+                })
+                .child(text(*label).font(k.ty.ui_medium).color(if on { c.text_strong } else { c.text_muted }))
+                .key(format!("tab-{i}")),
+        );
+    }
+    row().key("tabs").w_full().scroll_x().role("tablist").border_sides([0.0, 0.0, 1.0, 0.0], c.border_weak).child(r)
+}
+
 fn tabs(s: &App, k: &Kit) -> El {
+    // A tablet's paper pane is as narrow, beside the list.
+    if s.compact.get() || MOBILE {
+        return tab_strip(s, k);
+    }
     SegmentedControl::new(&Tab::LABELS, Some(s.tab.index()))
         .as_tabs()
         // Seven tabs: each as wide as its label, sharing the width.
@@ -1017,8 +1065,10 @@ fn figures_tab(s: &App, p: &Paper, k: &Kit) -> El {
             .child(text(format!("p. {page}")).font(k.ty.small).color(c.text_accent).role("link").help("Open the PDF at this page").on_press(move |s: &mut App| s.show_page(page.saturating_sub(1))))
             .child(el_spacer())
             .child(gbtn(g::ZOOM_IN, "Enlarge it (z)", k).on_press(move |s: &mut App| s.open_figure(i)))
-            .child(gbtn(g::EXTERNAL, "Open the image in another app", k).on_press(move |_: &mut App, tx: &mut Tx| {
-                let _ = tx.open_path(&path);
+            .children((!MOBILE).then(|| {
+                gbtn(g::EXTERNAL, "Open the image in another app", k).on_press(move |_: &mut App, tx: &mut Tx| {
+                    let _ = tx.open_path(&path);
+                })
             }));
         // Shown at most at its own size (rendered at 200 dpi: half that in points).
         let image = rune::el()
@@ -1115,52 +1165,80 @@ fn pdf_pane(s: &App, p: &Paper, k: &Kit) -> El {
     if p.pdf.is_none() {
         return col().grow(1.0).center().gap(8.0).child(text(g::PDF).font(style(k.ty.ui, 30.0, 400.0)).color(k.c.text_faint)).child(text("No PDF for this paper").font(k.ty.ui).color(k.c.text_muted));
     }
+    if !s.root.join(p.pdf.as_deref().unwrap_or_default()).is_file() && s.on_home_base() {
+        let id = p.id;
+        let say = |t: String| text(t).font(k.ty.ui).color(k.c.text_muted).wrap().align(rune::Align::Center);
+        let pane = col().w_full().grow(1.0).center().gap(12.0).px(24.0);
+        return match s.files_failed.get(&id) {
+            None => pane.child(Spinner::new().build(k)).child(say("Getting the PDF from the home base…".into())),
+            Some(why) => pane.child(say(format!("The PDF is on the home base, which didn't send it: {why}"))).child(
+                Button::new(format!("{}  Try again", g::REFRESH)).variant(ButtonVariant::Outline).control_size(ControlSize::Regular).on_press(move |s: &mut App| s.fetch_files(id)).build(k).key("fetch-again"),
+            ),
+        };
+    }
     let theme = reader_rune_view::PdfViewTheme::for_appearance(k.dark);
     reader_rune_view::view(s, |s: &App| &s.pdf, |s: &mut App| &mut s.pdf).key("pdf-view").theme(&theme).build().grow(1.0).min_h(0.0)
+}
+
+fn highlight_button(k: &Kit) -> El {
+    Button::new(format!("{} Highlight", g::BRUSH))
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .help("Keep the selected passage (H)")
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            if s.capture_highlight() {
+                tx.focus("highlight-note", false);
+            }
+        })
+        .build(k)
+        .key("highlight-btn")
+}
+
+/// The PDF's bar: the tabs, its highlights, and the button that keeps a passage.
+fn pdf_bar(s: &App, p: &Paper, k: &Kit) -> El {
+    let mut bar = row()
+        .w_full()
+        .px(20.0)
+        .py(10.0)
+        .gap(12.0)
+        .items_center()
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+        .child(tabs(s, k));
+    if p.pdf.is_some() {
+        let n = s.snap.highlights.get(&p.id).map_or(0, Vec::len);
+        bar = bar.child(el_spacer());
+        if n > 0 {
+            bar = bar.child(text(format!("{n} highlight{}", if n == 1 { "" } else { "s" })).font(k.ty.small).color(k.c.text_muted).role("link").help("See them on the Notes tab").on_press(|s: &mut App| s.tab = Tab::Notes));
+        }
+        bar = bar.child(highlight_button(k));
+    }
+    if p.pdf.is_none() {
+        bar = bar.child(el_spacer());
+    }
+    let reading = s.reading;
+    bar = bar.child(
+        gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave focus mode (Esc)" } else { "Focus mode: this paper alone, nothing around it (F)" }, k)
+            .on_press(move |s: &mut App| s.set_reading(!reading))
+            .key("reading-btn-pdf"),
+    );
+    bar
+}
+
+/// On a phone: the tabs, and once a passage is selected, a row to keep it.
+fn phone_pdf_bar(s: &App, k: &Kit) -> El {
+    let picked = s.highlight_draft.is_none() && s.pdf.selected_text().is_some_and(|t| !t.trim().is_empty());
+    col().w_full().child(tabs(s, k)).children(picked.then(|| {
+        row().w_full().px(14.0).py(4.0).items_center().fill(k.c.layer_01).child(text("Keep this passage?").font(k.ty.ui).color(k.c.text_muted)).child(el_spacer()).child(highlight_button(k))
+    }))
 }
 
 pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let Some(p) = s.selected_paper() else {
         return welcome(s, k);
     };
+    let compact = s.compact.get();
     if s.tab == Tab::Pdf {
-        let mut bar = row()
-            .w_full()
-            .px(20.0)
-            .py(10.0)
-            .gap(12.0)
-            .items_center()
-            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-            .child(tabs(s, k));
-        if p.pdf.is_some() {
-            let n = s.snap.highlights.get(&p.id).map_or(0, Vec::len);
-            bar = bar.child(el_spacer());
-            if n > 0 {
-                bar = bar.child(text(format!("{n} highlight{}", if n == 1 { "" } else { "s" })).font(k.ty.small).color(k.c.text_muted).role("link").help("See them on the Notes tab").on_press(|s: &mut App| s.tab = Tab::Notes));
-            }
-            bar = bar.child(
-                Button::new(format!("{} Highlight", g::BRUSH))
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Small)
-                    .help("Keep the selected passage (H)")
-                    .on_press(|s: &mut App, tx: &mut Tx| {
-                        if s.capture_highlight() {
-                            tx.focus("highlight-note", false);
-                        }
-                    })
-                    .build(k)
-                    .key("highlight-btn"),
-            );
-        }
-        if p.pdf.is_none() {
-            bar = bar.child(el_spacer());
-        }
-        let reading = s.reading;
-        bar = bar.child(
-            gbtn(if reading { g::COMPRESS } else { g::EXPAND }, if reading { "Leave focus mode (Esc)" } else { "Focus mode: this paper alone, nothing around it (F)" }, k)
-                .on_press(move |s: &mut App| s.set_reading(!reading))
-                .key("reading-btn-pdf"),
-        );
+        let bar = if compact { phone_pdf_bar(s, k) } else { pdf_bar(s, p, k) };
         let mut pane = col().key("detail").grow(1.0).shrink().h_full().min_h(0.0).child(bar);
         if let Some(d) = s.highlight_draft.as_ref().filter(|d| d.paper == p.id) {
             pane = pane.child(
@@ -1198,8 +1276,8 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let content = col()
         .w_full()
         .max_w(780.0)
-        .px(36.0)
-        .pt(26.0)
+        .px(if compact { 18.0 } else { 36.0 })
+        .pt(if compact { 16.0 } else { 26.0 })
         .pb(56.0)
         .gap(20.0)
         .child(header(s, p, k, layer));

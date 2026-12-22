@@ -9,15 +9,24 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 pub const WIDTH: f32 = 390.0;
 
 fn add_bar(s: &App, k: &Kit) -> El {
+    let submit = |s: &mut App, tx: &mut Tx| {
+        s.submit_add();
+        // On a phone the box goes away, and the keyboard with it.
+        if s.compact.get() {
+            tx.blur();
+        }
+    };
     let input = TextInput::new(&s.add)
         .placeholder("DOI, arXiv id or link")
+        .input_mode(rune::InputMode::Url)
+        .autocorrect(false)
         .on_edit(|s: &mut App| &mut s.add)
-        .on_submit(|s: &mut App, _: &mut Tx| s.submit_add())
+        .on_submit(submit)
         .build(k)
         .key("add-input")
         .grow(1.0)
         .shrink();
-    let add = Button::new("Add").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(|s: &mut App| s.submit_add()).build(k).key("add-btn");
+    let add = Button::new("Add").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(submit).build(k).key("add-btn");
     let open = Button::new(g::PDF)
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Regular)
@@ -47,7 +56,8 @@ fn search_bar(s: &App, k: &Kit) -> El {
 }
 
 fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
-    let selected = s.selected == Some(p.id);
+    // On a phone the list and the paper never show together.
+    let selected = s.selected == Some(p.id) && !s.compact.get();
     let c = &k.c;
     let id = p.id;
     let picking = s.compare_mode;
@@ -99,7 +109,7 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
                 return;
             }
             s.save_notes();
-            s.select(id);
+            s.open_paper(id);
         })
         .child(top)
         .child(text(citation(p)).font(k.ty.small).color(c.text_muted).truncate())
@@ -108,6 +118,10 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
 }
 
 fn empty(s: &App, k: &Kit) -> El {
+    if s.snap.papers.is_empty() && s.compact.get() {
+        let hint = format!("Paste a DOI, an arXiv id or a link above, choose PDFs, or share a PDF to Papyrus from another app. {} reads each one and its digest shows up here.", s.reader());
+        return col().w_full().px(12.0).py(24.0).gap(8.0).child(text("Start your library").font(k.ty.ui_medium).color(k.c.text_base)).child(text(hint).font(k.ty.ui).color(k.c.text_muted).wrap());
+    }
     if s.snap.papers.is_empty() {
         // The detail pane explains how to start; don't say it twice.
         return text("No papers yet").font(k.ty.small).color(k.c.text_faint).px(12.0).py(10.0);
@@ -143,7 +157,7 @@ pub fn list(s: &App, k: &Kit) -> El {
         .gap(4.0)
         .items_center()
         .px(6.0)
-        .py(2.0)
+        .h(if k.touch_controls() { 44.0 } else { 21.0 })
         .radius(4.0)
         .hover_fill(c.layer_01)
         .child(text(label).font(k.ty.small).color(c.text_faint))
@@ -156,8 +170,9 @@ pub fn list(s: &App, k: &Kit) -> El {
         .w_full()
         .items_center()
         .gap(8.0)
-        .child(text(s.filter_title()).font(style(k.ty.ui_medium, 15.0, 650.0)).color(c.text_base).truncate().shrink())
-        .child(text(papers.len().to_string()).font(k.ty.small).color(c.text_faint))
+        // On a phone the bar above names the list.
+        .children((!s.compact.get()).then(|| text(s.filter_title()).font(style(k.ty.ui_medium, 15.0, 650.0)).color(c.text_base).truncate().shrink()))
+        .child(text(if s.compact.get() { format!("{} paper{}", papers.len(), if papers.len() == 1 { "" } else { "s" }) } else { papers.len().to_string() }).font(k.ty.small).color(c.text_faint))
         .child(el_spacer())
         .child(if s.hits.is_some() { text("by relevance").font(k.ty.small).color(c.text_faint) } else if papers.len() < 2 { rune::el() } else { sort });
     let heading = if s.snap.papers.len() >= 2 {
@@ -207,13 +222,13 @@ pub fn list(s: &App, k: &Kit) -> El {
         heading
     };
     let rows: El = if papers.is_empty() { empty(s, k) } else { papers.iter().fold(col().w_full().gap(2.0), |acc, p| acc.child(paper_row(s, p, k))) };
-    let mut pane = col()
-        .key("list-pane")
-        .w(WIDTH)
-        .h_full()
-        .min_h(0.0)
-        .border_sides([0.0, 1.0, 0.0, 0.0], c.border_weak)
-        .child(col().w_full().px(14.0).pt(14.0).pb(10.0).gap(10.0).child(add_bar(s, k)).child(search_bar(s, k)).child(heading))
+    let compact = s.compact.get();
+    let pane = col().key("list-pane").h_full().min_h(0.0);
+    // A phone's list fills it, and adding is behind the bar's + once there are papers.
+    let pane = if compact { pane.w_full() } else { pane.w(WIDTH).border_sides([0.0, 1.0, 0.0, 0.0], c.border_weak) };
+    let adding = !compact || s.add_open || s.snap.papers.is_empty();
+    let mut pane = pane
+        .child(col().w_full().px(14.0).pt(14.0).pb(10.0).gap(10.0).children(adding.then(|| add_bar(s, k))).child(search_bar(s, k)).child(heading))
         .child(col().key("paper-list").w_full().grow(1.0).min_h(0.0).px(8.0).pb(12.0).scroll(ScrollSpec::default()).child(rows));
     if s.compare_mode {
         pane = pane.child(compare_bar(s, k));

@@ -8,12 +8,15 @@ use rune::{El, TextEdit, Tx};
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection};
 use rune_kit::{Kit, TextInput};
 
-const ROW: f32 = 30.0;
+/// A row's height: a finger needs more than a pointer.
+fn row_height(k: &Kit) -> f32 {
+    if k.touch_controls() { 44.0 } else { 30.0 }
+}
 /// The most used tags; the rest are one click away on the Tags page.
 const TAGS_SHOWN: usize = 8;
 
 fn nav(label: &str, glyph: &str, count: Option<usize>, selected: bool, k: &Kit) -> SidebarRow {
-    let mut r = SidebarRow::new(label).avatar(icon(glyph, 12.0, if selected { k.c.text_accent } else { k.c.icon_muted }, k)).height(ROW).selected(selected);
+    let mut r = SidebarRow::new(label).avatar(icon(glyph, 12.0, if selected { k.c.text_accent } else { k.c.icon_muted }, k)).height(row_height(k)).selected(selected);
     if let Some(n) = count {
         r = r.detail(n.to_string());
     }
@@ -47,9 +50,9 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         .header(nav("Starred", g::STAR, Some(starred), lib && s.filter == Filter::Starred, k).on_select(|s: &mut App, _| s.set_filter(Filter::Starred)).build(k).key("nav-starred"))
         .header(
             nav("Ask the library", g::COMMENTS, None, s.page == Page::Ask, k)
-                .detail(crate::keys::shown("⌘K"))
+                .detail(if k.touch_controls() { String::new() } else { crate::keys::shown("⌘K") })
                 .on_select(|s: &mut App, tx: &mut Tx| {
-                    s.page = Page::Ask;
+                    s.go(Page::Ask);
                     tx.focus("ask-input", false);
                 })
                 .build(k)
@@ -61,14 +64,14 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
             if unseen > 0 {
                 r = r.detail(unseen.to_string());
             }
-            r.on_select(|s: &mut App, _| s.page = Page::Feed).build(k).key("nav-feed")
+            r.on_select(|s: &mut App, _| s.go(Page::Feed)).build(k).key("nav-feed")
         });
 
     // Papers that need you show up only while there are some.
     if busy > 0 || s.page == Page::Queue {
         sb = sb.header(
             nav("Reading queue", g::QUEUE, Some(busy), s.page == Page::Queue, k)
-                .on_select(|s: &mut App, _| s.page = Page::Queue)
+                .on_select(|s: &mut App, _| s.go(Page::Queue))
                 .build(k)
                 .key("nav-progress"),
         );
@@ -152,9 +155,9 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         tag_rows.push(
             SidebarRow::new(format!("All {} tags", s.snap.tags.len()))
                 .avatar(icon(g::ELLIPSIS, 12.0, k.c.icon_faint, k))
-                .height(ROW)
+                .height(row_height(k))
                 .selected(s.page == Page::Tags)
-                .on_select(|s: &mut App, _| s.page = Page::Tags)
+                .on_select(|s: &mut App, _| s.go(Page::Tags))
                 .build(k)
                 .key("all-tags"),
         );
@@ -162,12 +165,12 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
     if s.snap.tags.is_empty() {
         tag_rows.push(rune::text("Tags appear as papers are read").font(k.ty.small).color(k.c.text_faint).px(10.0).py(4.0));
     }
-    let manage = gbtn(g::PENCIL, "Manage tags", k).on_press(|s: &mut App| s.page = Page::Tags).key("manage-tags");
+    let manage = gbtn(g::PENCIL, "Manage tags", k).on_press(|s: &mut App| s.go(Page::Tags)).key("manage-tags");
     sb = sb.section(SidebarSection::new("Tags").action(manage).rows(tag_rows));
 
     sb.footer(
         nav("Settings", g::COG, None, s.page == Page::Settings, k)
-            .on_select(|s: &mut App, _| s.page = Page::Settings)
+            .on_select(|s: &mut App, _| s.go(Page::Settings))
             .build(k)
             .key("nav-settings"),
     )

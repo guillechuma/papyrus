@@ -50,9 +50,21 @@ pub struct Config {
     /// The home base this device syncs with (its Tailscale name, `name:port` or a URL);
     /// empty when the library stands alone.
     pub home_base: String,
+    /// Which PDFs and figures a device keeps of its home base's: `all`, `some` (see
+    /// [`Library::fetch_paper`]), or empty for the usual: some on a phone, all elsewhere.
+    pub keep_files: String,
 }
 
 impl Config {
+    /// Whether this device keeps every PDF and figure its home base has.
+    pub fn keeps_all_files(&self) -> bool {
+        match self.keep_files.trim() {
+            "all" => true,
+            "some" => false,
+            _ => !cfg!(target_os = "ios"),
+        }
+    }
+
     /// A paper's DOI page through the library's proxy, when one is set.
     pub fn through_library(&self, doi: &str) -> Option<String> {
         let proxy = self.library_proxy.trim();
@@ -106,6 +118,7 @@ impl Default for Config {
             show_figures: false,
             library_proxy: String::new(),
             home_base: String::new(),
+            keep_files: String::new(),
         }
     }
 }
@@ -127,10 +140,13 @@ pub fn expand(p: &str) -> PathBuf {
 }
 
 /// Where settings live: `$PAPYRUS_CONFIG`, else `$XDG_CONFIG_HOME/papyrus/config.json`, else
-/// `~/.config/papyrus/config.json`.
+/// `~/.config/papyrus/config.json`. On iOS, in the app's own Application Support.
 pub fn config_path() -> PathBuf {
     if let Some(p) = std::env::var_os("PAPYRUS_CONFIG") {
         return PathBuf::from(p);
+    }
+    if cfg!(target_os = "ios") {
+        return home().join("Library/Application Support/papyrus/config.json");
     }
     let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".config"));
     base.join("papyrus").join("config.json")
@@ -146,7 +162,10 @@ impl Config {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = path.with_extension("json.tmp");
+        // A name of its own: on the first run several threads save the settings at once.
+        static SAVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("json.tmp{}-{n}", std::process::id()));
         std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
         std::fs::rename(tmp, &path)?;
         Ok(())
@@ -159,10 +178,15 @@ pub struct Library {
     pub config: Config,
 }
 
-/// The library folder: `$PAPYRUS_HOME`, else the one in the config, else `~/Papyrus`.
+/// The library folder: `$PAPYRUS_HOME`, else the one in the config, else `~/Papyrus`. An iOS
+/// app has one place for it, its Documents (whose path changes when the app is updated, so it
+/// is never kept in the config).
 pub fn default_root() -> PathBuf {
     if let Some(p) = std::env::var_os("PAPYRUS_HOME") {
         return PathBuf::from(p);
+    }
+    if cfg!(target_os = "ios") {
+        return home().join("Documents/Papyrus");
     }
     let c = Config::load();
     if !c.library.trim().is_empty() {

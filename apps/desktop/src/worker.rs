@@ -94,6 +94,11 @@ pub enum Cmd {
     LoadRefs(i64, bool),
     /// A paper's figures (found again with `true`).
     LoadFigures(i64, bool),
+    /// The person is opening a paper's PDF: fetch its files from the home base if they aren't
+    /// here, and count them as in use.
+    OpenFiles(i64),
+    /// Look for news from the home base now.
+    SyncNow,
     /// A small picture of a PDF page (zero-based), for a `[p. N]` preview.
     PagePreview(i64, usize),
     /// (paper, page, quote, comment)
@@ -139,6 +144,8 @@ pub enum Ev {
     Refs(i64, Result<Vec<Reference>, String>),
     Figures(i64, Result<Vec<Shown>, String>),
     PagePreview(i64, usize, Option<rune::Pixels>),
+    /// A paper's files came from the home base, or couldn't.
+    Files(i64, Result<(), String>),
     History(i64, Vec<SummaryVersion>),
     Compared(u64, Result<(String, PathBuf), String>),
     FeedsChecked(Result<usize, String>),
@@ -229,8 +236,8 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
             .expect("home thread");
     }
 
-    // Watch folder.
-    {
+    // Watch folder (a phone has none).
+    if !crate::phone::MOBILE {
         let home = home_tx.clone();
         let ev = ev_tx.clone();
         let wake = wake.clone();
@@ -319,6 +326,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                 };
                 // Papers left mid-way by an earlier run start again (a home base sees to its own).
                 if !lib.has_home_base()
+                    && !crate::phone::MOBILE
                     && let Ok(papers) = lib.db.papers()
                 {
                     for p in papers.iter().rev().filter(|p| p.status.busy()) {
@@ -333,7 +341,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                         Ok(c) => c,
                         Err(RecvTimeoutError::Timeout) => {
                             // Feeds are looked at every six hours while the app is open.
-                            let stale = !lib.has_home_base() && lib.db.feeds().unwrap_or_default().iter().any(|f| f.checked_at.is_none_or(|t| papyrus_core::db::now() - t > 6 * 3600));
+                            let stale = !lib.has_home_base() && !crate::phone::MOBILE && lib.db.feeds().unwrap_or_default().iter().any(|f| f.checked_at.is_none_or(|t| papyrus_core::db::now() - t > 6 * 3600));
                             if stale && !checking_feeds.load(Ordering::Relaxed) {
                                 spawn_feed_check(&lib.root, None, &checking_feeds, &ev_tx, &wake, false);
                             }
@@ -370,7 +378,10 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 let mut sent = 0;
                                 for i in inputs {
                                     match lib.send_input(&i) {
-                                        Ok(()) => sent += 1,
+                                        Ok(()) => {
+                                            sent += 1;
+                                            crate::phone::forget_handed_over(&i);
+                                        }
                                         Err(e) => send(Ev::Error(err(e))),
                                     }
                                 }
@@ -502,6 +513,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                             Cmd::SaveConfig(c) => {
                                 let was = lib.has_home_base();
                                 let moved = lib.config.home_base.trim() != c.home_base.trim();
+                                let wants_all = !lib.config.keeps_all_files() && c.keeps_all_files();
                                 lib.config = c;
                                 lib.save_config()?;
                                 match (was, lib.has_home_base()) {
@@ -525,7 +537,10 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                     (true, false) => lib.leave_home_base()?,
                                     _ => {}
                                 }
-                                if moved {
+                                if wants_all && lib.has_home_base() {
+                                    lib.fetch_everything()?;
+                                }
+                                if moved || wants_all {
                                     let _ = home_tx.send(());
                                 }
                                 true
@@ -559,6 +574,33 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                     let _ = ev.send(Ev::Figures(id, r));
                                     wake();
                                 });
+                                false
+                            }
+                            Cmd::OpenFiles(id) => {
+                                if lib.files_away(id)? {
+                                    let root = lib.root.clone();
+                                    let ev = ev_tx.clone();
+                                    let wake = wake.clone();
+                                    std::thread::spawn(move || {
+                                        let r = Library::open(root).and_then(|l| {
+                                            l.fetch_paper(id)?;
+                                            let p = l.db.paper(id)?;
+                                            anyhow::ensure!(p.pdf.is_none() || l.pdf_path(&p).is_some(), "it has no PDF for this paper");
+                                            Ok(())
+                                        });
+                                        let r = r.map_err(err);
+                                        let _ = ev.send(Ev::Files(id, r));
+                                        wake();
+                                    });
+                                } else if lib.pdf_path(&lib.db.paper(id)?).is_none() {
+                                    send(Ev::Files(id, Err("it has no PDF for this paper".into())));
+                                } else {
+                                    lib.opened(id)?;
+                                }
+                                false
+                            }
+                            Cmd::SyncNow => {
+                                let _ = home_tx.send(());
                                 false
                             }
                             Cmd::PagePreview(id, page) => {
@@ -766,6 +808,10 @@ pub struct Shown {
 pub fn load_figures(root: &std::path::Path, id: i64, again: bool) -> anyhow::Result<Vec<Shown>> {
     let lib = Library::open(root)?;
     let p = lib.db.paper(id)?;
+    // They may be on the home base, with the PDF they would be found in.
+    if lib.files_away(id)? {
+        lib.fetch_paper(id)?;
+    }
     let dir = lib.figures_dir(&p.key);
     let fresh = again || papyrus_core::figures::load(&dir).is_none();
     if again {

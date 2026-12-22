@@ -2,10 +2,11 @@
 //! the paper's figures, Escape closes.
 
 use crate::state::App;
+use crate::theme::{g, gbtn};
 use rune::{El, Key, KeyEvent, Tx, row, text};
 use rune_kit::{Kit, Preview};
 
-pub fn lightbox(s: &App, k: &Kit, window: (f32, f32), reduced_motion: bool, layer: &mut Vec<El>) {
+pub fn lightbox(s: &App, k: &Kit, window: (f32, f32), reduced_motion: bool, safe_top: f32, layer: &mut Vec<El>) {
     let Some(i) = s.figure_open else { return };
     let Some(Ok(shown)) = s.selected.and_then(|id| s.figures.get(&id)) else { return };
     let Some(f) = shown.get(i) else { return };
@@ -37,14 +38,39 @@ pub fn lightbox(s: &App, k: &Kit, window: (f32, f32), reduced_motion: bool, laye
             s.show_page(page.saturating_sub(1));
         });
     let n = shown.len();
-    // The preview draws over the app's own dimmed backdrop.
-    layer.push(rune::el().absolute(0.0, 0.0).w_full().h_full().fill(c.scrim).key("lightbox-scrim"));
+    // The preview draws over the app's own dimmed backdrop; a phone's, small as it is, shows
+    // the figure alone.
+    let compact = s.compact.get();
+    layer.push(rune::el().absolute(0.0, 0.0).w_full().h_full().fill(if compact { c.page } else { c.scrim }).key("lightbox-scrim"));
     let image = rune::el().pixels(&f.pixels).fill(rune::Color::WHITE).radius(4.0).key(format!("lightbox-{i}"));
+    let preview = Preview::new(|s: &mut App| &mut s.zoom, [w as f32, h as f32], image).label(f.figure.label.clone());
+    // Beside the zoom buttons there is no room for the rest on a phone: it goes on top.
+    let (preview, above) = if compact {
+        let step = |glyph: &str, help: &str, by: usize| {
+            gbtn(glyph, help, k).on_press(move |s: &mut App| {
+                s.figure_open = Some((i + by) % n);
+                s.zoom.reset();
+            })
+        };
+        let bar = row()
+            .key("lightbox-bar")
+            .absolute(0.0, safe_top)
+            .w_full()
+            .px(12.0)
+            .gap(8.0)
+            .items_center()
+            .child(step(g::LEFT, "Previous figure", n - 1).key("lightbox-previous"))
+            .child(rune::el().grow(1.0))
+            .child(text(format!("{}, {} of {n}", f.figure.label, i + 1)).font(k.ty.ui_medium).color(c.text_base))
+            .child(open_pdf)
+            .child(rune::el().grow(1.0))
+            .child(step(g::RIGHT, "Next figure", 1).key("lightbox-next"));
+        (preview, Some(bar))
+    } else {
+        (preview.leading(where_).trailing(open_pdf), None)
+    };
     layer.push(
-        Preview::new(|s: &mut App| &mut s.zoom, [w as f32, h as f32], image)
-            .label(f.figure.label.clone())
-            .leading(where_)
-            .trailing(open_pdf)
+        preview
             .on_close(|s: &mut App, _: &mut Tx| s.figure_open = None)
             .on_key(move |s: &mut App, ev: &KeyEvent, _: &mut Tx| {
                 let step = match ev.key {
@@ -60,4 +86,5 @@ pub fn lightbox(s: &App, k: &Kit, window: (f32, f32), reduced_motion: bool, laye
             })
             .build(&s.zoom, k, [window.0, window.1], reduced_motion),
     );
+    layer.extend(above);
 }

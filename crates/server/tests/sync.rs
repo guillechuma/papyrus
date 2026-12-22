@@ -216,6 +216,34 @@ fn a_first_sync_joins_the_two_libraries() {
 /// The loop an app runs: it syncs by itself, shows the home base's queue, and says when the
 /// home base is away.
 #[test]
+fn a_phone_fetches_files_as_they_are_opened() {
+    common::stand_in_reader();
+    let dir = folder("some-files");
+    let server = Server::start(Options { root: dir.join("home"), address: Some("127.0.0.1".parse().unwrap()), port: 0, upkeep: false }).unwrap();
+    let base = Library::open(dir.join("home")).unwrap();
+    for (key, state) in [("read2001", ReadState::Read), ("reading2002", ReadState::Reading)] {
+        let rel = format!("pdfs/{key}.pdf");
+        std::fs::write(base.root.join(&rel), common::pdf()).unwrap();
+        std::fs::write(base.text_path(key), "The text.").unwrap();
+        base.db.insert(&Paper { key: key.into(), title: key.into(), pdf: Some(rel), read_state: state, status: Status::Ready, ..Paper::default() }).unwrap();
+    }
+    let mut phone = Library::open(dir.join("phone")).unwrap();
+    phone.config.home_base = format!("http://{}", server.addr());
+    phone.config.keep_files = "some".into();
+    let r = phone.sync(&phone.home_base().unwrap()).unwrap();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let pdf = |key: &str| phone.root.join(format!("pdfs/{key}.pdf"));
+    assert!(pdf("reading2002").is_file(), "being read: at hand");
+    assert!(!pdf("read2001").is_file(), "read already: left on the home base");
+    assert!(phone.text_path("read2001").is_file(), "its text is here");
+
+    let id = paper(&phone, "read2001").unwrap().id;
+    assert!(phone.files_away(id).unwrap());
+    phone.fetch_paper(id).unwrap();
+    assert!(pdf("read2001").is_file() && !phone.files_away(id).unwrap());
+}
+
+#[test]
 fn following_a_home_base() {
     let config = common::stand_in_reader();
     let dir = folder("follow");

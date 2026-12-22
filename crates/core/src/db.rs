@@ -134,6 +134,14 @@ CREATE TABLE IF NOT EXISTS former_keys (
 CREATE TRIGGER IF NOT EXISTS keep_former_key AFTER UPDATE OF key ON papers WHEN OLD.key IS NOT NEW.key BEGIN
     INSERT OR REPLACE INTO former_keys (key, paper_id) VALUES (OLD.key, NEW.id);
 END;
+-- On a device: the files its home base has for each paper, of which it may keep only some.
+CREATE TABLE IF NOT EXISTS home_files (
+    paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    PRIMARY KEY (paper_id, path)
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS papers_fts USING fts5(title, authors, body, tags, tokenize = 'porter unicode61');
 "#;
 
@@ -507,6 +515,21 @@ impl Db {
         let mut st = self.conn.prepare("SELECT key FROM former_keys WHERE paper_id=?1 ORDER BY key")?;
         let v = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
+    }
+
+    /// The files the home base has for a paper.
+    pub fn home_files(&self, id: i64) -> Result<Vec<crate::sync::FileRef>> {
+        let mut st = self.conn.prepare("SELECT path, hash, size FROM home_files WHERE paper_id=?1 ORDER BY path")?;
+        let v = st.query_map([id], |r| Ok(crate::sync::FileRef { path: r.get(0)?, hash: r.get(1)?, size: r.get::<_, i64>(2)? as u64 }))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    pub fn set_home_files(&self, id: i64, files: &[crate::sync::FileRef]) -> Result<()> {
+        self.conn.execute("DELETE FROM home_files WHERE paper_id=?1", [id])?;
+        for f in files {
+            self.conn.execute("INSERT OR REPLACE INTO home_files (paper_id, path, hash, size) VALUES (?1, ?2, ?3, ?4)", params![id, f.path, f.hash, f.size as i64])?;
+        }
+        Ok(())
     }
 
     /// What every paper is known by.

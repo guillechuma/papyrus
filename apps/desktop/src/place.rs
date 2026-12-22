@@ -18,6 +18,8 @@ pub struct Place {
     filter: String,
     /// The paper's key, which survives an export and import; ids don't.
     paper: Option<String>,
+    /// Whether the paper was the screen showing, on a phone.
+    open: bool,
     tab: usize,
     /// How far down the paper's page, in points (whole points, so tiny moves don't count).
     scroll: i32,
@@ -71,6 +73,7 @@ impl App {
             page: PAGES.iter().find(|(p, _)| *p == self.page).map_or("library", |(_, n)| n).to_owned(),
             filter: filter_name(&self.filter),
             paper: self.selected_paper().map(|p| p.key.clone()),
+            open: self.compact.get() && self.screens().contains(&crate::phone::Screen::Paper),
             tab: self.tab.index(),
             scroll: self.detail_scroll.get().round() as i32,
             pdf_page: if self.pdf_for.is_some() && self.pdf_for == self.selected { self.pdf.current_page() } else { 0 },
@@ -97,6 +100,7 @@ impl App {
                 self.filter = Filter::All;
             }
             self.select(id);
+            self.paper_open = p.open;
             self.tab = Tab::ALL.get(p.tab).copied().unwrap_or(Tab::Overview);
             if self.tab == Tab::Pdf {
                 self.sync_pdf();

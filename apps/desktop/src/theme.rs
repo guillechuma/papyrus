@@ -112,6 +112,8 @@ pub mod g {
     pub const PAUSE: &str = "\u{f04c}";
     pub const PLAY: &str = "\u{f04b}";
     pub const STOP: &str = "\u{f04d}";
+    pub const LEFT: &str = "\u{f053}";
+    pub const RIGHT: &str = "\u{f054}";
     pub const ARROW_UP: &str = "\u{f062}";
     pub const QUEUE: &str = "\u{f0cb}";
     pub const ELLIPSIS: &str = "\u{f141}";
@@ -172,8 +174,10 @@ pub fn ago(then: i64) -> String {
 
 /// A square, borderless button drawing a Nerd Font glyph. Attach `.on_press(..)`.
 pub fn gbtn(glyph: &str, help: &str, k: &Kit) -> El {
+    // A finger needs a bigger target than a pointer, and a glyph it can see around.
+    let (side, glyph_size) = if k.touch_controls() { (44.0, 16.0) } else { (26.0, 12.0) };
     row()
-        .size(26.0, 26.0)
+        .size(side, side)
         .radius(6.0)
         .center()
         .hover_fill(k.c.hover)
@@ -182,7 +186,7 @@ pub fn gbtn(glyph: &str, help: &str, k: &Kit) -> El {
         .label(help.to_owned())
         .help(help.to_owned())
         .focusable(true)
-        .child(text(glyph.to_owned()).font(style(k.ty.ui, 12.0, 400.0)).color(k.c.icon_muted))
+        .child(text(glyph.to_owned()).font(style(k.ty.ui, glyph_size, 400.0)).color(k.c.icon_muted))
 }
 
 /// The words a search or a followed topic is made of, lowercased, for [`mark`]: as the search
