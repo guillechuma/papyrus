@@ -5,7 +5,8 @@ use crate::theme::{GLYPH, GLYPH_LARGE, GLYPH_SMALL, glyph, citation, g, gbtn, ic
 use papyrus_core::{Paper, ReadState, Status};
 use rune_kit::{Combobox, ComboboxOption};
 use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use crate::worker::Cmd;
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput, MenuItem};
 
 /// The list gives way to the paper in a narrow window.
 fn width(s: &App) -> f32 {
@@ -123,8 +124,9 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
     let selected = s.selected == Some(p.id) && !s.compact.get();
     let c = &k.c;
     let id = p.id;
-    let picking = s.compare_mode;
-    let picked = s.compare_sel.contains(&p.id);
+    let picking = s.selecting;
+    let menu_open = s.row_menu.is_some_and(|(of, _)| of == id);
+    let picked = s.picked.contains(&p.id);
     let title = text(p.display_title().to_owned()).font(crate::theme::item(k)).color(c.text_base).wrap().max_lines(2);
     let mut top = row().w_full().gap(6.0);
     if picking {
@@ -163,24 +165,73 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         .py(10.0)
         .gap(4.0)
         .radius(k.radius.sm)
-        .fill(if selected && !picking || picked { crate::theme::selected(k) } else { rune::Color::TRANSPARENT })
+        .fill(if selected && !picking || picked { crate::theme::selected(k) } else if menu_open { c.hover } else { rune::Color::TRANSPARENT })
         .hover_fill(if selected && !picking || picked { crate::theme::selected(k) } else { c.hover })
         .role(if picking { "checkbox" } else { "listitem" })
         .checked(picked)
         .label(p.display_title().to_owned())
         .focusable(true)
         .on_press(move |s: &mut App| {
-            if s.compare_mode {
-                s.toggle_compare(id);
+            if s.selecting {
+                s.toggle_picked(id);
                 return;
             }
             s.save_notes();
             s.open_paper(id);
         })
+        // A right click, or a finger held on it.
+        .on_secondary_press(move |s: &mut App, at, _| s.row_menu = (!s.selecting).then_some((id, at)))
         .child(top)
         .child(cite)
         .child(foot);
     crate::theme::mark(row_el, &s.search_terms(), k)
+}
+
+/// `rows` with the menu of the paper that was right-clicked, or held.
+fn with_menu(s: &App, rows: El, k: &Kit, layer: &mut Vec<El>) -> El {
+    let open = s.row_menu.and_then(|(id, at)| Some((s.paper(id)?, at)));
+    let mut menu = rune_kit::context_menu("paper-menu", rows, open.map(|(_, at)| at)).label("Paper actions").min_width(210.0).on_close(|s: &mut App| s.row_menu = None);
+    if let Some((p, _)) = open {
+        let (id, starred, read) = (p.id, p.starred, p.read_state == ReadState::Read);
+        menu = menu
+            .item(MenuItem::new(if starred { "Unstar" } else { "Star" }).on_select(move |s: &mut App| {
+                s.row_menu = None;
+                s.send(Cmd::Star(id, !starred));
+            }))
+            .item(MenuItem::new(if read { "Clear the read mark" } else { "Mark as read" }).on_select(move |s: &mut App| {
+                s.row_menu = None;
+                s.send(Cmd::SetReadState(id, if read { ReadState::None } else { ReadState::Read }));
+            }))
+            .item(MenuItem::new("Select").on_select(move |s: &mut App| {
+                s.row_menu = None;
+                s.set_selecting(true);
+                s.toggle_picked(id);
+            }))
+            .separator()
+            .item(MenuItem::new("Remove from library").danger(true).on_select(move |s: &mut App| {
+                s.row_menu = None;
+                s.remove_papers(vec![id]);
+            }));
+    }
+    menu.build(k, layer)
+}
+
+/// A paper on its way to the home base, which has no entry yet: a big PDF takes a while to send.
+fn adding_row(s: &App, i: usize, what: &str, k: &Kit) -> El {
+    let c = &k.c;
+    let (glyph, color, line) = if s.home.error.is_some() { (g::WARN, c.warning.icon, "Waiting for the home base") } else { (g::UPLOAD, c.text_accent, "Sending to the home base…") };
+    col()
+        .key(format!("adding-{i}"))
+        .w_full()
+        .min_h(ENTRY_HEIGHT)
+        .px(12.0)
+        .py(10.0)
+        .gap(4.0)
+        .role("listitem")
+        .label(format!("{what}: {line}"))
+        .child(text(what.to_owned()).font(k.ty.ui_medium).color(c.text_muted).truncate())
+        .child(el_spacer())
+        .child(row().w_full().gap(6.0).items_center().child(icon(glyph, GLYPH_SMALL, color, k)).child(text(line).font(k.ty.small).color(color).truncate().shrink()))
 }
 
 fn empty(s: &App, k: &Kit) -> El {
@@ -287,17 +338,10 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(el_spacer())
         .child(if s.hits.is_some() { text("by relevance").font(k.ty.small).color(c.text_faint) } else if papers.len() < 2 { rune::el() } else { sort });
     let heading = if s.snap.papers.len() >= 2 {
-        heading.child(filter_menu(s, k, layer)).child(gbtn(g::COLUMNS, if s.compare_mode { "Stop picking papers to compare" } else { "Compare papers side by side" }, k)
-                .fill(if s.compare_mode { c.layer_03 } else { rune::Color::TRANSPARENT })
-                .on_press(|s: &mut App| {
-                    s.compare_mode = !s.compare_mode;
-                    if s.compare_mode && s.compare_sel.is_empty() {
-                        if let Some(id) = s.selected {
-                            s.compare_sel.push(id);
-                        }
-                    }
-                })
-                .key("compare-toggle"))
+        heading.child(filter_menu(s, k, layer)).child(gbtn(g::CHECK_SQUARE, if s.selecting { "Stop selecting" } else { "Select papers to compare or remove" }, k)
+                .fill(if s.selecting { c.layer_03 } else { rune::Color::TRANSPARENT })
+                .on_press(|s: &mut App| s.set_selecting(!s.selecting))
+                .key("select-toggle"))
     } else {
         heading
     };
@@ -333,7 +377,14 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     } else {
         heading
     };
-    let rows: El = if papers.is_empty() { empty(s, k) } else { papers.iter().fold(col().w_full().gap(2.0), |acc, p| acc.child(paper_row(s, p, k))) };
+    let adding: &[String] = if s.filter == Filter::All && s.hits.is_none() && s.on_home_base() { &s.home.adding } else { &[] };
+    let rows: El = if papers.is_empty() && adding.is_empty() {
+        empty(s, k)
+    } else {
+        let coming = adding.iter().enumerate().fold(col().w_full().gap(2.0), |acc, (i, what)| acc.child(adding_row(s, i, what, k)));
+        papers.iter().fold(coming, |acc, p| acc.child(paper_row(s, p, k)))
+    };
+    let rows = with_menu(s, rows, k, layer);
     let compact = s.compact.get();
     let pane = col().key("list-pane").h_full().min_h(0.0);
     // A phone's list fills it, and adding is behind the bar's + once there are papers.
@@ -353,47 +404,63 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut pane = pane
         .child(col().w_full().px(12.0).pt(12.0).pb(10.0).gap(10.0).children(adding.then(|| add_bar(s, k))).child(search_bar(s, k)).child(heading))
         .child(col().key("paper-list").w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).scroll(ScrollSpec::default()).child(rows));
-    if s.compare_mode {
-        pane = pane.child(compare_bar(s, k));
+    if s.selecting {
+        pane = pane.child(select_bar(s, &papers, k));
     }
     pane
 }
 
-/// The bar under the list while picking papers to compare.
-fn compare_bar(s: &App, k: &Kit) -> El {
+/// The bar under the list while papers are picked, to compare or remove them.
+fn select_bar(s: &App, shown: &[&Paper], k: &Kit) -> El {
     let c = &k.c;
-    let n = s.compare_sel.len();
-    let hint = match n {
-        0 => "Pick papers to compare".to_string(),
-        1 => "Pick at least one more".to_string(),
-        n => format!("{n} papers picked"),
+    let n = s.picked.len();
+    // Another search or collection may show since: what isn't in sight is counted out loud.
+    let hidden = s.picked.iter().filter(|id| !shown.iter().any(|p| p.id == **id)).count();
+    let line = match (n, hidden) {
+        (0, _) => "Select papers in the list".to_string(),
+        (n, 0) => format!("{n} selected"),
+        (n, h) => format!("{n} selected, {h} not shown here"),
     };
+    let button = |label: &str, variant| Button::new(label.to_string()).variant(variant).control_size(ControlSize::Regular);
+    let mut head = row().w_full().gap(8.0).items_center().child(text(line).font(k.ty.ui_medium).color(c.text_base).truncate().shrink().grow(1.0));
+    if n == 0 && !s.snap.comparisons.is_empty() {
+        head = head.child(
+            Button::new("Saved comparisons").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut App| {
+                s.set_selecting(false);
+                s.compare = None;
+                s.go(Page::Compare);
+            }).build(k).key("saved-comparisons"),
+        );
+    } else if n > 0 {
+        head = head.child(Button::new("Clear").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut App| s.picked.clear()).build(k).key("select-clear"));
+    }
+    let focus = (n >= 2).then(|| {
+        TextInput::new(&s.compare_focus)
+            .placeholder("Compare on (optional), e.g. sample sizes")
+            .on_edit(|s: &mut App| &mut s.compare_focus)
+            .on_submit(|s: &mut App, _: &mut Tx| s.start_compare())
+            .build(k)
+            .key("compare-focus")
+            .w_full()
+    });
     col()
-        .key("compare-bar")
+        .key("select-bar")
         .w_full()
         .px(12.0)
         .py(10.0)
         .gap(8.0)
         .fill(c.layer_01)
         .border_sides([1.0, 0.0, 0.0, 0.0], c.border_weak)
-        .child(row().w_full().gap(8.0).items_center().child(icon(g::COLUMNS, GLYPH, c.text_accent, k)).child(text(hint).font(k.ty.ui_medium).color(c.text_base).truncate().shrink()))
-        .child(
-            TextInput::new(&s.compare_focus)
-                .placeholder("Focus (optional), e.g. small sample sizes")
-                .on_edit(|s: &mut App| &mut s.compare_focus)
-                .on_submit(|s: &mut App, _: &mut Tx| s.start_compare())
-                .build(k)
-                .key("compare-focus")
-                .w_full(),
-        )
+        .child(head)
+        .children(focus)
         .child(
             row()
                 .w_full()
                 .gap(6.0)
-                .child(Button::new("Compare").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).disabled(n < 2).on_press(|s: &mut App| s.start_compare()).build(k).key("compare-go"))
-                .child(Button::new("Clear").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(|s: &mut App| s.compare_sel.clear()).build(k).key("compare-clear"))
+                .child(button("Compare", ButtonVariant::Contrast).disabled(n < 2).on_press(|s: &mut App| s.start_compare()).build(k).key("compare-go"))
+                .child(button("Remove", ButtonVariant::Outline).disabled(n == 0).on_press(|s: &mut App| s.remove_picked()).build(k).key("remove-picked"))
                 .child(el_spacer())
-                .child(Button::new("Done").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(|s: &mut App| s.compare_mode = false).build(k).key("compare-done")),
+                .child(button("Done", ButtonVariant::Ghost).on_press(|s: &mut App| s.set_selecting(false)).build(k).key("select-done")),
         )
 }
 
@@ -405,4 +472,158 @@ pub fn el_spacer() -> El {
 pub fn clear_search(s: &mut App) {
     s.search = TextEdit::new("");
     s.search_changed();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::undo::Undoable;
+    use crate::worker::{Snapshot, Worker};
+    use rune::{Env, Runtime, TouchPhase};
+    use std::sync::mpsc::{Receiver, channel};
+
+    struct Window {
+        rt: Runtime<App>,
+        cmds: Receiver<Cmd>,
+        now: f64,
+    }
+
+    impl Window {
+        fn new(size: (f32, f32)) -> Window {
+            let paper = |id| Paper { id, key: format!("p{id}"), title: format!("Paper {id}"), status: Status::Ready, ..Paper::default() };
+            let mut s = App::new("/nowhere".into(), Snapshot { papers: (1..=4).map(paper).collect(), ..Snapshot::default() });
+            let ((tx, cmds), (_, rx)) = (channel(), channel());
+            s.worker = Some(Worker { tx, rx });
+            let mut w = Window { rt: Runtime::new(s, crate::ui::view, size, Env::new(false, 2.0)), cmds, now: 0.0 };
+            w.wait(1.0);
+            w
+        }
+
+        fn wait(&mut self, secs: f64) {
+            for _ in 0..(secs * 60.0) as usize {
+                self.now += 1.0 / 60.0;
+                let now = self.now;
+                self.rt.update(|s, tx| {
+                    crate::poll(s, now, tx);
+                });
+                self.rt.frame(1.0 / 60.0);
+            }
+        }
+
+        fn at(&self, key: &str) -> (f32, f32) {
+            self.rt.find(key).unwrap_or_else(|| panic!("no {key}"))
+        }
+
+        fn press(&mut self, key: &str) {
+            let (x, y) = self.at(key);
+            self.rt.pointer_down(x, y);
+            self.rt.pointer_up(x, y);
+            self.wait(0.5);
+        }
+
+        /// A finger on `key` for `secs`, moving `by` down before it lifts.
+        fn finger(&mut self, key: &str, secs: f64, by: f32) {
+            let (x, y) = self.at(key);
+            self.rt.touch(1, TouchPhase::Started, x, y, self.now);
+            self.wait(0.05);
+            if by != 0.0 {
+                self.rt.touch(1, TouchPhase::Moved, x, y + by, self.now);
+            }
+            self.wait(secs);
+            self.rt.touch(1, TouchPhase::Ended, x, y + by, self.now);
+            self.wait(0.5);
+        }
+
+        fn deleted(&self) -> Vec<Vec<i64>> {
+            self.cmds.try_iter().filter_map(|c| if let Cmd::Delete(ids) = c { Some(ids) } else { None }).collect()
+        }
+    }
+
+    #[test]
+    fn a_right_click_removes_that_paper_and_not_the_open_one() {
+        let mut w = Window::new((1280.0, 800.0));
+        assert_eq!(w.rt.state.selected, Some(1));
+        let (x, y) = w.at("paper-3");
+        w.rt.secondary_down(x, y);
+        w.rt.secondary_up(x, y);
+        w.wait(0.5);
+        assert_eq!(w.rt.state.row_menu.map(|(id, _)| id), Some(3));
+        // Star, Mark as read, Select, a line, Remove.
+        w.press("paper-menu-item4");
+        assert_eq!(w.rt.state.undo.as_ref().map(|u| u.what.clone()), Some(Undoable::Papers(vec![3])));
+        assert!(w.rt.state.row_menu.is_none() && w.rt.state.paper(3).is_none());
+        assert_eq!(w.rt.state.selected, Some(1), "the open paper stays open");
+        assert!(w.deleted().is_empty(), "not while it can be undone");
+        w.wait(crate::undo::SECONDS + 0.5);
+        assert_eq!(w.deleted(), [vec![3]]);
+    }
+
+    #[test]
+    fn a_held_finger_opens_the_menu_and_a_tap_or_a_scroll_does_not() {
+        let mut w = Window::new((393.0, 852.0));
+        w.finger("paper-2", 0.9, 60.0);
+        assert!(w.rt.state.row_menu.is_none() && !w.rt.state.paper_open, "scrolling");
+        w.finger("paper-2", 0.9, 0.0);
+        assert_eq!(w.rt.state.row_menu.map(|(id, _)| id), Some(2));
+        assert!(!w.rt.state.paper_open && w.rt.state.undo.is_none(), "lifting the finger chooses nothing");
+        w.finger("paper-menu-item2", 0.0, 0.0);
+        assert_eq!((w.rt.state.selecting, w.rt.state.picked.clone()), (true, vec![2]), "Select");
+        w.finger("paper-4", 0.0, 0.0);
+        w.finger("remove-picked", 0.0, 0.0);
+        assert!(!w.rt.state.selecting);
+        assert_eq!(w.rt.state.snap.papers.iter().map(|p| p.id).collect::<Vec<_>>(), [1, 3]);
+        w.finger("undo-btn", 0.0, 0.0);
+        assert!(w.rt.state.undo.is_none());
+        w.wait(13.0);
+        assert!(w.deleted().is_empty(), "undone");
+        w.finger("paper-1", 0.0, 0.0);
+        assert!(w.rt.state.paper_open, "a tap opens the paper");
+    }
+
+    #[test]
+    fn removing_several_goes_on_to_a_paper_that_stays() {
+        let mut w = Window::new((1280.0, 800.0));
+        let s = &mut w.rt.state;
+        s.open_paper(2);
+        s.remove_papers(vec![2, 3]);
+        assert_eq!(s.selected, Some(4));
+        s.undo_removal();
+        assert_eq!(s.selected, Some(2));
+
+        // Picking starts from none each time.
+        s.set_selecting(true);
+        s.toggle_picked(1);
+        s.set_selecting(false);
+        s.set_selecting(true);
+        assert!(s.picked.is_empty());
+        s.remove_picked();
+        assert!(s.undo.is_none() && s.selecting);
+    }
+
+    #[test]
+    fn a_dropped_pdf_shows_until_the_home_base_has_it() {
+        let mut w = Window::new((1200.0, 800.0));
+        let (tx, rx) = channel();
+        w.rt.update(|s, _| {
+            s.snap.config.home_base = "homebase".into();
+            s.worker.as_mut().unwrap().rx = rx;
+            s.filter = Filter::Starred;
+        });
+        w.rt.drop_files(vec!["/tmp/big.pdf".into()], Some((600.0, 400.0)));
+        w.wait(0.1);
+        assert!(w.cmds.try_iter().any(|c| matches!(c, Cmd::Add(v) if v == ["/tmp/big.pdf"])));
+        tx.send(crate::worker::Ev::SentHome(1, vec!["big.pdf".into()])).unwrap();
+        w.wait(0.5);
+        w.at("adding-0");
+        // Sending takes longer than the person waits: it is said, and nothing is opened over them.
+        w.wait(30.0);
+        w.at("adding-0");
+        let before = w.rt.state.selected;
+        tx.send(crate::worker::Ev::Synced(papyrus_core::homebase::SyncReport { added: vec![("big.pdf".into(), Some(4), false)], ..Default::default() })).unwrap();
+        tx.send(crate::worker::Ev::Home(Default::default())).unwrap();
+        w.wait(0.5);
+        assert!(w.rt.find("adding-0").is_none());
+        assert!(w.rt.state.toast.as_ref().is_some_and(|(m, _)| m.starts_with("Added")));
+        assert_eq!(w.rt.state.selected, before);
+    }
 }

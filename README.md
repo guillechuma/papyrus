@@ -41,8 +41,13 @@ To read on several devices, see [Home base](#home-base) and [iPhone and iPad](#i
   be added with one click.
 - **Highlights.** Select text in the PDF and press H to save a highlight with a comment. Highlights
   go into the paper's note and are included in search.
-- **Compare.** Pick papers in the list with the columns button, optionally give a focus, and get
-  a side-by-side comparison table, saved to `comparisons/`. Another focus makes another file.
+- **Compare.** Select papers in the list with the checkbox button, optionally give a focus, and get
+  a side-by-side comparison table, saved to `comparisons/`. Another focus makes another file. The
+  Compare page lists the saved ones, to open or delete.
+- **Remove.** Right-click a paper in the list (on a phone, hold a finger on it) to remove it, star it
+  or mark it as read. To remove several, select them with the checkbox button. A paper goes with its
+  PDF, reading, notes and figures, from the home base and every device; backups made before still
+  have it.
 - **Find a paper.** Type a title, or some words of it and an author, in the box above the list:
   the matches show there, and one click adds the paper. A DOI, an arXiv id or a link is added
   straight away.
@@ -61,7 +66,7 @@ To read on several devices, see [Home base](#home-base) and [iPhone and iPad](#i
   system tells you; click it to open the paper.
 - **Picks up where you left off.** The paper, its tab, how far down you were and the PDF page
   come back when you reopen Papyrus.
-- **Undo.** Removing a paper, a tag, a collection, a highlight, a topic or a new paper can be
+- **Undo.** Removing papers, a tag, a collection, a highlight, a comparison, a topic or a new paper can be
   undone for a few seconds (⌘Z or the Undo button in the status bar).
 - **Inbox.** Save PDFs into `inbox/` inside the library (point your browser's downloads for
   papers there). They are added, read and moved out of the inbox, so nothing is stored twice.
@@ -263,7 +268,7 @@ The palette shows each command's key, and if nothing matches it asks the library
 | Y / ⇧Y | Copy the note link [[key]] / Copy BibTeX |
 | . | More actions |
 | H | Highlight the selected PDF text (PDF tab) |
-| ⌘⌫ | Remove from the library (you can undo it) |
+| ⌘⌫ | Remove from the library, or the selected papers (you can undo it) |
 
 On **Following**, J and K move through the list, A or Enter adds the paper, X dismisses it and
 O opens it in the browser. In the **Reading queue**, P pauses or resumes.

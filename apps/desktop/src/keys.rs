@@ -96,7 +96,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("y", "Copy the note link [[key]]"),
             ("⇧Y", "Copy BibTeX"),
             (".", "More actions"),
-            ("⌘⌫", "Remove from the library (you can undo it)"),
+            ("⌘⌫", "Remove from the library, or the selected papers (you can undo it)"),
             ("h", "Highlight the selected PDF text (PDF tab)"),
         ],
     ),
@@ -437,8 +437,10 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
         }
         Act::Undo => s.undo_removal(),
         Act::Remove => {
-            if let Some((pid, title)) = s.selected_paper().map(|p| (p.id, p.display_title().to_owned())) {
-                s.remove(crate::undo::Undoable::Paper(pid), format!("Removed “{}”", crate::ui::detail::short(&title)));
+            if s.selecting {
+                s.remove_picked();
+            } else {
+                s.remove_papers(s.selected.into_iter().collect());
             }
         }
         Act::Tag | Act::Collection | Act::Note | Act::More => {}
@@ -573,8 +575,8 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn back(s: &mut App) -> bool {
     if s.more_open {
         s.more_open = false;
-    } else if s.compare_mode {
-        s.compare_mode = false;
+    } else if s.selecting {
+        s.set_selecting(false);
     } else if s.highlight_draft.is_some() {
         s.highlight_draft = None;
     } else if s.tags_editing || s.collection_menu {

@@ -173,8 +173,11 @@ pub struct App {
     pub highlight_draft: Option<HighlightDraft>,
     pub highlight_note: TextEdit,
     pub editing_highlight: Option<(i64, TextEdit)>,
-    pub compare_mode: bool,
-    pub compare_sel: Vec<i64>,
+    /// Papers are being picked in the list, to compare or remove them.
+    pub selecting: bool,
+    pub picked: Vec<i64>,
+    /// The paper in the list whose menu is open, and where.
+    pub row_menu: Option<(i64, rune::PointerPress)>,
     /// Focus mode: the open paper alone in the window (F, Esc to leave).
     pub reading: bool,
     /// On a phone, where one screen shows at a time (see `phone`): the menu, whether it is
@@ -328,8 +331,9 @@ impl App {
             highlight_draft: None,
             highlight_note: TextEdit::new(""),
             editing_highlight: None,
-            compare_mode: false,
-            compare_sel: Vec::new(),
+            selecting: false,
+            picked: Vec::new(),
+            row_menu: None,
             reading: false,
             menu: crate::phone::menu_sheet(),
             paper_open: false,
@@ -797,16 +801,32 @@ impl App {
         self.pdf.search(probe);
     }
 
-    pub fn toggle_compare(&mut self, id: i64) {
-        if let Some(i) = self.compare_sel.iter().position(|x| *x == id) {
-            self.compare_sel.remove(i);
+    /// Start or stop picking papers in the list. Each time starts with none picked: what was picked
+    /// a while ago should not be removed with the rest.
+    pub fn set_selecting(&mut self, on: bool) {
+        self.selecting = on;
+        self.picked.clear();
+    }
+
+    /// Remove the picked papers, and stop picking.
+    pub fn remove_picked(&mut self) {
+        if !self.picked.is_empty() {
+            let ids = std::mem::take(&mut self.picked);
+            self.set_selecting(false);
+            self.remove_papers(ids);
+        }
+    }
+
+    pub fn toggle_picked(&mut self, id: i64) {
+        if let Some(i) = self.picked.iter().position(|x| *x == id) {
+            self.picked.remove(i);
         } else {
-            self.compare_sel.push(id);
+            self.picked.push(id);
         }
     }
 
     pub fn start_compare(&mut self) {
-        let ids = self.compare_sel.clone();
+        let ids = self.picked.clone();
         if ids.len() < 2 {
             self.notify("Pick at least two papers to compare", true);
             return;
@@ -819,7 +839,15 @@ impl App {
         let focus = self.compare_focus.text.trim().to_string();
         self.send(Cmd::Compare(self.compare_gen, ids.clone(), focus.clone()));
         self.compare = Some(CompareRun { generation: self.compare_gen, ids, focus, result: None });
-        self.compare_mode = false;
+        self.set_selecting(false);
+        self.page = Page::Compare;
+    }
+
+    /// Show a saved comparison.
+    pub fn open_comparison(&mut self, c: &papyrus_core::Comparison) {
+        let ids = c.papers.iter().filter_map(|k| self.by_key(k)).map(|p| p.id).collect();
+        // No run has this generation, so none still under way ends up here.
+        self.compare = Some(CompareRun { generation: 0, ids, focus: c.focus.clone(), result: Some(Ok((c.text.clone(), c.path.clone()))) });
         self.page = Page::Compare;
     }
 
@@ -894,6 +922,9 @@ impl App {
                         }
                     }
                     self.hide_removed();
+                    // Removed on another device.
+                    let papers = &self.snap.papers;
+                    self.picked.retain(|id| papers.iter().any(|p| p.id == *id));
                     if self.on_home_base() {
                         self.arrived(&old);
                     }
@@ -958,13 +989,18 @@ impl App {
                     }
                     self.home = h;
                 }
-                Ev::SentHome(n) if n > 0 => {
+                Ev::SentHome(n, adding) if n > 0 => {
                     self.sent_at = self.now;
+                    self.home.adding = adding;
+                    // Where it shows.
+                    self.filter = Filter::All;
                     if self.home.error.is_some() {
                         self.notify("Saved here; it goes to the home base once it can be reached", false);
+                    } else {
+                        self.notify(if n == 1 { "Sending the paper to the home base…".into() } else { format!("Sending {n} papers to the home base…") }, false);
                     }
                 }
-                Ev::SentHome(_) => {}
+                Ev::SentHome(..) => {}
                 Ev::Synced(r) => self.synced(r),
                 Ev::Found(generation, r) => {
                     if generation == self.finding
@@ -1008,6 +1044,17 @@ impl App {
                     self.history.insert(id, v);
                 }
                 Ev::Compared(generation, r) => {
+                    // The list of saved ones has it now.
+                    if r.is_ok() {
+                        self.send(Cmd::Refresh);
+                    }
+                    let shown = self.compare.as_ref().is_some_and(|c| c.generation == generation);
+                    if !shown {
+                        match &r {
+                            Ok(_) => self.notify("Your comparison is ready, on the Compare page", false),
+                            Err(e) => self.notify(format!("Comparison failed: {e}"), true),
+                        }
+                    }
                     if let Some(run) = self.compare.as_mut().filter(|c| c.generation == generation) {
                         if let Err(e) = &r {
                             self.toast = Some((format!("Comparison failed: {e}"), true));
@@ -1091,20 +1138,18 @@ impl App {
 
     /// A sync with the home base ended.
     fn synced(&mut self, r: papyrus_core::homebase::SyncReport) {
-        // Papers sent to be added are shown as they arrive, if the person is still waiting.
-        if self.now - self.sent_at < 20.0 {
-            let mut opened = false;
-            for (input, id, here) in &r.added {
-                if *here {
-                    self.notify(format!("Already in the library: {input}"), false);
-                } else {
-                    self.notify(format!("Added — {} on the home base will read it next", self.reader()), false);
-                }
-                if let Some(id) = id.filter(|_| !opened) {
-                    self.filter = Filter::All;
-                    self.select(id);
-                    opened = true;
-                }
+        // Papers sent to be added are told of when they arrive, however long a big PDF took, and
+        // opened if the person is still waiting.
+        let mut open = self.now - self.sent_at < 20.0;
+        for (input, id, here) in &r.added {
+            if *here {
+                self.notify(format!("Already in the library: {input}"), false);
+            } else {
+                self.notify(format!("Added — {} on the home base will read it next", self.reader()), false);
+            }
+            if let Some(id) = id.filter(|_| std::mem::take(&mut open)) {
+                self.filter = Filter::All;
+                self.select(id);
             }
         }
         if r.joined > 0 {
@@ -1389,7 +1434,7 @@ mod tests {
                 evs.send(Ev::Added(vec![("x.pdf".into(), Ok((2, true)))])).unwrap();
                 s.drain();
             }),
-            ("removing it", |s, _| s.remove(crate::undo::Undoable::Paper(1), "Removed")),
+            ("removing it", |s, _| s.remove_papers(vec![1])),
         ];
         for (what, go) in moves {
             let (mut s, evs, cmds) = app(vec![paper(1, "one"), paper(2, "two")]);

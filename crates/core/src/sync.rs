@@ -139,6 +139,12 @@ pub enum Op {
     },
     SetHighlightComment { id: String, comment: String },
     DeleteHighlight { id: String },
+    /// Delete the saved comparison of these papers with this focus.
+    DeleteComparison {
+        papers: Vec<String>,
+        #[serde(default)]
+        focus: String,
+    },
     /// Bring back an earlier reading, named by when it was made.
     RestoreReading { key: String, created_at: i64 },
     AddFeed { query: String, sources: Vec<String> },
@@ -188,6 +194,14 @@ impl Op {
                 *keys = keys.iter().filter_map(|k| to(k)).collect();
                 return !keys.is_empty();
             }
+            // It keeps the keys of papers that are gone: without them it would name another one.
+            Op::DeleteComparison { papers, .. } => {
+                for k in papers {
+                    if let Some(now) = to(k) {
+                        *k = now;
+                    }
+                }
+            }
             Op::AddPaper { .. }
             | Op::RenameTag { .. }
             | Op::DeleteTag { .. }
@@ -226,6 +240,7 @@ impl Op {
             Op::AddHighlight { key, page, .. } => format!("Highlight in {key}, p. {}", page + 1),
             Op::SetHighlightComment { .. } => "Comment on a highlight".into(),
             Op::DeleteHighlight { .. } => "Delete a highlight".into(),
+            Op::DeleteComparison { papers, .. } => format!("Delete the comparison of {}", n(papers)),
             Op::RestoreReading { key, .. } => format!("Restore an earlier reading of {key}"),
             Op::AddFeed { query, .. } => format!("Follow “{query}”"),
             Op::DeleteFeed { query } => format!("Stop following “{query}”"),
@@ -459,6 +474,10 @@ pub fn apply(lib: &Library, queue: &Queue, op: &Op) -> Result<Applied> {
             },
             None => Ok(Applied::done()),
         },
+        Op::DeleteComparison { papers, focus } => {
+            lib.remove_comparison(papers, focus)?;
+            Ok(Applied::done())
+        }
         Op::RestoreReading { key, created_at } => {
             let id = paper(key)?.id;
             let v = db.summary_versions(id)?.into_iter().find(|v| v.created_at == *created_at).ok_or_else(|| anyhow!("That earlier reading is gone"))?;

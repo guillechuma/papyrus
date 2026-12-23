@@ -437,7 +437,6 @@ pub fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
             let _ = tx.open_path(&text_path);
         }));
     }
-    let title = p.display_title().to_owned();
     if let Some(pdf) = pdf.filter(|_| !MOBILE) {
         menu = menu.item(rune_kit::MenuItem::new("Open the PDF in another app").on_select_tx(move |s: &mut App, tx: &mut Tx| {
             s.more_open = false;
@@ -446,7 +445,7 @@ pub fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     menu = menu.separator().item(rune_kit::MenuItem::new("Remove from library").description("Its PDF, reading and notes; you can undo it").danger(true).on_select(move |s: &mut App| {
         s.more_open = false;
-        s.remove(Undoable::Paper(id), format!("Removed “{}”", short(&title)));
+        s.remove_papers(vec![id]);
     }));
     r.child(menu.build(k, layer))
 }

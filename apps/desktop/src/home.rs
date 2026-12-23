@@ -29,7 +29,7 @@ pub fn ops(lib: &Library, cmd: Cmd) -> Result<std::result::Result<Vec<Op>, Cmd>>
         Cmd::Unqueue(ids) => vec![Op::Unqueue { keys: keys(ids) }],
         Cmd::ReadNext(id) => vec![Op::ReadNext { key: key(id)? }],
         Cmd::Pause(paused) => vec![Op::Pause { paused }],
-        Cmd::Delete(id) => vec![Op::RemovePaper { key: key(id)? }],
+        Cmd::Delete(ids) => keys(ids).into_iter().map(|key| Op::RemovePaper { key }).collect(),
         Cmd::Star(id, on) => vec![Op::Star { key: key(id)?, on }],
         Cmd::SetReadState(id, state) => vec![Op::SetReadState { key: key(id)?, state }],
         Cmd::SaveNotes(id, notes, base) => vec![Op::SetNotes { key: key(id)?, notes, base: Some(base) }],
@@ -52,6 +52,7 @@ pub fn ops(lib: &Library, cmd: Cmd) -> Result<std::result::Result<Vec<Op>, Cmd>>
         }
         Cmd::SetHighlightComment(h, comment) => vec![Op::SetHighlightComment { id: highlight(h)?, comment }],
         Cmd::DeleteHighlight(h) => vec![Op::DeleteHighlight { id: highlight(h)? }],
+        Cmd::DeleteComparison(papers, focus) => vec![Op::DeleteComparison { papers, focus }],
         Cmd::RestoreSummary(version, id) => {
             let v = lib.db.summary_versions(id)?.into_iter().find(|v| v.id == version).context("That earlier reading is gone")?;
             vec![Op::RestoreReading { key: key(id)?, created_at: v.created_at }]

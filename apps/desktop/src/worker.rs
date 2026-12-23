@@ -12,7 +12,7 @@
 //!
 //! Every answer arrives as an [`Ev`] and wakes the window.
 
-use papyrus_core::{Collection, Config, Feed, FeedItem, Highlight, Library, LinkView, Paper, ReadState, Reference, Status, SummaryVersion, TagCount};
+use papyrus_core::{Comparison, Collection, Config, Feed, FeedItem, Highlight, Library, LinkView, Paper, ReadState, Reference, Status, SummaryVersion, TagCount};
 use papyrus_core::homebase::{HomeEvent, HomeState, SyncReport};
 use papyrus_core::sync::Op;
 use std::sync::Arc;
@@ -34,6 +34,7 @@ pub struct Snapshot {
     pub citations: Vec<(i64, i64)>,
     pub feeds: Vec<Feed>,
     pub feed_items: Vec<FeedItem>,
+    pub comparisons: Vec<Comparison>,
     pub config: Config,
 }
 
@@ -60,6 +61,7 @@ impl Snapshot {
             citations: lib.db.citations()?,
             feeds: lib.db.feeds()?,
             feed_items: lib.db.feed_items(300)?,
+            comparisons: lib.comparisons(),
             config: lib.config.clone(),
         })
     }
@@ -69,7 +71,7 @@ pub enum Cmd {
     Add(Vec<String>),
     Retry(i64),
     AttachPdf(i64, PathBuf),
-    Delete(i64),
+    Delete(Vec<i64>),
     Star(i64, bool),
     AddTag(i64, String),
     RemoveTag(i64, String),
@@ -110,6 +112,8 @@ pub enum Cmd {
     AddHighlight(i64, usize, String, String),
     SetHighlightComment(i64, String),
     DeleteHighlight(i64),
+    /// The saved comparison of these papers (their keys) with this focus.
+    DeleteComparison(Vec<String>, String),
     /// (generation, papers, focus)
     Compare(u64, Vec<i64>, String),
     AddFeed(String, Vec<String>),
@@ -166,7 +170,8 @@ pub enum Ev {
     /// A sync with the home base ended.
     Synced(SyncReport),
     /// Papers were sent to the home base, or will be when it can be reached.
-    SentHome(usize),
+    /// With every new paper that now waits to be sent.
+    SentHome(usize, Vec<String>),
 }
 
 pub struct Worker {
@@ -416,7 +421,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                         Err(e) => send(Ev::Error(err(e))),
                                     }
                                 }
-                                send(Ev::SentHome(sent));
+                                send(Ev::SentHome(sent, lib.adding().unwrap_or_default()));
                                 let _ = home_tx.send(());
                                 true
                             }
@@ -475,11 +480,17 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 queue.push(Job::Process(id));
                                 true
                             }
-                            Cmd::Delete(id) => {
-                                if !queue.stop(id) {
-                                    queue.remove(&[id]);
+                            Cmd::Delete(ids) => {
+                                for id in ids {
+                                    if !queue.stop(id) {
+                                        queue.remove(&[id]);
+                                    }
+                                    lib.remove(id)?;
                                 }
-                                lib.remove(id)?;
+                                true
+                            }
+                            Cmd::DeleteComparison(papers, focus) => {
+                                lib.remove_comparison(&papers, &focus)?;
                                 true
                             }
                             Cmd::Star(id, on) => {

@@ -294,6 +294,41 @@ pub fn content_hash(bytes: &[u8]) -> String {
     format!("{:x}-{h:016x}", bytes.len())
 }
 
+/// A comparison saved in `comparisons/`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comparison {
+    pub path: PathBuf,
+    /// The papers' keys, in the order they were compared.
+    pub papers: Vec<String>,
+    pub focus: String,
+    pub generated: i64,
+    /// What it says, without its front matter and heading.
+    pub text: String,
+}
+
+impl Comparison {
+    /// What [`Library::save_comparison`] wrote, or nothing for another file.
+    fn parse(doc: &str, path: PathBuf) -> Option<Comparison> {
+        let (head, text) = doc.strip_prefix("---\n")?.split_once("\n---\n")?;
+        let field = |name: &str| head.lines().find_map(|l| l.strip_prefix(name)).map(str::trim);
+        let papers = field("papers:")?.strip_prefix('[')?.strip_suffix(']')?.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
+        let text = text.trim();
+        let text = if text.starts_with("# [[") { text.split_once('\n').map_or("", |(_, rest)| rest.trim()) } else { text };
+        Some(Comparison {
+            papers,
+            focus: field("focus:").unwrap_or_default().trim_matches('"').to_string(),
+            generated: field("generated:").and_then(|g| g.parse().ok()).unwrap_or(0),
+            text: text.to_string(),
+            path,
+        })
+    }
+}
+
+/// A focus as it is saved: on one line, without the quotes that go around it.
+fn one_line(focus: &str) -> String {
+    focus.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'")
+}
+
 impl Library {
     pub fn open(root: impl Into<PathBuf>) -> Result<Library> {
         let root = root.into();
@@ -969,7 +1004,7 @@ impl Library {
         let mut name: String = papers.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join("-vs-");
         name.truncate(120);
         let of = format!("papers: [{}]", papers.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join(", "));
-        let focus = focus.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'");
+        let focus = one_line(focus);
         let focus = (!focus.is_empty()).then(|| format!("focus: \"{focus}\""));
         let same = |doc: &str| {
             let head = || doc.lines().skip(1).take_while(|l| *l != "---");
@@ -983,6 +1018,28 @@ impl Library {
         doc.push_str(&format!("---\n\n# {}\n\n{md}\n", papers.iter().map(|p| format!("[[{}]]", p.key)).collect::<Vec<_>>().join(" vs ")));
         std::fs::write(&path, doc)?;
         Ok(path)
+    }
+
+    /// The saved comparisons, newest first.
+    pub fn comparisons(&self) -> Vec<Comparison> {
+        let Ok(dir) = std::fs::read_dir(self.root.join("comparisons")) else { return Vec::new() };
+        let mut all: Vec<Comparison> = dir
+            .flatten()
+            .map(|f| f.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "md"))
+            .filter_map(|p| Comparison::parse(&std::fs::read_to_string(&p).ok()?, p))
+            .collect();
+        all.sort_by(|a, b| b.generated.cmp(&a.generated).then_with(|| a.path.cmp(&b.path)));
+        all
+    }
+
+    /// Delete the comparison of these papers with this focus. One that is gone already is fine.
+    pub fn remove_comparison(&self, papers: &[String], focus: &str) -> Result<()> {
+        let focus = one_line(focus);
+        for c in self.comparisons().into_iter().filter(|c| c.papers == papers && c.focus == focus) {
+            std::fs::remove_file(&c.path).with_context(|| format!("removing {}", c.path.display()))?;
+        }
+        Ok(())
     }
 
     /// Where a comparison called `name` goes: `name.md`, or `name-2.md` and so on where that is
@@ -1273,6 +1330,33 @@ mod tests {
         let all = lib.save_comparison(&of(&keys), "", "All.").unwrap();
         keys.pop();
         assert_ne!(lib.save_comparison(&of(&keys), "", "Fewer.").unwrap(), all);
+        let _ = std::fs::remove_dir_all(&lib.root);
+    }
+
+    #[test]
+    fn saved_comparisons_are_listed_and_deleted_one_by_one() {
+        let lib = lib("comparisons");
+        let two: Vec<Paper> = ["a2020x", "b2021y"].iter().map(|k| Paper { key: k.to_string(), ..Paper::default() }).collect();
+        lib.save_comparison(&two, "", "## Designs\n\nThe same.").unwrap();
+        lib.save_comparison(&two, "the \"methods\"\nused", "Second.").unwrap();
+        // The person's own file is neither listed nor touched.
+        let own = lib.root.join("comparisons/mine.md");
+        std::fs::write(&own, "My thoughts").unwrap();
+
+        let all = lib.comparisons();
+        assert_eq!(all.len(), 2);
+        let plain = all.iter().find(|c| c.focus.is_empty()).unwrap();
+        assert_eq!((plain.papers.join(" "), plain.text.as_str()), ("a2020x b2021y".into(), "## Designs\n\nThe same."));
+        assert!(plain.generated > 0);
+
+        lib.remove_comparison(&["b2021y".into(), "a2020x".into()], "").unwrap();
+        assert_eq!(lib.comparisons().len(), 2, "not the same ones");
+        lib.remove_comparison(&plain.papers, "the \"methods\" used").unwrap();
+        let left = lib.comparisons();
+        assert_eq!((left.len(), left[0].focus.as_str()), (1, ""));
+        lib.remove_comparison(&plain.papers, "").unwrap();
+        lib.remove_comparison(&plain.papers, "").unwrap();
+        assert!(lib.comparisons().is_empty() && own.exists());
         let _ = std::fs::remove_dir_all(&lib.root);
     }
 

@@ -440,6 +440,13 @@ impl Library {
         Ok(v)
     }
 
+    /// The new papers waiting to be sent: a PDF's file name, or the DOI or link typed.
+    pub fn adding(&self) -> Result<Vec<String>> {
+        let mut v: Vec<String> = self.outgoing().iter().filter(|o| o.key.is_none()).map(Outgoing::name).collect();
+        v.extend(self.outbox()?.into_iter().filter_map(|op| if let Op::AddPaper { input } = op { Some(input) } else { None }));
+        Ok(v)
+    }
+
     /// Where PDFs wait to be sent.
     fn outgoing_dir(&self) -> PathBuf {
         self.root.join(".papyrus").join("outgoing")
@@ -1276,6 +1283,8 @@ pub struct HomeState {
     pub queue: View,
     /// What waits to be sent, in words.
     pub waiting: Vec<String>,
+    /// The new papers among them (see [`Library::adding`]).
+    pub adding: Vec<String>,
     /// When this copy was last known to be up to date (0: never).
     pub synced_at: i64,
 }
@@ -1337,6 +1346,7 @@ pub fn follow(root: &Path, wake: &Receiver<()>, on: &mut dyn FnMut(HomeEvent)) {
                 }
             }
             state.waiting = lib.waiting_for_home().unwrap_or_default();
+            state.adding = lib.adding().unwrap_or_default();
             on(HomeEvent::State(Box::new(state.clone())));
             let reading = state.queue.running.is_some() || !state.queue.waiting.is_empty() && !state.queue.paused && state.queue.held.is_none();
             // A queue that just moved has results on their way.
@@ -1368,6 +1378,8 @@ fn catch_up(lib: &Library, home: &HomeBase, state: &mut HomeState, on: &mut dyn 
     if !lib.joined(&state.status)? || state.status.went_back || since != state.status.latest || lib.has_waiting()? {
         state.syncing = true;
         state.reached = true;
+        // A big PDF takes a while to send: say what is on its way.
+        state.adding = lib.adding()?;
         on(HomeEvent::State(Box::new(state.clone())));
         let report = lib.sync_with(home, &state.status)?;
         on(HomeEvent::Synced(report));
@@ -1453,6 +1465,11 @@ mod tests {
         assert_eq!(p.status, Status::Queued, "a reading shows as waiting");
         assert_eq!(lib.db.papers().unwrap().len(), 1, "a paper to add waits for the home base, which picks its key");
         assert_eq!(lib.outbox().unwrap().len(), 3);
+        let pdf = dir.join("dropped.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7").unwrap();
+        lib.send_input(&pdf.display().to_string()).unwrap();
+        lib.send_pdf(Some("a2020"), &pdf).unwrap();
+        assert_eq!(lib.adding().unwrap(), ["dropped.pdf", "10.1000/xyz"], "new papers, not a PDF for one that is here");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

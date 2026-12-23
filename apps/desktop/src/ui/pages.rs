@@ -637,23 +637,73 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     page(s, "Following", "New papers on the topics you follow. Add what's worth reading.", body, k)
 }
 
-/// The latest comparison.
+const COMPARE: &str = "Papers side by side: designs, data, results, where they agree and disagree.";
+
+/// The saved comparisons, and how to make one.
+fn comparisons(s: &App, k: &Kit) -> El {
+    let c = &k.c;
+    let mut body = col().w_full().gap(16.0).child(
+        Button::new("Select papers to compare")
+            .variant(ButtonVariant::Contrast)
+            .control_size(ControlSize::Regular)
+            .on_press(|s: &mut App| {
+                s.go(Page::Library);
+                s.set_selecting(true);
+            })
+            .build(k)
+            .key("compare-pick")
+            .self_start(),
+    );
+    if s.snap.comparisons.is_empty() {
+        body = body.child(text("Select two or more papers that have been read, then press Compare. Your comparisons are kept here.").font(k.ty.ui).color(c.text_muted).wrap());
+        return page(s, "Compare", COMPARE, body, k);
+    }
+    let mut list = col().w_full().gap(2.0);
+    for (i, one) in s.snap.comparisons.iter().enumerate() {
+        let names: Vec<String> = one.papers.iter().map(|key| s.by_key(key).map_or_else(|| key.clone(), |p| p.display_title().to_owned())).collect();
+        let about = if one.focus.is_empty() { ago(one.generated) } else { format!("On {}, {}", one.focus, ago(one.generated)) };
+        let open = one.clone();
+        list = list.child(
+            row()
+                .key(format!("comparison-{i}"))
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .px(12.0)
+                .py(10.0)
+                .radius(k.radius.sm)
+                .hover_fill(c.hover)
+                .role("button")
+                .label(format!("Open the comparison of {}", names.join(" and ")))
+                .focusable(true)
+                .on_press(move |s: &mut App| s.open_comparison(&open))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .children(names.into_iter().map(|n| text(n).font(crate::theme::item(k)).color(c.text_base).truncate()))
+                        .child(text(about).font(k.ty.small).color(c.text_muted).truncate()),
+                )
+                .child(delete_comparison(one, k).key(format!("comparison-delete-{i}"))),
+        );
+    }
+    page(s, "Compare", COMPARE, body.child(list), k)
+}
+
+fn delete_comparison(c: &papyrus_core::Comparison, k: &Kit) -> El {
+    let what = crate::undo::Undoable::Comparison(c.papers.clone(), c.focus.clone());
+    gbtn(g::TRASH, "Delete the comparison", k).on_press(move |s: &mut App| {
+        s.compare = None;
+        s.remove(what.clone(), "Deleted a comparison");
+    })
+}
+
+/// A comparison: the one just asked for, or a saved one. Without either, the saved ones.
 pub fn compare(s: &App, k: &Kit) -> El {
     let c = &k.c;
-    let Some(run) = &s.compare else {
-        let body = col().w_full().gap(10.0).child(text("Click the columns button above the paper list, pick two or more read papers, and press Compare.").font(k.ty.ui).color(c.text_muted).wrap()).child(
-            Button::new(format!("{} Pick papers", g::COLUMNS))
-                .variant(ButtonVariant::Contrast)
-                .control_size(ControlSize::Regular)
-                .on_press(|s: &mut App| {
-                    s.go(Page::Library);
-                    s.compare_mode = true;
-                })
-                .build(k)
-                .self_start(),
-        );
-        return page(s, "Compare", "Papers side by side: designs, data, results, where they agree and disagree.", body, k);
-    };
+    let Some(run) = &s.compare else { return comparisons(s, k) };
     let mut chips = row().w_full().gap(6.0).flex_wrap().items_center();
     for id in &run.ids {
         if let Some(p) = s.paper(*id) {
@@ -664,7 +714,8 @@ pub fn compare(s: &App, k: &Kit) -> El {
     if !run.focus.is_empty() {
         chips = chips.child(text(format!("focus: {}", run.focus)).font(k.ty.small).color(c.text_muted));
     }
-    let mut body = col().w_full().gap(16.0).child(chips);
+    let back = (!s.snap.comparisons.is_empty()).then(|| Button::new("All comparisons").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut App| s.compare = None).build(k).key("compare-all").self_start());
+    let mut body = col().w_full().gap(16.0).children(back).child(chips);
     match &run.result {
         None => {
             body = body.child(
@@ -678,6 +729,7 @@ pub fn compare(s: &App, k: &Kit) -> El {
         Some(Ok((md, path))) => {
             let path = path.clone();
             let copy = md.clone();
+            let saved = s.snap.comparisons.iter().find(|c| c.path == path);
             body = body
                 .child(
                     row()
@@ -690,12 +742,14 @@ pub fn compare(s: &App, k: &Kit) -> El {
                             tx.copy(copy.clone());
                             s.notify("Copied the comparison", false);
                         }))
-                        .child(gbtn(g::FILE_TEXT, "Open the saved file", k).on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_path(&path); })),
+                        // A phone's files are inside the app, where no other app opens them.
+                        .children((!crate::phone::MOBILE).then(|| gbtn(g::FILE_TEXT, "Open the saved file", k).on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_path(&path); })))
+                        .children(saved.map(|c| delete_comparison(c, k).key("comparison-delete"))),
                 )
                 .child(markdown(&wikilinks_short(md, s), k).key("compare-md"));
         }
     }
-    page(s, "Compare", "Papers side by side: designs, data, results, where they agree and disagree.", body, k)
+    page(s, "Compare", COMPARE, body, k)
 }
 
 /// "2026-12-15" → "15 Dec 2026" (the year only when it isn't this one).

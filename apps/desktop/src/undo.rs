@@ -4,17 +4,20 @@
 use crate::state::App;
 use crate::worker::Cmd;
 
-/// How long Undo is offered.
+/// How long Undo is offered, and for several papers at once.
 pub const SECONDS: f64 = 6.0;
+const SECONDS_FOR_SEVERAL: f64 = 12.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Undoable {
-    Paper(i64),
+    Papers(Vec<i64>),
     FeedItem(i64),
     Feed(i64),
     Tag(String),
     Collection(i64),
     Highlight(i64),
+    /// A saved comparison: its papers' keys and its focus.
+    Comparison(Vec<String>, String),
 }
 
 #[derive(Clone, Debug)]
@@ -23,35 +26,57 @@ pub struct Pending {
     /// "Removed “DESeq2”".
     pub label: String,
     pub at: f64,
+    /// The paper that was open, if it is among them.
+    open: Option<i64>,
 }
 
 impl App {
+    /// Remove papers from the library, offering Undo first.
+    pub fn remove_papers(&mut self, ids: Vec<i64>) {
+        let label = match ids[..] {
+            [] => return,
+            [id] => match self.paper(id) {
+                Some(p) => format!("Removed “{}”", crate::ui::detail::short(p.display_title())),
+                None => return,
+            },
+            _ => format!("Removed {} papers", ids.len()),
+        };
+        self.remove(Undoable::Papers(ids), label);
+    }
+
     /// Remove something, offering Undo first.
     pub fn remove(&mut self, what: Undoable, label: impl Into<String>) {
         self.commit_removal();
-        if let Undoable::Paper(id) = what
-            && self.selected == Some(id)
-        {
-            // On to the next paper in the list, else the one before.
-            let ids: Vec<i64> = self.visible().iter().map(|p| p.id).collect();
-            let at = ids.iter().position(|x| *x == id).unwrap_or(0);
-            self.selected = ids.get(at + 1).or(at.checked_sub(1).and_then(|i| ids.get(i))).copied();
-            self.reading = false;
-            self.paper_open = false;
-            self.load_notes();
+        let mut open = None;
+        let mut seconds = SECONDS;
+        if let Undoable::Papers(gone) = &what {
+            if gone.len() > 1 {
+                seconds = SECONDS_FOR_SEVERAL;
+            }
+            self.picked.retain(|id| !gone.contains(id));
+            open = self.selected.filter(|id| gone.contains(id));
+            if let Some(id) = open {
+                // On to the next paper in the list that stays, else the one before.
+                let ids: Vec<i64> = self.visible().iter().map(|p| p.id).collect();
+                let at = ids.iter().position(|x| *x == id).unwrap_or(0);
+                self.selected = ids.iter().skip(at + 1).chain(ids.iter().take(at).rev()).find(|x| !gone.contains(x)).copied();
+                self.reading = false;
+                self.paper_open = false;
+                self.load_notes();
+            }
         }
         if matches!(what, Undoable::FeedItem(id) if self.feed_at == Some(id)) {
             self.feed_at = None;
         }
-        self.undo = Some(Pending { what, label: label.into(), at: self.now + SECONDS });
+        self.undo = Some(Pending { what, label: label.into(), at: self.now + seconds, open });
         self.hide_removed();
     }
 
     /// Take the pending removal back.
     pub fn undo_removal(&mut self) {
         if let Some(p) = self.undo.take() {
-            if let Undoable::Paper(id) = p.what {
-                self.selected = Some(id);
+            if p.open.is_some() {
+                self.selected = p.open;
             }
             // The snapshot without it comes back with it.
             self.send(Cmd::Refresh);
@@ -67,12 +92,13 @@ impl App {
     pub fn commit_removal(&mut self) {
         let Some(p) = self.undo.take() else { return };
         self.send(match p.what {
-            Undoable::Paper(id) => Cmd::Delete(id),
+            Undoable::Papers(ids) => Cmd::Delete(ids),
             Undoable::FeedItem(id) => Cmd::DismissFeedItem(id),
             Undoable::Feed(id) => Cmd::DeleteFeed(id),
             Undoable::Tag(t) => Cmd::DeleteTag(t),
             Undoable::Collection(id) => Cmd::DeleteCollection(id),
             Undoable::Highlight(id) => Cmd::DeleteHighlight(id),
+            Undoable::Comparison(papers, focus) => Cmd::DeleteComparison(papers, focus),
         });
     }
 
@@ -81,9 +107,9 @@ impl App {
         let Some(p) = &self.undo else { return };
         let snap = &mut self.snap;
         match &p.what {
-            Undoable::Paper(id) => {
-                // Its tags and collections count one fewer.
-                if let Some(p) = snap.papers.iter().find(|x| x.id == *id) {
+            Undoable::Papers(ids) => {
+                // Their tags and collections count fewer.
+                for p in snap.papers.iter().filter(|x| ids.contains(&x.id)) {
                     for t in &mut snap.tags {
                         if p.tags.contains(&t.tag) {
                             t.count = t.count.saturating_sub(1);
@@ -96,12 +122,12 @@ impl App {
                     }
                     snap.tags.retain(|t| t.count > 0);
                 }
-                snap.papers.retain(|x| x.id != *id);
-                snap.links.remove(id);
+                snap.papers.retain(|x| !ids.contains(&x.id));
+                snap.links.retain(|id, _| !ids.contains(id));
                 for l in snap.links.values_mut() {
-                    l.retain(|x| x.other_id != *id);
+                    l.retain(|x| !ids.contains(&x.other_id));
                 }
-                snap.citations.retain(|(a, b)| a != id && b != id);
+                snap.citations.retain(|(a, b)| !ids.contains(a) && !ids.contains(b));
             }
             Undoable::FeedItem(id) => snap.feed_items.retain(|x| x.id != *id),
             Undoable::Feed(id) => {
@@ -127,6 +153,7 @@ impl App {
                     hs.retain(|h| h.id != *id);
                 }
             }
+            Undoable::Comparison(papers, focus) => snap.comparisons.retain(|c| c.papers != *papers || c.focus != *focus),
         }
     }
 }

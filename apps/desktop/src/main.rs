@@ -167,6 +167,14 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         }
         s.page = Page::Queue;
     }),
+    ("sending", |s| {
+        (SCENES.iter().find(|(n, _)| *n == "home-base").unwrap().1)(s);
+        s.home.syncing = true;
+        s.home.adding = vec!["A genomic catalog of bacterial symbionts.pdf".into()];
+        s.page = Page::Library;
+        s.set_filter(Filter::All);
+        s.paper_open = false;
+    }),
     ("home-base-settings", |s| {
         (SCENES.iter().find(|(n, _)| *n == "home-base").unwrap().1)(s);
         s.page = Page::Settings;
@@ -236,9 +244,10 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         }
     }),
     ("picking", |s| {
-        s.compare_mode = true;
+        s.paper_open = false;
+        s.selecting = true;
         let ids: Vec<i64> = s.snap.papers.iter().filter(|p| p.status == papyrus_core::Status::Ready).take(3).map(|p| p.id).collect();
-        s.compare_sel = ids;
+        s.picked = ids;
     }),
     ("compare", |s| {
         let ids: Vec<i64> = s.snap.papers.iter().filter(|p| p.status == papyrus_core::Status::Ready && p.key != "li2013aligning").map(|p| p.id).collect();
@@ -251,6 +260,11 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         });
         s.compare = Some(state::CompareRun { generation: 1, ids, focus: "small sample sizes".into(), result });
         s.page = Page::Compare;
+    }),
+    ("comparisons", |s| s.page = Page::Compare),
+    ("row-menu", |s| {
+        s.paper_open = false;
+        s.row_menu = s.snap.papers.get(1).map(|p| (p.id, rune::PointerPress { x: 180.0, y: 300.0 }));
     }),
     // One screen at a time: with `--size 393x852`.
     ("phone-menu", |s| drop(s.menu.open())),

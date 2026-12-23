@@ -753,3 +753,31 @@ fn notes_edited_on_two_devices_keep_both_edits() {
     server.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_comparison_deleted_on_a_device_goes_from_the_home_base_too() {
+    let dir = folder("comparisons");
+    let base = Library::open(dir.join("home")).unwrap();
+    add(&base, "k2020", None, "A study of something quite particular");
+    add(&base, "l2021", None, "Another study of something else");
+    let (server, home) = serve(dir.join("home"));
+    let mac = Library::open(dir.join("mac")).unwrap();
+    mac.sync(&home).unwrap();
+    for lib in [&base, &mac] {
+        let papers = [paper(lib, "k2020").unwrap(), paper(lib, "l2021").unwrap()];
+        // The home base has one more, so the same comparison has another file name there.
+        if lib.root == base.root {
+            lib.save_comparison(&papers, "data", "Asked on the phone.").unwrap();
+        }
+        lib.save_comparison(&papers, "", "Asked on the Mac.").unwrap();
+    }
+
+    mac.send(Op::DeleteComparison { papers: vec!["k2020".into(), "l2021".into()], focus: String::new() }).unwrap();
+    assert!(mac.comparisons().is_empty());
+    assert_eq!(mac.waiting_for_home().unwrap(), ["Delete the comparison of 2 papers"]);
+    let r = mac.sync(&home).unwrap();
+    assert!(r.rejected.is_empty(), "{r:?}");
+    assert_eq!(base.comparisons().iter().map(|c| c.focus.as_str()).collect::<Vec<_>>(), ["data"]);
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
