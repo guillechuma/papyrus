@@ -90,7 +90,7 @@ fn main() -> Result<()> {
     match cmd.as_str() {
         "add" => {
             for input in rest {
-                let (id, dup) = lib.add(input)?;
+                let (id, dup) = lib.add(&papyrus_core::fetch::resolve_link(input))?;
                 if dup {
                     println!("already in the library: {}", lib.db.paper(id)?.key);
                     continue;

@@ -49,8 +49,11 @@ To read on several devices, see [Home base](#home-base) and [iPhone and iPad](#i
   PDF, reading, notes and figures, from the home base and every device; backups made before still
   have it.
 - **Find a paper.** Type a title, or some words of it and an author, in the box above the list:
-  the matches show there, and one click adds the paper. A DOI, an arXiv id or a link is added
-  straight away.
+  the matches show there, and one click adds the paper. A DOI, an arXiv id or a link (a
+  publisher's page, PubMed, PMC) is added straight away.
+- **Duplicates.** A paper you have already is not added again, whether it comes as a DOI, a link or
+  another copy of its PDF. A preprint and its published version are both kept, and each tells you
+  of the other, so you can remove one.
 - **Following.** Follow topics to get recent papers from arXiv, bioRxiv/medRxiv (via Europe PMC)
   and, optionally, PubMed, or follow everything new in a bioRxiv subject (Genomics,
   Neuroscience…), narrowed by words if you like. Checked every six hours.

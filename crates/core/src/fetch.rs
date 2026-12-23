@@ -125,6 +125,73 @@ pub fn find_arxiv(s: &str) -> Option<String> {
     if ok { Some(num.to_string()) } else { None }
 }
 
+/// The arXiv id stamped on the margin of a PDF's first page, `arXiv:1706.03762v7 [cs.CL] 2 Aug
+/// 2023`: a paper cited there has no subject in brackets.
+pub fn arxiv_stamp(page: &str) -> Option<String> {
+    page.match_indices("arXiv:").find_map(|(i, _)| {
+        let mut words = page[i..].split_whitespace();
+        let id = find_arxiv(words.next()?)?;
+        words.next()?.starts_with('[').then_some(id)
+    })
+}
+
+/// Whether a DOI is a preprint server's. Cold Spring Harbor's journals share bioRxiv's older
+/// prefix, but their DOIs go on with a letter.
+pub fn is_preprint(doi: &str) -> bool {
+    let d = doi.to_ascii_lowercase();
+    ["10.48550/", "10.64898/", "10.21203/rs.", "10.20944/preprints", "10.26434/chemrxiv", "10.31234/", "10.31219/"].iter().any(|p| d.starts_with(p))
+        || d.strip_prefix("10.1101/").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// What a link that has no DOI in it calls its paper.
+#[derive(Debug, PartialEq)]
+enum LinkId {
+    Pubmed(String),
+    Pmc(String),
+    /// Elsevier's number (Cell, The Lancet, ScienceDirect).
+    Pii(String),
+}
+
+fn link_id(link: &str) -> Option<LinkId> {
+    let link = percent_decode(link.split(['?', '#']).next()?);
+    let mut parts = link.split("://").last()?.split('/');
+    let host = parts.next()?.to_ascii_lowercase();
+    let parts: Vec<&str> = parts.collect();
+    let digits = |s: &&&str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    if host.ends_with("ncbi.nlm.nih.gov") || host.ends_with("europepmc.org") {
+        let pmc = parts.iter().find(|s| s.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("pmc")) && digits(&&&s[3..]));
+        if let Some(id) = pmc {
+            return Some(LinkId::Pmc(id.to_ascii_uppercase()));
+        }
+        let pubmed = host.starts_with("pubmed.") || parts.iter().any(|s| s.eq_ignore_ascii_case("pubmed") || s.eq_ignore_ascii_case("med"));
+        return parts.iter().find(digits).filter(|_| pubmed).map(|id| LinkId::Pubmed(id.to_string()));
+    }
+    if ["sciencedirect.com", "cell.com", "thelancet.com"].iter().any(|h| host.ends_with(h)) {
+        return parts.iter().find_map(|s| {
+            let id: String = s.chars().filter(|c| !matches!(c, '-' | '(' | ')')).collect();
+            (id.len() == 17 && id.starts_with('S') && id[1..].bytes().all(|c| c.is_ascii_digit() || c == b'X')).then_some(LinkId::Pii(id))
+        });
+    }
+    None
+}
+
+/// The DOI a publisher's page gives in its `<meta>` tags, as it does for Google Scholar.
+fn page_doi(html: &str) -> Option<String> {
+    let tags: Vec<String> = html.split("<meta").skip(1).filter_map(|t| Some(t.split_once('>')?.0.replace('\'', "\""))).collect();
+    ["citation_doi", "prism.doi", "dc.identifier"].iter().find_map(|name| {
+        tags.iter().filter(|t| t.to_ascii_lowercase().contains(&format!("=\"{name}"))).find_map(|t| find_doi(t))
+    })
+}
+
+/// The DOI of the paper a link leads to, for one that has none in it: what to add instead of the
+/// link. Anything else, and a link that doesn't say, comes back as it is.
+pub fn resolve_link(input: &str) -> String {
+    match parse_input(input) {
+        Ok(Input::PdfUrl(u)) => Fetcher::quick().link_doi(&u).unwrap_or_else(|| input.to_string()),
+        _ => input.to_string(),
+    }
+}
+
 /// Read what the person typed or dropped.
 pub fn parse_input(raw: &str) -> Result<Input> {
     let s = raw.trim().trim_matches('"').trim_matches('\'');
@@ -416,6 +483,41 @@ impl Fetcher {
     pub fn new(email: Option<String>) -> Fetcher {
         let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).user_agent(UA).build();
         Fetcher { agent: config.into(), email: email.filter(|e| e.contains('@')) }
+    }
+
+    /// For a look while the person waits.
+    fn quick() -> Fetcher {
+        let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(12))).user_agent(UA).build();
+        Fetcher { agent: config.into(), email: None }
+    }
+
+    /// The DOI of the paper a link leads to. PubMed's and Elsevier's pages turn programs away, but
+    /// Europe PMC and Crossref know their numbers; other pages are asked.
+    pub fn link_doi(&self, link: &str) -> Option<String> {
+        let europepmc = |q: String| self.europepmc_query(&q, "CITED desc", "", 1).ok()?.into_iter().next().map(|f| f.ident);
+        let known = match link_id(link) {
+            Some(LinkId::Pubmed(id)) => europepmc(format!("EXT_ID:{id} AND SRC:MED")),
+            Some(LinkId::Pmc(id)) => europepmc(format!("PMCID:{id}")),
+            Some(LinkId::Pii(id)) => self.get_json(&format!("https://api.crossref.org/works?filter=alternative-id:{id}&rows=2&select=DOI")).ok().and_then(|v| match v["message"]["items"].as_array()?.as_slice() {
+                [one] => json_str(&one["DOI"]),
+                _ => None,
+            }),
+            None => None,
+        };
+        known.or_else(|| {
+            let mut resp = self.agent.get(link).header("Accept", "text/html,*/*;q=0.5").call().ok()?;
+            let mut page = Vec::new();
+            resp.body_mut().with_config().limit(MAX_PDF).reader().take(2 << 20).read_to_end(&mut page).ok()?;
+            (!page.starts_with(b"%PDF-")).then(|| page_doi(&String::from_utf8_lossy(&page)))?
+        })
+    }
+
+    /// What is known of the paper with this DOI, from arXiv for its own.
+    pub fn meta(&self, doi: &str) -> Result<Meta> {
+        match doi.to_ascii_lowercase().strip_prefix("10.48550/arxiv.") {
+            Some(id) => self.arxiv_meta(id),
+            None => self.crossref(doi),
+        }
     }
 
     fn get_json(&self, url: &str) -> Result<Value> {
@@ -1024,6 +1126,36 @@ mod tests {
         let f = openalex_found(&serde_json::json!({"doi": "https://doi.org/10.1186/gb-2014-15-2-r29", "display_name": "voom", "primary_location": null})).unwrap();
         assert_eq!(f.ident, "10.1186/gb-2014-15-2-r29");
         assert!(openalex_found(&serde_json::json!({"doi": null, "display_name": "x"})).is_none());
+    }
+
+    #[test]
+    fn links_without_a_doi_say_which_paper_they_are() {
+        let id = |s: &str| Some(s.to_string());
+        for (link, want) in [
+            ("https://pubmed.ncbi.nlm.nih.gov/25516281/", Some(LinkId::Pubmed(id("25516281").unwrap()))),
+            ("https://www.ncbi.nlm.nih.gov/pubmed/25516281?dopt=Abstract", Some(LinkId::Pubmed("25516281".into()))),
+            ("https://pmc.ncbi.nlm.nih.gov/articles/PMC4302049/", Some(LinkId::Pmc("PMC4302049".into()))),
+            ("https://europepmc.org/article/MED/25516281", Some(LinkId::Pubmed("25516281".into()))),
+            ("https://www.cell.com/cell/fulltext/S0092-8674(18)30787-6", Some(LinkId::Pii("S0092867418307876".into()))),
+            ("https://www.sciencedirect.com/science/article/pii/S0092867418307876?via%3Dihub", Some(LinkId::Pii("S0092867418307876".into()))),
+            ("https://www.nature.com/articles/s41587-026-03213-1", None),
+            ("https://www.ncbi.nlm.nih.gov/gene/7157", None),
+        ] {
+            assert_eq!(link_id(link), want, "{link}");
+        }
+        assert_eq!(page_doi(r#"<head><meta name="dc.title" content="On 10.1000/other"/><meta name="prism.doi" content="doi:10.1038/s41587-026-03213-1"/></head>"#), id("10.1038/s41587-026-03213-1"));
+        assert_eq!(page_doi("<meta content='10.1234/abc.5' name='citation_doi'>"), id("10.1234/abc.5"));
+        assert_eq!(page_doi("<p>cites 10.1234/abc.5</p>"), None);
+        // Not a link to look up: nothing is asked.
+        assert_eq!(resolve_link("10.1038/nature12373"), "10.1038/nature12373");
+    }
+
+    #[test]
+    fn arxiv_stamps_and_preprints_are_told_apart() {
+        assert_eq!(arxiv_stamp("Ba et al. arXiv:1607.06450, 2016.\narXiv:1706.03762v7 [cs.CL] 2 Aug 2023").as_deref(), Some("1706.03762"));
+        assert_eq!(arxiv_stamp("arXiv preprint arXiv:1607.06450, 2016. [5] Someone"), None);
+        assert!(is_preprint("10.1101/002832") && is_preprint("10.48550/arXiv.1706.03762"));
+        assert!(!is_preprint("10.1101/gr.107524.110") && !is_preprint("10.1186/s13059-014-0550-8"));
     }
 
     #[test]

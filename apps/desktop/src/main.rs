@@ -167,6 +167,15 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         }
         s.page = Page::Queue;
     }),
+    ("twin", |s| {
+        s.staged = true;
+        if let Some(mut p) = s.snap.papers.iter().find(|p| p.authors.len() > 1).cloned() {
+            s.select(p.id);
+            (p.id, p.key, p.doi) = (9999, "preprint".into(), Some("10.1101/002832".into()));
+            s.snap.papers.push(p);
+            s.tab = Tab::Overview;
+        }
+    }),
     ("sending", |s| {
         (SCENES.iter().find(|(n, _)| *n == "home-base").unwrap().1)(s);
         s.home.syncing = true;

@@ -626,4 +626,25 @@ mod tests {
         assert!(w.rt.state.toast.as_ref().is_some_and(|(m, _)| m.starts_with("Added")));
         assert_eq!(w.rt.state.selected, before);
     }
+
+    #[test]
+    fn a_preprint_and_its_article_are_told_of() {
+        let mut w = Window::new((1200.0, 800.0));
+        w.rt.update(|s, _| {
+            for (i, doi) in [(0, "10.1101/002832"), (1, "10.1186/s13059-014-0550-8")] {
+                let p = &mut s.snap.papers[i];
+                (p.title, p.authors, p.doi) = (["Moderated estimation of fold change", "Moderated Estimation of Fold-Change."][i].into(), vec!["Michael Love".into()], Some(doi.into()));
+            }
+            s.select(3);
+        });
+        w.wait(0.5);
+        assert!(w.rt.find("twin").is_none(), "papers of their own");
+        w.rt.update(|s, _| s.select(1));
+        w.wait(0.5);
+        w.press("twin-open");
+        assert_eq!(w.rt.state.selected, Some(2));
+        w.press("twin-remove");
+        assert!(matches!(&w.rt.state.undo, Some(p) if matches!(&p.what, Undoable::Papers(ids) if ids == &[2])));
+        assert!(w.rt.find("twin").is_none());
+    }
 }

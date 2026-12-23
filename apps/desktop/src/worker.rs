@@ -433,7 +433,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                             Cmd::Add(inputs) => {
                                 let mut out = Vec::new();
                                 for i in inputs {
-                                    let r = lib.add(&i);
+                                    let r = lib.add(&papyrus_core::fetch::resolve_link(&i));
                                     if let Ok((id, false)) = &r {
                                         queue.push(Job::Process(*id));
                                     }

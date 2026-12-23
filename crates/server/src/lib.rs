@@ -363,7 +363,16 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
                 #[serde(default)]
                 ids: Vec<String>,
             }
-            let body: Body = json_body(req)?;
+            let mut body: Body = json_body(req)?;
+            // Links are looked up before anyone else has to wait, and not for long.
+            let started = Instant::now();
+            for op in &mut body.ops {
+                if let Op::AddPaper { input } = op
+                    && started.elapsed() < Duration::from_secs(30)
+                {
+                    *input = papyrus_core::fetch::resolve_link(input);
+                }
+            }
             let _one = shared.edits.lock().unwrap_or_else(|e| e.into_inner());
             let results = sync::apply_all(lib, &shared.queue, &body.ops, &body.ids);
             if let Some((op, r)) = body.ops.iter().zip(&results).find(|(_, r)| r.later) {

@@ -499,7 +499,7 @@ impl Library {
             }
             // The PDF of a paper already here (fetched through a library's access, say): it goes
             // to that paper, and is read if the paper was waiting for it.
-            if let Some(other) = crate::extract::pdf_doi(path).and_then(|d| self.db.find_by_doi(&d).ok().flatten()) {
+            if let Some(other) = crate::extract::pdf_dois(path).iter().find_map(|d| self.db.find_by_doi(d).ok().flatten()) {
                 if other.pdf.is_some() {
                     return Ok((other.id, true));
                 }
@@ -693,10 +693,12 @@ impl Library {
 
         // 1. Metadata and full text.
         self.step(&mut p, Status::Fetching, "Looking up the paper…", progress)?;
+        // A link that could not be looked up when it was added.
+        if p.doi.is_none() && p.pdf.is_none() {
+            p.doi = p.url.as_deref().and_then(|u| fetcher.link_doi(u));
+        }
         if let Some(doi) = p.doi.clone() {
-            let lower = doi.to_ascii_lowercase();
-            let meta = if let Some(a) = lower.strip_prefix("10.48550/arxiv.") { fetcher.arxiv_meta(a) } else { fetcher.crossref(&doi) };
-            match meta {
+            match fetcher.meta(&doi) {
                 Ok(mut m) => {
                     let refs = m.references.take();
                     Self::apply_meta(&mut p, m);
@@ -769,7 +771,7 @@ impl Library {
                         bail!("Already in the library as {} ({})", other.key, other.display_title());
                     }
                     p.doi = Some(doi.clone());
-                    if let Ok(m) = fetcher.crossref(&doi) {
+                    if let Ok(m) = fetcher.meta(&doi) {
                         Self::apply_meta(&mut p, m);
                     }
                 }
@@ -1392,7 +1394,7 @@ mod tests {
         let id = lib.db.insert(&Paper { key: "doe2024paper".into(), doi: Some("10.1234/waiting.5".into()), status: Status::NeedsPdf, ..Paper::default() }).unwrap();
         let file = dir.join("download.pdf");
         std::fs::write(&file, pdf_saying("Journal of Tests. doi:10.1234/waiting.5")).unwrap();
-        assert_eq!(crate::extract::pdf_doi(&file).as_deref(), Some("10.1234/waiting.5"));
+        assert_eq!(crate::extract::pdf_dois(&file), ["10.1234/waiting.5"]);
         // It goes to that paper, to be read.
         assert_eq!(lib.add(file.to_str().unwrap()).unwrap(), (id, false));
         let p = lib.db.paper(id).unwrap();
