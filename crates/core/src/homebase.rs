@@ -351,6 +351,11 @@ impl std::fmt::Display for Unreachable {
 
 impl std::error::Error for Unreachable {}
 
+/// Whether what went wrong is that the home base did not answer: what was to be sent waits.
+pub fn is_unreachable(e: &anyhow::Error) -> bool {
+    e.is::<Unreachable>()
+}
+
 /// The home base answered, and the answer was no: trying again won't help.
 #[derive(Debug)]
 struct Refused(String);
@@ -591,7 +596,7 @@ impl Library {
     }
 
     /// The home base's status, as it concerns this device.
-    fn status_of(&self, home: &HomeBase) -> Result<BaseStatus> {
+    pub fn status_of(&self, home: &HomeBase) -> Result<BaseStatus> {
         let since = self.db.meta("since")?.and_then(|s| s.parse().ok()).unwrap_or(0);
         let run = self.db.meta("run")?.unwrap_or_default();
         let status = home.status(&run, since)?;
@@ -612,7 +617,9 @@ impl Library {
     pub fn sync(&self, home: &HomeBase) -> Result<SyncReport> {
         // Asked for: papers it couldn't take before are tried at once.
         self.db.set_meta("papers_retry_at", "0")?;
-        self.sync_waiting(home)
+        let report = self.sync_waiting(home)?;
+        self.db.set_meta("synced_at", &crate::db::now().to_string())?;
+        Ok(report)
     }
 
     /// A sync that leaves papers the home base couldn't take until their time comes.

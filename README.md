@@ -109,6 +109,29 @@ highlights.
 Built with [Rune](https://github.com/anomalyco/rune). PDFs are read and shown with
 [Darkline](https://github.com/anomalyco/darkline). Set in OpenMono Nerd.
 
+## From a terminal, and for agents
+
+`papyrus-cli` does what the app does, on the same library: list, search and read papers and their
+text, find and add them, ask and compare, tag, take notes, highlight, remove.
+`papyrus-cli --help` lists the commands.
+
+```sh
+papyrus-cli find "attention is all you need"
+papyrus-cli add 10.48550/arXiv.1706.03762 --wait    # until it has been read
+papyrus-cli text --find "positional encoding"       # in the papers' own text, with the page
+papyrus-cli show vaswani2017attention --json
+```
+
+Every command takes `--json`, and the exit status tells a mistake from a paper that isn't there or
+a home base that can't be reached. Deletions need `--yes`.
+
+To teach Claude Code, or another agent that takes skills, to use it:
+
+```sh
+mkdir -p ~/.claude/skills/papyrus
+papyrus-cli skill > ~/.claude/skills/papyrus/SKILL.md
+```
+
 ## Who reads, and what it can see
 
 Papyrus reads papers with a coding agent you are already logged in to, run headless with

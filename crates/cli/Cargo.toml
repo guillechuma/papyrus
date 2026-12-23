@@ -12,4 +12,9 @@ path = "src/main.rs"
 papyrus-core = { workspace = true }
 papyrus-server = { workspace = true }
 anyhow = "1"
+clap = { version = "4", features = ["derive"] }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+# What the tests shared with the server's use.
+ureq = { version = "3", features = ["json"] }
