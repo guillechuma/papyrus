@@ -7,7 +7,10 @@ equations and a glossary. It tags the paper and links it to related ones in your
 
 ![A paper open in Papyrus](docs/papyrus.png)
 
-Everything stays in a folder of your own, as Markdown notes and PDFs that also open in Obsidian.
+Your library lives in a folder of your own, as Markdown notes and PDFs that also open in Obsidian.
+Storage is local; reading isn't necessarily local. Your configured AI reader receives paper text,
+tags, library catalog entries and optionally figures. Ask and Compare can read your notes and full
+texts. Check your model provider's data policy before using confidential material.
 
 ## Start
 
@@ -234,9 +237,11 @@ comparisons/<a>-vs-<b>.md saved comparisons
 .papyrus/ui.json          where you left off (paper, tab, scroll, PDF page)
 ```
 
-**Write your notes in Papyrus, not in these files.** Papyrus writes a paper's note again whenever the
-paper changes, and anything typed into the file elsewhere, in Obsidian for example, is lost. Notes
-of your own in other files are left alone, and can link to papers with `[[key]]`.
+**Write your notes in Papyrus.** The Markdown files are generated, not two-way editors. Before
+replacing or removing a note edited outside Papyrus, Papyrus saves a copy in
+`notes/recovered/<key>/`. Older notes without a fingerprint are kept there too on their first
+rewrite. These copies stay on that device even if you delete the paper; they aren't synced or
+included in `.papyrus` exports. Your own separate notes can link to papers with `[[key]]`.
 
 If `config.json` has a mistake in it, Papyrus says where and doesn't open the library, rather than
 starting with other settings.
@@ -248,8 +253,10 @@ index when both copies change.
 Full text comes from open-access sources only: arXiv, bioRxiv/medRxiv, Unpaywall (set a
 contact e-mail in Settings to enable it), OpenAlex, Semantic Scholar, the publisher's PDF links
 in Crossref, and Europe PMC (PDF, else its full-text XML).
-When none has the paper, it is marked **Needs PDF**. Drop the PDF on the window, or save it to
-the inbox: it finds its paper by DOI. Set your library's proxy link in Settings and such papers
+When none has the paper, it is marked **Needs PDF**. Use **Choose the PDF** on that paper to
+attach its missing file. Dropping on the window or saving to the inbox adds to the library by DOI
+or file contents, regardless of which paper is selected. An attachment cannot overwrite an existing
+PDF. Set your library's proxy link in Settings and such papers
 get a "Through my library" button.
 
 ## Keys

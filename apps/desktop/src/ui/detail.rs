@@ -1124,13 +1124,15 @@ impl App {
 
 fn notes_tab(s: &App, k: &Kit) -> El {
     let hl = s.selected_paper().map(|p| highlights(s, p, k));
+    let pending = s.notes_for.and_then(|id| s.notes_sent.get(&id));
+    let failed = pending.is_some_and(|edit| edit.failed);
     col()
         .w_full()
         .gap(10.0)
         .children(hl)
         .child(rune::el().w_full().h(1.0).fill(k.c.border_weak).my(6.0))
         .child(crate::theme::heading("My notes", k))
-        .child(text("Your notes are saved into the paper's Markdown note under “My notes”.").font(k.ty.small).color(k.c.text_muted).wrap())
+        .child(text("Edit here. Papyrus regenerates the Markdown file and keeps external edits in notes/recovered/.").font(k.ty.small).color(k.c.text_muted).wrap())
         .child(
             TextArea::new(&s.notes)
                 .placeholder("Thoughts, how it relates to your work, things to try…")
@@ -1142,10 +1144,11 @@ fn notes_tab(s: &App, k: &Kit) -> El {
                 .build(k)
                 .key("notes-editor"),
         )
-        .child(Button::new("Save notes").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(|s: &mut App| {
-            s.save_notes();
-            s.notify("Notes saved", false);
-        })
+        .children(pending.map(|_| {
+            let (msg, color) = if failed { ("Not saved. Retry before closing Papyrus.", k.c.danger.icon) } else { ("Saving…", k.c.text_muted) };
+            text(msg).font(k.ty.small).color(color).wrap()
+        }))
+        .child(Button::new(if failed { "Retry save" } else { "Save notes" }).variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(App::save_notes)
         .build(k)
         .key("save-notes")
         .self_start())

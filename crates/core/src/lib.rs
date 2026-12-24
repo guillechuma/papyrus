@@ -14,6 +14,7 @@ pub mod merge;
 pub mod model;
 pub mod figures;
 pub mod note;
+mod note_file;
 pub mod pages;
 pub mod queue;
 pub mod sources;

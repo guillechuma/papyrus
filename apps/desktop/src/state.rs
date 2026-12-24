@@ -959,6 +959,9 @@ impl App {
                 Ev::NotesSaved(id, text) => {
                     if self.notes_sent.get(&id).is_some_and(|s| s.text == text) {
                         self.notes_sent.remove(&id);
+                        if self.notes_for == Some(id) && self.notes.text == text && self.tab == Tab::Notes {
+                            self.notify(if self.on_home_base() { "Notes saved locally for sync" } else { "Notes saved" }, false);
+                        }
                     }
                 }
                 Ev::NotesNotSaved(id, text) => {
@@ -1482,6 +1485,23 @@ mod tests {
         s.drain();
         assert_eq!(s.notes.text, "new, then more elsewhere");
         assert_eq!(saved(&cmds), [(1, "new".into())], "saved once");
+    }
+
+    #[test]
+    fn only_the_current_edit_gets_a_save_confirmation() {
+        let (mut s, evs, _cmds) = app(vec![paper(1, "")]);
+        s.tab = Tab::Notes;
+        for text in ["one", "two"] {
+            s.notes = TextEdit::new(text);
+            s.save_notes();
+        }
+        assert!(s.toast.is_none());
+        evs.send(Ev::NotesSaved(1, "one".into())).unwrap();
+        s.drain();
+        assert!(s.toast.is_none());
+        evs.send(Ev::NotesSaved(1, "two".into())).unwrap();
+        s.drain();
+        assert_eq!(s.toast, Some(("Notes saved".into(), false)));
     }
 
     #[test]

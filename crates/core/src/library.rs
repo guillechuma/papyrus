@@ -649,6 +649,7 @@ impl Library {
         if key == p.key {
             return Ok(());
         }
+        self.preserve_note(&p.key)?;
         let mut new = Paper { key, ..p.clone() };
         let pdf = self.pdf_path(p).map(|from| (from, format!("pdfs/{}.pdf", new.key)));
         if let Some((_, rel)) = &pdf {
@@ -1236,14 +1237,6 @@ impl Library {
         Ok(errors)
     }
 
-    /// Write (or rewrite) a paper's Markdown note.
-    pub fn write_note(&self, p: &Paper) -> Result<()> {
-        let md = self.note_markdown(p)?;
-        let path = self.note_path(&p.key);
-        self.stage(&self.root.join("notes"), md.as_bytes())?.replace(&path)?;
-        Ok(())
-    }
-
     /// Rewrite every note (after renaming tags or collections).
     pub fn write_all_notes(&self) -> Result<()> {
         for p in self.db.papers()? {
@@ -1256,6 +1249,7 @@ impl Library {
     pub fn remove(&self, id: i64) -> Result<()> {
         let p = self.db.paper(id)?;
         let linked: Vec<i64> = self.db.links_of(id)?.into_iter().map(|l| l.other_id).collect();
+        self.preserve_note(&p.key)?;
         self.db.delete(id)?;
         let _ = std::fs::remove_file(self.note_path(&p.key));
         let _ = std::fs::remove_file(self.text_path(&p.key));
@@ -1317,6 +1311,37 @@ mod tests {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         Library { db: crate::db::Db::open(&root.join("l.db")).unwrap(), root, config: Config::default() }
+    }
+
+    #[test]
+    fn external_notes_survive_regeneration_and_removal() {
+        let lib = lib("external-notes");
+        let id = lib.db.insert(&Paper { key: "study".into(), ..Paper::default() }).unwrap();
+        let path = lib.note_path("study");
+        let recovered = lib.root.join("notes/recovered/study");
+        lib.edit_notes(id, None, "first").unwrap();
+        lib.edit_notes(id, None, "second").unwrap();
+        assert!(!recovered.exists(), "normal edits do not create copies");
+        let edited = std::fs::read_to_string(&path).unwrap().replace("second", "edited in Obsidian");
+        std::fs::write(&path, &edited).unwrap();
+        lib.edit_notes(id, None, "third").unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("third"));
+        let copies = || std::fs::read_dir(&recovered).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect::<Vec<_>>();
+        assert_eq!(copies(), [edited]);
+        std::fs::write(&path, "legacy note").unwrap();
+        lib.remove(id).unwrap();
+        assert!(copies().contains(&"legacy note".to_string()));
+    }
+
+    #[test]
+    fn failed_recovery_leaves_the_external_file_in_place() {
+        let lib = lib("blocked-recovery");
+        let id = lib.db.insert(&Paper { key: "study".into(), ..Paper::default() }).unwrap();
+        let path = lib.note_path("study");
+        std::fs::write(&path, "my text").unwrap();
+        std::fs::write(lib.root.join("notes/recovered"), "not a directory").unwrap();
+        assert!(lib.write_note(&lib.db.paper(id).unwrap()).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "my text");
     }
 
     #[test]
