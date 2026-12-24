@@ -157,19 +157,17 @@ pub struct Item {
     pub detail: String,
     pub keys: String,
     pub act: Act,
-    /// Extra words it is found by (authors, citekey, year).
-    words: String,
 }
 
 fn item(title: impl Into<String>, detail: &str, act: Act) -> Item {
-    Item { title: title.into(), detail: detail.into(), keys: shown(keys_for(&act)), act, words: String::new() }
+    Item { title: title.into(), detail: detail.into(), keys: shown(keys_for(&act)), act }
 }
 
 /// Every command the state allows. Only build tags and collections for a query.
 fn commands(s: &App, searching: bool) -> Vec<Item> {
     let mut v = Vec::new();
     if let Some(p) = &s.undo {
-        v.push(Item { title: format!("Undo: {}", p.label), detail: "Undo".into(), keys: shown("⌘Z"), act: Act::Undo, words: String::new() });
+        v.push(Item { title: format!("Undo: {}", p.label), detail: "Undo".into(), keys: shown("⌘Z"), act: Act::Undo });
     }
     v.extend([
         item("All papers", "Go to", Act::Filter(Filter::All)),
@@ -243,19 +241,38 @@ pub fn paper_item(p: &papyrus_core::Paper) -> Item {
         (true, Some(y)) => y.to_string(),
         (true, None) => String::new(),
     };
-    let mut it = item(p.display_title(), &detail, Act::Paper(p.id));
-    it.words = format!("{} {} {} {}", p.authors.join(" "), p.key, p.year.map(|y| y.to_string()).unwrap_or_default(), p.tags.join(" "));
-    it
+    item(p.display_title(), &detail, Act::Paper(p.id))
+}
+
+/// A single normalized string per paper, built on the first typed palette query.
+pub struct PaperSearch {
+    text: String,
+    title_end: usize,
+}
+
+impl PaperSearch {
+    fn new(p: &papyrus_core::Paper) -> Self {
+        let title = p.display_title().to_lowercase();
+        let year = p.year.map(|y| y.to_string()).unwrap_or_default();
+        let rest = format!("{} {} {} {} {}", paper_item(p).detail, p.authors.join(" "), p.key, year, p.tags.join(" "));
+        Self { title_end: title.len(), text: format!("{title} {}", rest.to_lowercase()) }
+    }
+
+    fn rank(&self, query: &str) -> Option<i32> {
+        score_folded(&self.text[..self.title_end], query).max(score_folded(&self.text, query).map(|n| n - 50))
+    }
 }
 
 /// How well `query` finds `hay`: every word must be in it, whole or as letters in order.
 /// Higher is better; whole words at a word's start count most.
-pub fn score(hay: &str, query: &str) -> Option<i32> {
-    let hay = hay.to_lowercase();
+fn score(hay: &str, query: &str) -> Option<i32> {
+    score_folded(&hay.to_lowercase(), &query.to_lowercase())
+}
+
+fn score_folded(hay: &str, query: &str) -> Option<i32> {
     let mut total = 0;
     for word in query.split_whitespace() {
-        let word = word.to_lowercase();
-        if let Some(at) = hay.find(&word) {
+        if let Some(at) = hay.find(word) {
             let starts_word = at == 0 || !hay[..at].chars().next_back().is_some_and(char::is_alphanumeric);
             total += 100 + if starts_word { 60 } else { 0 } + if at == 0 { 40 } else { 0 } - (at as i32 / 8).min(30);
         } else {
@@ -293,17 +310,27 @@ pub fn palette_items(s: &App, query: &str) -> Palette {
         let papers = s.visible().iter().map(|p| p.id).collect();
         return Palette { items, papers };
     }
-    let all = items.into_iter().chain(s.snap.papers.iter().map(paper_item));
-    let mut scored: Vec<(i32, Item)> = all
-        .filter_map(|i| {
-            let title = score(&i.title, q);
-            let rest = score(&format!("{} {} {}", i.title, i.detail, i.words), q).map(|n| n - 50);
-            title.max(rest).map(|n| (n, i))
-        })
+    const LIMIT: usize = 60;
+    let query = q.to_lowercase();
+    let mut scored: Vec<_> = items.into_iter().filter_map(|item| {
+        let title = score(&item.title, q);
+        let rest = score(&format!("{} {}", item.title, item.detail), q).map(|n| n - 50);
+        title.max(rest).map(|n| (n, item))
+    }).collect();
+    let index = s.snap.indexes.palette.get_or_init(|| s.snap.papers.iter().map(PaperSearch::new).collect());
+    // Rank indices before allocating display strings. Library order breaks ties.
+    let mut matches: Vec<_> = index.iter().enumerate()
+        .filter_map(|(i, entry)| entry.rank(&query).map(|n| (std::cmp::Reverse(n), i)))
         .collect();
+    if matches.len() > LIMIT {
+        matches.select_nth_unstable(LIMIT);
+        matches.truncate(LIMIT);
+    }
+    matches.sort_unstable();
+    scored.extend(matches.into_iter().map(|(std::cmp::Reverse(n), i)| (n, paper_item(&s.snap.papers[i]))));
     scored.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
-    let mut v: Vec<Item> = scored.into_iter().map(|(_, i)| i).take(60).collect();
-    v.push(Item { title: format!("Ask the library: “{q}”"), detail: format!("{} answers from your papers", s.reader()), keys: String::new(), act: Act::Ask(q.to_string()), words: String::new() });
+    let mut v: Vec<Item> = scored.into_iter().map(|(_, i)| i).take(LIMIT).collect();
+    v.push(Item { title: format!("Ask the library: “{q}”"), detail: format!("{} answers from your papers", s.reader()), keys: String::new(), act: Act::Ask(q.to_string()) });
     Palette { items: v, papers: Vec::new() }
 }
 
@@ -704,6 +731,21 @@ fn feed_key(s: &mut App, ev: &KeyEvent, text: &str, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_keeps_the_best_matches_and_their_library_order() {
+        let papers = (1..=100).map(|id| papyrus_core::Paper {
+            id, title: if id == 100 { "Δelta gEnOmEs" } else { "Some other group of genomes" }.into(),
+            key: format!("study{id}"), ..Default::default()
+        }).collect();
+        let s = App::new("/nowhere".into(), crate::snapshot::Snapshot { papers, ..Default::default() });
+        let result = palette_items(&s, "GENOMES");
+        assert_eq!(result.items.len(), 61);
+        assert_eq!(result.action(0), Some(Act::Paper(100)));
+        assert_eq!(result.action(1), Some(Act::Paper(1)));
+        assert_eq!(palette_items(&s, "δELTA").action(0), Some(Act::Paper(100)));
+        assert_eq!(palette_items(&s, "study99").action(0), Some(Act::Paper(99)));
+    }
 
     #[test]
     fn scores_prefer_whole_words_at_the_start() {

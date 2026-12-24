@@ -407,7 +407,7 @@ impl App {
     }
 
     pub fn by_key(&self, key: &str) -> Option<&Paper> {
-        self.snap.papers.iter().find(|p| p.key == key)
+        self.snap.by_key(key)
     }
 
     pub fn notify(&mut self, msg: impl Into<String>, error: bool) {

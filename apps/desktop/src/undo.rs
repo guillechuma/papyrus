@@ -132,7 +132,7 @@ impl App {
                     snap.tags.retain(|t| t.count > 0);
                 }
                 snap.papers.retain(|x| !ids.contains(&x.id));
-                snap.positions.take();
+                snap.indexes = Default::default();
                 snap.links.retain(|id, _| !ids.contains(id));
                 for l in snap.links.values_mut() {
                     l.retain(|x| !ids.contains(&x.other_id));
@@ -150,6 +150,7 @@ impl App {
                 snap.feeds.retain(|x| x.id != *id);
             }
             Undoable::Tag(t) => {
+                snap.indexes.palette.take();
                 snap.tags.retain(|x| x.tag != *t);
                 for p in &mut snap.papers {
                     p.tags.retain(|x| x != t);

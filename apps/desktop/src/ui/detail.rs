@@ -650,19 +650,9 @@ fn sentence(s: &str) -> String {
     }
 }
 
-/// The same work under another entry: a preprint and its article, or a paper added twice. They
-/// have the same title and first author, or Claude linked them.
-pub fn twin<'a>(s: &'a App, p: &Paper) -> Option<&'a Paper> {
-    let title = papyrus_core::fetch::plain_title(&p.title);
-    let first = |p: &Paper| p.authors.first().and_then(|a| a.split_whitespace().last()).map(str::to_lowercase);
-    let linked = |id: i64| s.snap.links.get(&p.id).is_some_and(|l| l.iter().any(|l| l.other_id == id && l.relation == "same-work"));
-    let alike = |o: &Paper| title.split(' ').count() >= 3 && papyrus_core::fetch::plain_title(&o.title) == title && first(o).is_some() && first(o) == first(p);
-    s.snap.papers.iter().find(|o| o.id != p.id && (linked(o.id) || alike(o)))
-}
-
 /// A line that says so, to open the other or remove this one.
 fn twin_row(s: &App, p: &Paper, k: &Kit) -> Option<El> {
-    let other = twin(s, p)?;
+    let other = s.snap.twin(p)?;
     let preprint = |p: &Paper| p.doi.as_deref().is_some_and(papyrus_core::fetch::is_preprint);
     let what = match (preprint(p), preprint(other)) {
         (true, false) if other.doi.is_some() => "This is a preprint. You also have the published version.",

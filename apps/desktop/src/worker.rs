@@ -1,8 +1,7 @@
 //! Everything slow or touching disk runs off the UI thread.
 //!
 //! - The **store** thread owns a `Library` and applies quick edits (tags, stars, collections),
-//!   runs searches, and sends a fresh [`Snapshot`] after each change or when another process
-//!   (the CLI) changed the database.
+//!   runs searches, and sends personal edits or a fresh [`Snapshot`] for broader changes.
 //! - The **pipeline** thread processes papers one at a time (fetch → read → summarize).
 //! - Each question, comparison, reference lookup and feed check runs on its own thread.
 //! - The **watch** thread adds PDFs that appear in the library's inbox (and removes them from
@@ -12,7 +11,9 @@
 //!
 //! Every answer arrives as an [`Ev`] and wakes the window.
 
-use papyrus_core::{Comparison, Collection, Config, Feed, FeedItem, Highlight, Library, LinkView, Paper, ReadState, Reference, Status, SummaryVersion, TagCount};
+pub use crate::snapshot::{FeedQuery, Snapshot};
+use crate::snapshot::FeedPage;
+use papyrus_core::{Config, Library, Paper, ReadState, Reference, Status, SummaryVersion};
 use papyrus_core::homebase::{HomeEvent, HomeState, SyncReport};
 use papyrus_core::sync::Op;
 use std::sync::Arc;
@@ -22,84 +23,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
-
-#[derive(Clone, Copy, Default)]
-pub struct FeedQuery {
-    pub topic: Option<i64>,
-    pub page: usize,
-}
-
-#[derive(Clone, Default)]
-pub struct FeedPage {
-    pub query: FeedQuery,
-    pub items: Vec<FeedItem>,
-    pub more: bool,
-}
-
-impl FeedQuery {
-    fn load(self, lib: &Library) -> anyhow::Result<FeedPage> {
-        const SIZE: usize = 150;
-        let mut items = lib.db.feed_page(self.topic, self.page * SIZE, SIZE + 1)?;
-        let more = items.len() > SIZE;
-        items.truncate(SIZE);
-        Ok(FeedPage { query: self, items, more })
-    }
-}
-
-#[derive(Default)]
-pub struct Snapshot {
-    /// Display rows. Use `summary` for their lazily decoded readings.
-    pub papers: Vec<Paper>,
-    pub summaries: HashMap<i64, papyrus_core::db::DeferredSummary>,
-    pub positions: std::sync::OnceLock<HashMap<i64, usize>>,
-    pub tags: Vec<TagCount>,
-    pub collections: Vec<Collection>,
-    pub links: HashMap<i64, Vec<LinkView>>,
-    pub highlights: HashMap<i64, Vec<Highlight>>,
-    /// Citations between library papers: `(citing, cited)`.
-    pub citations: Vec<(i64, i64)>,
-    pub feeds: Vec<Feed>,
-    pub feed: FeedPage,
-    pub comparisons: Vec<Comparison>,
-    pub config: Config,
-}
-
-impl Snapshot {
-    pub fn summary<'a>(&'a self, p: &'a Paper) -> Option<&'a papyrus_core::Summary> {
-        p.summary.as_ref().or_else(|| self.summaries.get(&p.id)?.get())
-    }
-
-    pub fn position(&self, id: i64) -> Option<usize> {
-        self.positions.get_or_init(|| self.papers.iter().enumerate().map(|(i, p)| (p.id, i)).collect()).get(&id).copied()
-    }
-
-    pub fn load(lib: &Library) -> anyhow::Result<Snapshot> {
-        Self::with_feed(lib, FeedQuery::default())
-    }
-
-    fn with_feed(lib: &Library, query: FeedQuery) -> anyhow::Result<Snapshot> {
-        let (papers, summaries) = lib.db.papers_for_display()?;
-        let links = lib.db.all_links()?;
-        let mut highlights: HashMap<i64, Vec<Highlight>> = HashMap::new();
-        for h in lib.db.all_highlights()? {
-            highlights.entry(h.paper_id).or_default().push(h);
-        }
-        Ok(Snapshot {
-            papers,
-            summaries,
-            positions: Default::default(),
-            tags: lib.db.tag_counts()?,
-            collections: lib.db.collections()?,
-            links,
-            highlights,
-            citations: lib.db.citations()?,
-            feeds: lib.db.feeds()?,
-            feed: query.load(lib)?,
-            comparisons: lib.comparisons(),
-            config: lib.config.clone(),
-        })
-    }
-}
 
 pub enum Cmd {
     Add(Vec<String>),

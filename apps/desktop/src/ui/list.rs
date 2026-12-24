@@ -559,11 +559,37 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_a_large_library_mounts_the_right_rows() {
+        let mut w = Window::new((1200.0, 800.0));
+        w.rt.update(|s, _| {
+            s.snap.papers.extend((5..=10_000).map(|id| Paper {
+                id, key: format!("p{id}"), title: format!("Estimating variability in sequencing study {id}"),
+                authors: vec!["Jane Doe".into(), "Sam Lee".into()], status: Status::Ready, ..Paper::default()
+            }));
+            s.snap.indexes = Default::default();
+        });
+        w.wait(0.2);
+        let mut samples = Vec::new();
+        for i in 1..=120 {
+            let start = std::time::Instant::now();
+            w.rt.update(|_, tx| tx.scroll_to("paper-list", 0.0, (ENTRY_HEIGHT + 2.0) * i as f32));
+            w.rt.frame(1.0 / 60.0);
+            samples.push(start.elapsed());
+        }
+        samples.sort_unstable();
+        eprintln!("10k list, 120 scripted scroll frames: p50 {:?}, p95 {:?}", samples[59], samples[113]);
+        w.wait(0.2);
+        assert!(w.rt.find("paper-1").is_none());
+        w.press("paper-123");
+        assert_eq!(w.rt.state.selected, Some(123));
+    }
+
+    #[test]
     fn an_unmounted_paper_can_be_reached_by_key_and_by_palette() {
         let mut w = Window::new((1200.0, 800.0));
         w.rt.update(|s, _| {
             s.snap.papers.extend((5..=1000).map(|id| Paper { id, key: format!("p{id}"), title: format!("Paper {id}"), ..Paper::default() }));
-            s.snap.positions.take();
+            s.snap.indexes = Default::default();
         });
         w.wait(0.2);
         assert!(w.rt.find("paper-1000").is_none());
@@ -676,6 +702,7 @@ mod tests {
                 let p = &mut s.snap.papers[i];
                 (p.title, p.authors, p.doi) = (["Moderated estimation of fold change", "Moderated Estimation of Fold-Change."][i].into(), vec!["Michael Love".into()], Some(doi.into()));
             }
+            s.snap.indexes = Default::default();
             s.select(3);
         });
         w.wait(0.5);
