@@ -33,7 +33,7 @@ pub fn preview(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(text(p.display_title().to_owned()).font(crate::theme::item(k)).color(c.text_strong).wrap())
             .child(text(citation(p)).font(k.ty.small).color(c.text_muted).truncate());
         if let Some(t) = s.snap.summary(p).map(|s| s.tldr.clone()).filter(|t| !t.is_empty()) {
-            card = card.child(text(t).font(k.ty.small).color(c.text_base).wrap().max_lines(6).mt(4.0));
+            card = card.child(text(t).font(s.excerpt(k)).color(c.text_base).wrap().max_lines(6).mt(4.0));
         } else {
             card = card.child(text(p.status.label()).font(k.ty.small).color(c.text_faint));
         }

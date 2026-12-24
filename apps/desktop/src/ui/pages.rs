@@ -70,12 +70,12 @@ pub fn ask(s: &App, k: &Kit) -> El {
     for qa in s.qa.iter().rev() {
         let answer: El = match &qa.answer {
             None => row().gap(10.0).items_center().child(Spinner::new().build(k)).child(text(format!("{} is reading your notes…", s.reader())).font(k.ty.ui).color(c.text_muted)),
-            Some(Ok(a)) => markdown(&wikilinks(a, s), k),
+            Some(Ok(a)) => markdown(s, &wikilinks(a, s), k),
             Some(Err(e)) => Callout::danger().title("Couldn't answer").description(e.clone()).build(k),
         };
         thread = thread.child(
             crate::theme::card(col(), k)
-                .child(row().gap(10.0).child(icon(g::COMMENTS, GLYPH, c.text_accent, k)).child(text(qa.question.clone()).font(k.ty.ui_medium).color(c.text_base).wrap().shrink().selectable(true)))
+                .child(row().gap(10.0).child(icon(g::COMMENTS, GLYPH, c.text_accent, k)).child(text(qa.question.clone()).font(s.prose(k)).color(c.text_base).wrap().shrink().selectable(true)))
                 .child(answer)
                 .key(format!("qa-{}", qa.id)),
         );
@@ -91,7 +91,7 @@ pub fn ask(s: &App, k: &Kit) -> El {
                 .width(None)
                 .on_edit(|s: &mut App| &mut s.question)
                 .on_submit(|s: &mut App, _: &mut Tx| s.ask())
-                .build(k)
+                .build(&s.prose_editor(k))
                 .key("ask-input")
                 .grow(1.0)
                 .shrink(),
@@ -163,11 +163,32 @@ pub fn tags(s: &App, k: &Kit) -> El {
 /// Settings, in groups. Picks are saved at once and typed ones on leaving the field, but for the
 /// library folder and the home base, which have a button.
 pub fn settings(s: &App, k: &Kit) -> El {
-    let mut body = col().w_full().gap(32.0).child(reading_group(s, k)).child(home_base_group(s, k)).child(adding_group(s, k));
+    let mut body = col().w_full().gap(32.0).child(fonts_group(s, k)).child(reading_group(s, k)).child(home_base_group(s, k)).child(adding_group(s, k));
     if !crate::phone::MOBILE {
         body = body.child(library_group(s, k));
     }
     page(s, "Settings", &format!("Papers are read by {}.", s.describe_reader()), body.child(moving_group(s, k)), k)
+}
+
+fn fonts_group(s: &App, k: &Kit) -> El {
+    use papyrus_core::ProseFont;
+    let selected = usize::from(s.snap.config.prose_font == ProseFont::OpenMono);
+    let picker = SegmentedControl::new(&["IBM Plex Sans", "Open Mono"], Some(selected))
+        .fit()
+        .on_pick(|s: &mut App, index, _: &mut Tx| {
+            let font = if index == 0 { ProseFont::IbmPlexSans } else { ProseFont::OpenMono };
+            if s.snap.config.prose_font != font {
+                s.snap.config.prose_font = font;
+                s.send(Cmd::SaveConfig(s.snap.config.clone()));
+            }
+        })
+        .build(k)
+        .key("prose-font")
+        .self_start();
+    let sample = text("After a night of sleep, participants recalled more of the word pairs they had learned the previous day.")
+        .font(s.prose(k)).color(k.c.text_base).wrap().key("prose-sample");
+    let input = col().w_full().gap(12.0).child(picker).child(sample);
+    group("Fonts", vec![field("Prose", "Applies to readings, answers and notes on this device. Titles and controls stay in Open Mono.", input, k)], k)
 }
 
 /// Settings that belong together, under their name.
@@ -617,7 +638,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(text(it.authors.clone()).font(k.ty.small).color(c.text_muted).truncate())
             .child(text(format!("{}, {}", it.source, short_date(&it.date))).font(k.ty.small).color(c.text_faint));
         if !it.abstract_.is_empty() {
-            card = card.child(text(it.abstract_.trim_start_matches("Abstract").trim_start().to_owned()).font(k.ty.small).color(c.text_muted).wrap().max_lines(4).selectable(true));
+            card = card.child(text(it.abstract_.trim_start_matches("Abstract").trim_start().to_owned()).font(s.excerpt(k)).color(c.text_muted).wrap().max_lines(4).selectable(true));
         }
         card = card.child(
             row()
@@ -754,7 +775,7 @@ pub fn compare(s: &App, k: &Kit) -> El {
                         .children((!crate::phone::MOBILE).then(|| gbtn(g::FILE_TEXT, "Open the saved file", k).on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_path(&path); })))
                         .children(saved.map(|c| delete_comparison(c, k).key("comparison-delete"))),
                 )
-                .child(markdown(&wikilinks_short(md, s), k).key("compare-md"));
+                .child(markdown(s, &wikilinks_short(md, s), k).key("compare-md"));
         }
     }
     page(s, "Compare", COMPARE, body, k)

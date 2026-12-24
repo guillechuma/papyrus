@@ -1,9 +1,10 @@
 //! Papyrus's look: a lab notebook. Blue-black ink on cool notebook paper (by night, pale ink
 //! on a dark blue desk), with highlighter yellow kept for one job: marking what matters, the
-//! digest's one-sentence summary and your own highlights. OpenMono Nerd for every word, Nerd
-//! Font glyphs for icons.
+//! digest's one-sentence summary and your own highlights. Open Mono for the interface,
+//! with a separate face for reading.
 
-use papyrus_core::Status;
+use crate::state::App;
+use papyrus_core::{ProseFont, Status};
 use rune::{Color, El, TextStyle, hex, row, text};
 use rune_kit::{Kit, PaletteSeed};
 
@@ -12,6 +13,10 @@ pub static FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/OpenMonoNerd-Bold.ttf"),
     include_bytes!("../assets/fonts/OpenMonoNerd-Italic.ttf"),
     include_bytes!("../assets/fonts/OpenMonoNerd-BoldItalic.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSans-Italic.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSans-Bold.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSans-BoldItalic.ttf"),
 ];
 pub const FAMILY: &str = "OpenMono Nerd";
 
@@ -164,9 +169,38 @@ pub fn item(k: &Kit) -> TextStyle {
     style(k.ty.ui_medium, 13.0, 600.0)
 }
 
-/// A paper in one sentence: read first, so larger than the text.
-pub fn lead(k: &Kit) -> TextStyle {
-    style(k.ty.body, 15.0, 500.0)
+impl App {
+    /// Change only reading surfaces. Keep Rune's two shared font slots on Open Mono.
+    pub fn prose(&self, k: &Kit) -> TextStyle {
+        match self.snap.config.prose_font {
+            ProseFont::IbmPlexSans => {
+                let size = k.text_size(16.0);
+                TextStyle { family: rune::Family::Named("IBM Plex Sans"), size, line_height: size * 1.55, ..k.ty.body }
+            }
+            ProseFont::OpenMono => TextStyle { line_height: k.text_size(22.4), ..k.ty.body },
+        }
+    }
+
+    pub fn lead(&self, k: &Kit) -> TextStyle {
+        let body = self.prose(k);
+        TextStyle { size: body.size + k.text_size(1.0), ..body }
+    }
+
+    pub fn excerpt(&self, k: &Kit) -> TextStyle {
+        match self.snap.config.prose_font {
+            ProseFont::IbmPlexSans => TextStyle { size: k.text_size(14.0), line_height: k.text_size(20.0), ..self.prose(k) },
+            ProseFont::OpenMono => k.ty.small,
+        }
+    }
+
+    /// Scoped to the notes and question editors, never search or settings fields.
+    pub fn prose_editor(&self, k: &Kit) -> Kit {
+        let mut editor = k.clone();
+        let mut area = k.metrics.text_area.unwrap_or_else(|| rune_kit::TextAreaMetrics::kit(k));
+        area.style = self.prose(k);
+        editor.metrics.text_area = Some(area);
+        editor
+    }
 }
 
 /// Glyphs come in three sizes: beside small words, beside or as a control, and alone on an

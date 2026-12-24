@@ -21,9 +21,19 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Local reading preference, not part of a paper or its synced data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProseFont {
+    #[default]
+    IbmPlexSans,
+    OpenMono,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    pub prose_font: ProseFont,
     /// The library folder; empty means ~/Papyrus.
     pub library: String,
     /// What reads papers and answers questions: `claude` (Claude Code, also when empty) or `pi`.
@@ -119,6 +129,7 @@ impl Default for Config {
             library_proxy: String::new(),
             home_base: String::new(),
             keep_files: String::new(),
+            prose_font: ProseFont::default(),
         }
     }
 }
@@ -1279,6 +1290,15 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prose_font_defaults_for_older_settings_and_round_trips() {
+        let mut config: Config = serde_json::from_str(r#"{"library":"papers"}"#).unwrap();
+        assert_eq!(config.prose_font, ProseFont::IbmPlexSans);
+        config.prose_font = ProseFont::OpenMono;
+        let saved = serde_json::to_string(&config).unwrap();
+        assert_eq!(serde_json::from_str::<Config>(&saved).unwrap(), config);
+    }
 
     /// A real one-page PDF whose text is `line`.
     fn pdf_saying(line: &str) -> Vec<u8> {

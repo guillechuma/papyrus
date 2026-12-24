@@ -559,6 +559,28 @@ mod tests {
     }
 
     #[test]
+    fn prose_picker_previews_and_saves_each_choice_locally() {
+        use papyrus_core::ProseFont;
+        let mut w = Window::new((1200.0, 800.0));
+        w.rt.update(|s, _| s.page = crate::state::Page::Settings);
+        w.wait(0.3);
+        let k = Kit::neutral(false);
+        assert_eq!(w.rt.state.prose(&k).family, rune::Family::Named("IBM Plex Sans"));
+        for (dx, font) in [(42.0, ProseFont::OpenMono), (-42.0, ProseFont::IbmPlexSans)] {
+            let (x, y) = w.at("prose-font");
+            w.rt.pointer_down(x + dx, y);
+            w.rt.pointer_up(x + dx, y);
+            w.wait(0.3);
+            assert!(w.rt.find("prose-sample").is_some());
+            assert_eq!(w.rt.state.snap.config.prose_font, font);
+            assert!(w.cmds.try_iter().any(|cmd| matches!(cmd, Cmd::SaveConfig(c) if c.prose_font == font)));
+            let body = w.rt.state.prose(&k);
+            assert_eq!(body.family == k.ty.body.family, font == ProseFont::OpenMono);
+            assert_eq!(w.rt.state.prose_editor(&k).metrics.text_area.unwrap().style.family, body.family);
+        }
+    }
+
+    #[test]
     fn scrolling_a_large_library_mounts_the_right_rows() {
         let mut w = Window::new((1200.0, 800.0));
         w.rt.update(|s, _| {

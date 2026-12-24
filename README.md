@@ -112,7 +112,9 @@ Highlighter yellow marks only what matters: each paper's one-sentence summary an
 highlights.
 
 Built with [Rune](https://github.com/anomalyco/rune). PDFs are read and shown with
-[Darkline](https://github.com/anomalyco/darkline). Set in OpenMono Nerd.
+[Darkline](https://github.com/anomalyco/darkline). Titles, controls, tables and code use Open Mono.
+In **Settings → Fonts → Prose**, choose IBM Plex Sans (the default) or Open Mono for readings,
+answers and notes. The choice is local to this device and doesn't change PDFs or Markdown files.
 
 ## From a terminal, and for agents
 
@@ -353,5 +355,5 @@ target/debug/papyrus --snap pdf.png --scene pdf --realtime --at 4
 
 ## Licence
 
-[MIT](LICENSE). The OpenMono Nerd font in `apps/desktop/assets/fonts` has its own licence, the SIL
-Open Font License (`OFL.txt` beside it).
+[MIT](LICENSE). OpenMono Nerd and IBM Plex Sans are distributed under the SIL Open Font License.
+See `OFL.txt` and `IBM-OFL.txt` in `apps/desktop/assets/fonts`.

@@ -65,7 +65,9 @@ fn on_link(s: &mut App, url: &str, tx: &mut Tx) {
     }
 }
 
-pub fn markdown(md: &str, k: &Kit) -> El {
+pub fn markdown(s: &App, md: &str, k: &Kit) -> El {
+    // Tables otherwise inherit the paragraph face. Headings and code have their own roles.
+    let style = rune_kit::MarkdownStyle::from_kit(k).body_font(s.prose(k)).table_font(k.ty.body);
     Markdown::new(md.to_owned())
         .selectable(true)
         .on_link_tx(on_link)
@@ -80,7 +82,7 @@ pub fn markdown(md: &str, k: &Kit) -> El {
                 _ => None,
             };
         })
-        .build(k)
+        .render(&style)
 }
 
 /// Tags and collections on one quiet line: plain words you can click to filter. Removing
@@ -349,7 +351,7 @@ fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
                             .shrink()
                             .gap(2.0)
                             .child(text(format!("{}{effort}, {}", read_by(&v.summary.model), ago(v.created_at))).font(k.ty.small).color(c.text_muted))
-                            .child(text(tldr).font(k.ty.small).color(c.text_faint).wrap().max_lines(2)),
+                            .child(text(tldr).font(s.excerpt(k)).color(c.text_faint).wrap().max_lines(2)),
                     )
                     .child(Button::new("Restore").variant(ButtonVariant::Outline).control_size(ControlSize::Small).help("Make this the current reading; the current one is kept").on_press(move |s: &mut App| s.send(Cmd::RestoreSummary(vid, id))).build(k).key(format!("restore-{vid}")))
                     .key(format!("version-{vid}")),
@@ -761,7 +763,7 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
                     .pr(12.0)
                     .py(4.0)
                     .border_sides([0.0, 0.0, 0.0, 3.0], ink)
-                    .child(text(sm.tldr.clone()).font(crate::theme::lead(k)).color(c.text_strong).wrap().selectable(true))
+                    .child(text(sm.tldr.clone()).font(s.lead(k)).color(c.text_strong).wrap().selectable(true))
                     .key("tldr"),
             );
         }
@@ -993,7 +995,7 @@ fn highlights(s: &App, p: &Paper, k: &Kit) -> El {
         let quote = h.quote.clone();
         let editing = s.editing_highlight.as_ref().filter(|(e, _)| *e == hid);
         let mut card = crate::theme::card(col(), k)
-            .child(text(h.quote.clone()).font(k.ty.ui).color(marker(k).1).wrap().selectable(true).px(6.0).py(4.0).radius(k.radius.xs).fill(marker(k).0));
+            .child(text(h.quote.clone()).font(s.prose(k)).color(marker(k).1).wrap().selectable(true).px(6.0).py(4.0).radius(k.radius.xs).fill(marker(k).0));
         card = match editing {
             Some((_, edit)) => card.child(
                 row()
@@ -1003,6 +1005,7 @@ fn highlights(s: &App, p: &Paper, k: &Kit) -> El {
                     .child(
                         TextInput::new(edit)
                             .placeholder("Your comment")
+                            .text_style(s.excerpt(k))
                             .on_edit(|s: &mut App| &mut s.editing_highlight.as_mut().expect("editing").1)
                             .on_submit(move |s: &mut App, _: &mut Tx| {
                                 if let Some((id, e)) = s.editing_highlight.take() {
@@ -1021,7 +1024,7 @@ fn highlights(s: &App, p: &Paper, k: &Kit) -> El {
                     })
                     .build(k)),
             ),
-            None if !h.comment.trim().is_empty() => card.child(text(h.comment.clone()).font(k.ty.ui).color(c.text_muted).wrap().selectable(true)),
+            None if !h.comment.trim().is_empty() => card.child(text(h.comment.clone()).font(s.prose(k)).color(c.text_muted).wrap().selectable(true)),
             None => card,
         };
         let comment = h.comment.clone();
@@ -1093,7 +1096,7 @@ fn figures_tab(s: &App, p: &Paper, k: &Kit) -> El {
                 .gap(10.0)
                 .child(head)
                 .child(col().w_full().px(10.0).py(10.0).items_center().radius(k.radius.lg).fill(rune::Color::WHITE).child(image))
-                .child(text(caption.to_owned()).font(k.ty.ui).color(c.text_muted).wrap().selectable(true))
+                .child(text(caption.to_owned()).font(s.prose(k)).color(c.text_muted).wrap().selectable(true))
                 .key(format!("figure-{i}")),
         );
     }
@@ -1131,7 +1134,7 @@ fn notes_tab(s: &App, k: &Kit) -> El {
                 .width(None)
                 .on_edit(|s: &mut App| &mut s.notes)
                 .on_blur(|s: &mut App, _: &mut Tx| s.save_notes())
-                .build(k)
+                .build(&s.prose_editor(k))
                 .key("notes-editor"),
         )
         .children(pending.map(|_| {
@@ -1154,16 +1157,16 @@ fn body(s: &App, p: &Paper, k: &Kit) -> El {
         if md.is_empty() {
             return text(if p.status.busy() { format!("{} is reading. The digest appears here when it's done.", s.reader()) } else { format!("The digest appears here once {} has read the paper.", s.reader()) }).font(k.ty.ui).color(k.c.text_faint).wrap();
         }
-        markdown(&md, k)
+        markdown(s, &md, k)
     };
     match (s.tab, s.snap.summary(p)) {
         (Tab::Overview, Some(sm)) => {
             // The TL;DR already heads the page.
             let sm = papyrus_core::Summary { tldr: String::new(), ..sm.clone() };
-            markdown(&page_links(&wikilinks(&note::overview(&sm), s), has_pdf), k)
+            markdown(s, &page_links(&wikilinks(&note::overview(&sm), s), has_pdf), k)
         }
-        (Tab::Methods, Some(sm)) => markdown(&page_links(&note::methods(sm), has_pdf), k),
-        (Tab::Results, Some(sm)) => markdown(&page_links(&note::results(sm), has_pdf), k),
+        (Tab::Methods, Some(sm)) => markdown(s, &page_links(&note::methods(sm), has_pdf), k),
+        (Tab::Results, Some(sm)) => markdown(s, &page_links(&note::results(sm), has_pdf), k),
         (Tab::Connections, _) => connections(s, p, k),
         (Tab::Notes, _) => notes_tab(s, k),
         (Tab::Figures, _) => figures_tab(s, p, k),
@@ -1293,7 +1296,7 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let content = if has_tabs(s, p) {
         content.child(body(s, p, k).key(format!("body-{}-{:?}", p.id, s.tab)))
     } else if let Some(a) = &p.abstract_ {
-        content.child(markdown(&format!("## Abstract\n\n{a}\n"), k))
+        content.child(markdown(s, &format!("## Abstract\n\n{a}\n"), k))
     } else {
         content
     };
