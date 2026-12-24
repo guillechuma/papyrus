@@ -46,9 +46,11 @@ impl FeedQuery {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct Snapshot {
+    /// Display rows. Use `summary` for their lazily decoded readings.
     pub papers: Vec<Paper>,
+    pub summaries: HashMap<i64, papyrus_core::db::DeferredSummary>,
     pub positions: std::sync::OnceLock<HashMap<i64, usize>>,
     pub tags: Vec<TagCount>,
     pub collections: Vec<Collection>,
@@ -63,6 +65,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn summary<'a>(&'a self, p: &'a Paper) -> Option<&'a papyrus_core::Summary> {
+        p.summary.as_ref().or_else(|| self.summaries.get(&p.id)?.get())
+    }
+
     pub fn position(&self, id: i64) -> Option<usize> {
         self.positions.get_or_init(|| self.papers.iter().enumerate().map(|(i, p)| (p.id, i)).collect()).get(&id).copied()
     }
@@ -72,7 +78,7 @@ impl Snapshot {
     }
 
     fn with_feed(lib: &Library, query: FeedQuery) -> anyhow::Result<Snapshot> {
-        let papers = lib.db.papers()?;
+        let (papers, summaries) = lib.db.papers_for_display()?;
         let links = lib.db.all_links()?;
         let mut highlights: HashMap<i64, Vec<Highlight>> = HashMap::new();
         for h in lib.db.all_highlights()? {
@@ -80,6 +86,7 @@ impl Snapshot {
         }
         Ok(Snapshot {
             papers,
+            summaries,
             positions: Default::default(),
             tags: lib.db.tag_counts()?,
             collections: lib.db.collections()?,

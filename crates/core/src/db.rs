@@ -336,12 +336,38 @@ fn parse_summary(json: &str) -> Option<Summary> {
     serde_json::from_value(v).ok()
 }
 
+/// Keep the encoded digest from the same SQLite row, not a second, possibly newer
+/// read. Opening the detail pane trades the JSON buffer for a parsed summary once.
+pub struct DeferredSummary {
+    json: std::cell::Cell<Option<String>>,
+    parsed: std::cell::OnceCell<Option<Box<Summary>>>,
+}
+
+impl DeferredSummary {
+    pub fn get(&self) -> Option<&Summary> {
+        self.parsed.get_or_init(|| parse_summary(&self.json.take()?).map(Box::new)).as_deref()
+    }
+}
+
 fn paper_row(r: &Row) -> rusqlite::Result<Paper> {
+    read_row(r, None)
+}
+
+fn read_row(r: &Row, deferred: Option<&mut HashMap<i64, DeferredSummary>>) -> rusqlite::Result<Paper> {
+    let id = r.get(0)?;
     let authors: String = r.get(4)?;
-    let summary: Option<String> = r.get(13)?;
+    let json: Option<String> = r.get(13)?;
+    let summary = match (json, deferred) {
+        (Some(json), Some(map)) => {
+            map.insert(id, DeferredSummary { json: std::cell::Cell::new(Some(json)), parsed: Default::default() });
+            None
+        }
+        (Some(json), None) => parse_summary(&json),
+        (None, _) => None,
+    };
     let status: String = r.get(11)?;
     Ok(Paper {
-        id: r.get(0)?,
+        id,
         key: r.get(1)?,
         doi: r.get(2)?,
         title: r.get(3)?,
@@ -354,7 +380,7 @@ fn paper_row(r: &Row) -> rusqlite::Result<Paper> {
         source: r.get(10)?,
         status: Status::parse(&status),
         status_detail: r.get(12)?,
-        summary: summary.and_then(|s| parse_summary(&s)),
+        summary,
         user_notes: r.get(14)?,
         starred: r.get::<_, i64>(15)? != 0,
         added_at: r.get(16)?,
@@ -785,8 +811,20 @@ impl Db {
 
     /// Every paper, newest first, with tags and collections.
     pub fn papers(&self) -> Result<Vec<Paper>> {
+        self.read_papers(None)
+    }
+
+    /// Read-only list for a browser. The summaries are returned separately; never
+    /// write the projected papers back. Mutations use full rows from `paper`.
+    pub fn papers_for_display(&self) -> Result<(Vec<Paper>, HashMap<i64, DeferredSummary>)> {
+        let mut summaries = HashMap::new();
+        let papers = self.read_papers(Some(&mut summaries))?;
+        Ok((papers, summaries))
+    }
+
+    fn read_papers(&self, mut deferred: Option<&mut HashMap<i64, DeferredSummary>>) -> Result<Vec<Paper>> {
         let mut st = self.conn.prepare(&format!("SELECT {COLS} FROM papers ORDER BY added_at DESC, id DESC"))?;
-        let mut out: Vec<Paper> = st.query_map([], paper_row)?.collect::<rusqlite::Result<_>>()?;
+        let mut out: Vec<Paper> = st.query_map([], |r| read_row(r, deferred.as_deref_mut()))?.collect::<rusqlite::Result<_>>()?;
         let mut tags = self.conn.prepare("SELECT paper_id, tag FROM tags ORDER BY auto, tag")?;
         let by_id: std::collections::HashMap<i64, usize> = out.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
         for r in tags.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
@@ -1459,6 +1497,25 @@ mod tests {
         let all = db.search_all("expression").unwrap();
         assert_eq!(all.len(), 501);
         assert_eq!(db.search("expression", 10).unwrap(), all[..10]);
+    }
+
+    #[test]
+    fn browsing_defers_decoding_without_mixing_snapshot_versions() {
+        let db = Db::in_memory().unwrap();
+        let mut p = paper("study", "A study");
+        p.summary = Some(Summary { tldr: "original".into(), ..Summary::default() });
+        let id = db.insert(&p).unwrap();
+        let (rows, summaries) = db.papers_for_display().unwrap();
+        assert!(rows[0].summary.is_none());
+        let deferred = &summaries[&id];
+        assert!(deferred.parsed.get().is_none());
+        let mut newer = db.paper(id).unwrap();
+        newer.summary.as_mut().unwrap().tldr = "changed".into();
+        db.update(&newer).unwrap();
+        assert_eq!(deferred.get(), p.summary.as_ref());
+        assert!(deferred.json.take().is_none());
+        assert_eq!(deferred.get(), p.summary.as_ref());
+        assert_eq!(db.papers().unwrap()[0].summary, newer.summary);
     }
 
     #[test]

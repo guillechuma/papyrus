@@ -1173,7 +1173,7 @@ impl App {
             .filter(|p| !p.status.busy())
             .filter(|p| old.position(p.id).is_some_and(|i| {
                 let o = &old.papers[i];
-                o.status.busy() && (p.status != Status::Ready || o.summary != p.summary)
+                o.status.busy() && (p.status != Status::Ready || old.summary(o) != self.snap.summary(p))
             }))
             .map(|p| (p.id, p.status, p.status_detail.clone().unwrap_or_default()))
             .collect();

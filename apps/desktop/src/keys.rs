@@ -202,7 +202,7 @@ fn commands(s: &App, searching: bool) -> Vec<Item> {
         v.push(item("Copy the note link", here, Act::CopyLink));
         v.push(item("Copy BibTeX", here, Act::CopyBibtex));
         if !p.status.busy() {
-            v.push(item(if p.summary.is_some() { "Read it again…" } else { "Try again" }, here, Act::ReadAgain));
+            v.push(item(if s.snap.summary(p).is_some() { "Read it again…" } else { "Try again" }, here, Act::ReadAgain));
         }
         v.push(item("Export this paper…", here, Act::ExportPaper));
         v.push(item("More actions…", here, Act::More));
@@ -408,7 +408,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
         }
         Act::ReadAgain => {
             if let Some(p) = s.selected_paper() {
-                if p.summary.is_some() {
+                if s.snap.summary(p).is_some() {
                     s.open_reread();
                 } else {
                     let pid = p.id;

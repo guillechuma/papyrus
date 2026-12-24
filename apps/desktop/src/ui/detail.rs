@@ -279,7 +279,7 @@ fn read_by(model: &str) -> String {
 fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
     let c = &k.c;
     let mut panel = crate::theme::card(col(), k).key("reread-panel");
-    let current = p.summary.as_ref().map(|sm| {
+    let current = s.snap.summary(p).map(|sm| {
         let effort = if sm.effort.is_empty() { String::new() } else { format!(", {} effort", sm.effort) };
         format!("Current reading: {}{effort}, {}", read_by(&sm.model), ago(sm.generated_at))
     });
@@ -393,7 +393,7 @@ pub fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_close(|s: &mut App| s.more_open = false)
         .min_width(230.0);
     if !p.status.busy() {
-        menu = if p.summary.is_some() {
+        menu = if s.snap.summary(p).is_some() {
             menu.item(rune_kit::MenuItem::new("Read it again…").description("Another model or thinking level").on_select(|s: &mut App| {
                 s.more_open = false;
                 s.open_reread();
@@ -692,7 +692,7 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
         let (color, glyph) = status_look(p.status, k);
         kicker = kicker.child(chip(&format!("{glyph} {}", p.status.label()), color, c.layer_01, k));
     }
-    if let Some(sm) = &p.summary {
+    if let Some(sm) = s.snap.summary(p) {
         if !sm.paper_type.is_empty() {
             kicker = kicker.child(text(sentence(&sm.paper_type)).font(k.ty.small_medium).color(c.text_accent));
         }
@@ -725,7 +725,7 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
     }
     meta_row = meta_row.child(text(format!("added {}", ago(p.added_at))).font(k.ty.small).color(c.text_faint));
     byline = byline.child(meta_row);
-    let code = p.summary.as_ref().map(papyrus_core::sources::code).unwrap_or_default();
+    let code = s.snap.summary(p).map(papyrus_core::sources::code).unwrap_or_default();
     if !code.is_empty() {
         let mut r = row().w_full().gap(14.0).flex_wrap().items_center().key("code");
         for x in code {
@@ -758,7 +758,7 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
     if let Some(callout) = state_callout(s, p, k) {
         out = out.child(callout);
     }
-    if let Some(sm) = &p.summary {
+    if let Some(sm) = s.snap.summary(p) {
         if !sm.tldr.is_empty() {
             // The gist, set off like a pull quote: the highlighter's colour as a rule, not a slab.
             // The highlighter's yellow, strong enough to show on dark and on paper.
@@ -1166,7 +1166,7 @@ fn body(s: &App, p: &Paper, k: &Kit) -> El {
         }
         markdown(&md, k)
     };
-    match (s.tab, &p.summary) {
+    match (s.tab, s.snap.summary(p)) {
         (Tab::Overview, Some(sm)) => {
             // The TL;DR already heads the page.
             let sm = papyrus_core::Summary { tldr: String::new(), ..sm.clone() };
@@ -1210,21 +1210,21 @@ fn highlight(s: &mut App, tx: &mut Tx) {
 const BAR_HEIGHT: f32 = 42.0;
 
 /// Whether there is anything to tab between.
-fn has_tabs(p: &Paper) -> bool {
-    p.summary.is_some() || p.pdf.is_some()
+fn has_tabs(s: &App, p: &Paper) -> bool {
+    p.pdf.is_some() || s.snap.summary(p).is_some()
 }
 
 /// Whether the pane says what paper this is. The overview does; the other tabs go straight to
 /// their matter, unless something in the header is being edited or needs the person.
 pub fn shows_header(s: &App, p: &Paper) -> bool {
-    s.tab != Tab::Pdf && (s.tab == Tab::Overview || !has_tabs(p) || p.status != Status::Ready || s.tags_editing || s.tag_adding || s.collection_menu || s.reread_open)
+    s.tab != Tab::Pdf && (s.tab == Tab::Overview || !has_tabs(s, p) || p.status != Status::Ready || s.tags_editing || s.tag_adding || s.collection_menu || s.reread_open)
 }
 
 /// The bar over the paper, the same on every tab: the tabs, and what you do with the paper.
 fn bar(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     let tight = tight(s, k);
     let mut bar = row().w_full().h(if k.touch_controls() { 44.0 } else { BAR_HEIGHT }).pl(24.0).pr(if tight { 8.0 } else { 16.0 }).gap(if tight { 2.0 } else { 8.0 }).items_center().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
-    bar = if has_tabs(p) { bar.child(tabs(s, k)) } else { bar.child(el_spacer()) };
+    bar = if has_tabs(s, p) { bar.child(tabs(s, k)) } else { bar.child(el_spacer()) };
     if s.tab == Tab::Pdf && p.pdf.is_some() {
         // Lit once a passage is selected.
         let picked = s.pdf.selected_text().is_some_and(|t| !t.trim().is_empty());
@@ -1300,7 +1300,7 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     // Until Claude has read it, there is nothing to tab between: show the abstract, if any.
     // A paper found by a search shows where the words are.
     let found = if s.hits.as_ref().is_some_and(|h| h.contains_key(&p.id)) { s.search_terms() } else { Vec::new() };
-    let content = if has_tabs(p) {
+    let content = if has_tabs(s, p) {
         content.child(body(s, p, k).key(format!("body-{}-{:?}", p.id, s.tab)))
     } else if let Some(a) = &p.abstract_ {
         content.child(markdown(&format!("## Abstract\n\n{a}\n"), k))
@@ -1309,7 +1309,7 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     };
     let content = crate::theme::mark(content, &found, k);
     let bar = match compact {
-        true => has_tabs(p).then(|| phone_bar(s, k)),
+        true => has_tabs(s, p).then(|| phone_bar(s, k)),
         false => Some(bar(s, p, k, layer)),
     };
     col()
