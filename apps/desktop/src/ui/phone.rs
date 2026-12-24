@@ -46,7 +46,9 @@ pub fn screens(s: &App, cx: &mut Cx<App>, k: &Kit, layer: &mut Vec<El>) -> El {
                 p
             }
             Screen::Page(page) => {
-                NavigationPage::new("page", title(s, *page), super::page_view(s, *page, k, &mut floating.borrow_mut())).back_label(title(s, Page::Library))
+                // The centered page title shares the bar with a potentially long filter name.
+                let back = if s.width.get() < 400.0 { "Back".into() } else { title(s, Page::Library) };
+                NavigationPage::new("page", title(s, *page), super::page_view(s, *page, k, &mut floating.borrow_mut())).back_label(back)
             }
             Screen::Paper => {
                 let mut p = NavigationPage::new("paper", "", detail::detail(s, k, &mut floating.borrow_mut()));

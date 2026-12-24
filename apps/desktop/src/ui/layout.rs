@@ -1,6 +1,16 @@
 //! Decide what fits in the library after the resizable sidebar takes its share.
 //! A narrow desktop keeps its native titlebar, keyboard shortcuts and status bar.
 use crate::state::{App, Page};
+use rune::{El, col};
+
+/// Consistent gutters and section rhythm, with a tighter measure for long-form reading.
+pub(super) fn page_column(compact: bool, max_width: f32) -> El {
+    col().w_full().max_w(max_width)
+        .px(if compact { 16.0 } else { 32.0 })
+        .pt(if compact { 16.0 } else { 24.0 })
+        .pb(48.0)
+        .gap(crate::theme::SECTION_GAP)
+}
 
 impl App {
     fn workspace_width(&self) -> f32 {

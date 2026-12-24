@@ -3,87 +3,14 @@
 use crate::state::{App, Filter, Tab};
 use crate::theme::{GLYPH, GLYPH_LARGE, GLYPH_SMALL, glyph, ago, chip, g, gbtn, icon, marker, read_glyph, status_look};
 use crate::ui::list::el_spacer;
+use crate::ui::reading::{markdown, overview, page_links};
 use crate::undo::Undoable;
 use crate::worker::Cmd;
 use papyrus_core::model::relation_label;
 use papyrus_core::{EFFORTS, Harness, Paper, ReadState, Status, note};
 use crate::phone::MOBILE;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, SegmentedControl, Spinner, TextArea, TextInput};
-
-/// `[[key]]` → a link the app can follow, labelled with the paper's title.
-pub fn wikilinks(md: &str, s: &App) -> String {
-    wikilinks_with(md, s, |p, key| format!("{} ({key})", p.display_title()))
-}
-
-/// `[[key]]` → a link labelled "Love 2014", for dense text such as tables.
-pub fn wikilinks_short(md: &str, s: &App) -> String {
-    wikilinks_with(md, s, |p, key| {
-        let family = p.authors.first().and_then(|a| a.split_whitespace().last()).unwrap_or(key);
-        match p.year {
-            Some(y) => format!("{family} {y}"),
-            None => family.to_string(),
-        }
-    })
-}
-
-fn wikilinks_with(md: &str, s: &App, label: impl Fn(&Paper, &str) -> String) -> String {
-    let mut out = String::with_capacity(md.len());
-    let mut rest = md;
-    while let Some(i) = rest.find("[[") {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + 2..];
-        match after.find("]]") {
-            Some(j) => {
-                let key = after[..j].trim();
-                let label = s.by_key(key).map_or(key.to_string(), |p| label(p, key));
-                out.push_str(&format!("[{}](paper:{key})", label.replace(['[', ']'], "")));
-                rest = &after[j + 2..];
-            }
-            None => {
-                out.push_str("[[");
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// `[p. 5]` → a link that opens the PDF at page 5 (plain "(p. 5)" without a PDF).
-pub fn page_links(md: &str, has_pdf: bool) -> String {
-    papyrus_core::pages::map(md, |c| Some(if has_pdf { format!("([{}](page:{}))", c.short(), c.first()) } else { format!("({})", c.short()) }))
-}
-
-fn on_link(s: &mut App, url: &str, tx: &mut Tx) {
-    if let Some(page) = url.strip_prefix("page:").and_then(|n| n.parse::<usize>().ok()) {
-        s.show_page(page.saturating_sub(1));
-    } else if let Some(key) = url.strip_prefix("paper:") {
-        s.open_key(key);
-    } else {
-        let _ = tx.open_url(url);
-    }
-}
-
-pub fn markdown(s: &App, md: &str, k: &Kit) -> El {
-    // Tables otherwise inherit the paragraph face. Headings and code have their own roles.
-    let style = rune_kit::MarkdownStyle::from_kit(k).body_font(s.prose(k)).table_font(k.ty.body);
-    Markdown::new(md.to_owned())
-        .selectable(true)
-        .on_link_tx(on_link)
-        // Page references and paper links preview on hover (ui::preview).
-        .on_link_hover(|s: &mut App, url: Option<&str>, rect: Option<[f32; 4]>, _: &mut Tx| {
-            s.link_hover = match (url, rect) {
-                (Some(u), Some(r)) if u.starts_with("page:") || u.starts_with("paper:") => {
-                    // The same link keeps its start time.
-                    let since = s.link_hover.as_ref().filter(|(x, ..)| x == u).map_or(s.now, |(.., t)| *t);
-                    Some((u.to_owned(), r, since))
-                }
-                _ => None,
-            };
-        })
-        .render(&style)
-}
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Spinner, TextArea, TextInput};
 
 /// Tags and collections on one quiet line: plain words you can click to filter. Removing
 /// and adding happen in edit mode, so the line isn't littered with × buttons.
@@ -184,8 +111,14 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
             s.collection_menu = false;
         }).key("filing-done"));
     } else {
-        let label = if p.tags.is_empty() && p.collections.is_empty() { format!("{} Add tags or a collection", g::PLUS) } else { format!("{} Edit", g::PENCIL) };
-        r = r.child(link_btn(&label, k).on_press(|s: &mut App| s.tags_editing = true).key("edit-filing"));
+        let label = if !p.tags.is_empty() || !p.collections.is_empty() {
+            format!("{} Edit", g::PENCIL)
+        } else if s.compact.get() {
+            format!("{} Tags", g::PLUS)
+        } else {
+            format!("{} Add tags or a collection", g::PLUS)
+        };
+        r = r.child(link_btn(&label, k).label("Edit tags and collections").on_press(|s: &mut App| s.tags_editing = true).key("edit-filing"));
     }
     r
 }
@@ -201,7 +134,7 @@ fn link_btn(label: &str, k: &Kit) -> El {
         .role("button")
         .focusable(true)
         .label(label.to_owned())
-        .child(text(label.to_owned()).font(k.ty.small).color(k.c.text_faint))
+        .child(text(label.to_owned()).font(k.ty.small).color(k.c.text_muted))
 }
 
 /// Collections to put the paper in or take it out of (while editing).
@@ -679,12 +612,14 @@ fn twin_row(s: &App, p: &Paper, k: &Kit) -> Option<El> {
 fn header(s: &App, p: &Paper, k: &Kit) -> El {
     let c = &k.c;
     // What kind of paper, and in what field: the reader's first orientation.
-    let mut kicker = row().gap(10.0).items_center().shrink().grow(1.0).min_w(0.0);
+    let summary = s.snap.summary(p);
+    let has_kicker = p.status != Status::Ready || summary.is_some_and(|sm| !sm.paper_type.is_empty() || !sm.field.is_empty());
+    let mut kicker = row().w_full().gap(8.0).items_center();
     if p.status != Status::Ready {
         let (color, glyph) = status_look(p.status, k);
         kicker = kicker.child(chip(&format!("{glyph} {}", p.status.label()), color, c.layer_01, k));
     }
-    if let Some(sm) = s.snap.summary(p) {
+    if let Some(sm) = summary {
         if !sm.paper_type.is_empty() {
             kicker = kicker.child(text(sentence(&sm.paper_type)).font(k.ty.small_medium).color(c.text_accent));
         }
@@ -699,7 +634,7 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
         crate::theme::title(k)
     };
     let title = text(p.display_title().to_owned()).font(title_font).color(c.text_strong).wrap().selectable(true).key("paper-title");
-    let mut byline = col().gap(6.0);
+    let mut byline = col().w_full().gap(4.0);
     if !p.authors.is_empty() {
         byline = byline.child(text(p.authors.join(", ")).font(k.ty.ui).color(c.text_muted).wrap().max_lines(2).selectable(true));
     }
@@ -710,19 +645,16 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
     if let Some(y) = p.year {
         source.push_str(&if source.is_empty() { y.to_string() } else { format!(", {y}") });
     }
-    let mut meta_row = row().gap(if compact { 10.0 } else { 14.0 }).items_center();
-    if compact {
-        meta_row = meta_row.w_full().flex_wrap();
-    }
+    let mut meta_row = row().w_full().gap(if compact { 8.0 } else { 12.0 }).items_center().flex_wrap();
     if !source.is_empty() {
-        meta_row = meta_row.child(text(source).font(k.ty.small).color(c.text_faint).truncate().shrink());
+        meta_row = meta_row.child(text(source).font(k.ty.small).color(c.text_muted).truncate().shrink());
     }
     if let Some(doi) = &p.doi {
         meta_row = meta_row.child(text(format!("doi:{doi}")).font(k.ty.small).color(c.text_accent).href(format!("https://doi.org/{doi}")).help("Open the publisher's page").truncate().shrink());
     }
     meta_row = meta_row.child(text(format!("added {}", ago(p.added_at))).font(k.ty.small).color(c.text_faint));
     byline = byline.child(meta_row);
-    let code = s.snap.summary(p).map(papyrus_core::sources::code).unwrap_or_default();
+    let code = summary.map(papyrus_core::sources::code).unwrap_or_default();
     if !code.is_empty() {
         let mut r = row().w_full().gap(14.0).flex_wrap().items_center().key("code");
         for x in code {
@@ -742,8 +674,7 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
     let mut out = col()
         .w_full()
         .gap(12.0)
-        .child(row().w_full().child(kicker))
-        .child(col().w_full().gap(10.0).child(title).child(byline))
+        .child(col().w_full().gap(8.0).children(has_kicker.then_some(kicker)).child(title).child(byline))
         .child(filing_row(s, p, k));
     if s.collection_menu {
         out = out.child(collections_picker(s, p, k));
@@ -755,23 +686,19 @@ fn header(s: &App, p: &Paper, k: &Kit) -> El {
     if let Some(callout) = state_callout(s, p, k) {
         out = out.child(callout);
     }
-    if let Some(sm) = s.snap.summary(p) {
-        if !sm.tldr.is_empty() {
-            // The gist, set off like a pull quote: the highlighter's colour as a rule, not a slab.
-            // The highlighter's yellow, strong enough to show on dark and on paper.
-            let ink = if k.c.page.luminance() < 0.3 { rune::hex("#e9d64f").unwrap().alpha(0.75) } else { rune::hex("#d4b62a").unwrap() };
-            out = out.child(
-                col()
-                    .w_full()
-                    .mt(2.0)
-                    .pl(16.0)
-                    .pr(12.0)
-                    .py(4.0)
-                    .border_sides([0.0, 0.0, 0.0, 3.0], ink)
-                    .child(text(sm.tldr.clone()).font(s.lead(k)).color(c.text_strong).wrap().selectable(true))
-                    .key("tldr"),
-            );
-        }
+    if let Some(sm) = summary.filter(|sm| !sm.tldr.trim().is_empty()) {
+        // The gist, set off like a pull quote: the highlighter's colour as a rule, not a slab.
+        let ink = if k.c.page.luminance() < 0.3 { rune::hex("#e9d64f").unwrap().alpha(0.75) } else { rune::hex("#d4b62a").unwrap() };
+        out = out.child(
+            col()
+                .w_full()
+                .mt(4.0)
+                .pl(if compact { 12.0 } else { 16.0 })
+                .py(4.0)
+                .border_sides([0.0, 0.0, 0.0, 3.0], ink)
+                .child(text(sm.tldr.clone()).font(s.lead(k)).color(c.text_strong).wrap().selectable(true))
+                .key("tldr"),
+        );
     }
     out
 }
@@ -1184,11 +1111,7 @@ fn body(s: &App, p: &Paper, k: &Kit) -> El {
         markdown(s, &md, k)
     };
     match (s.tab, s.snap.summary(p)) {
-        (Tab::Overview, Some(sm)) => {
-            // The TL;DR already heads the page.
-            let sm = papyrus_core::Summary { tldr: String::new(), ..sm.clone() };
-            markdown(s, &page_links(&wikilinks(&note::overview(&sm), s), has_pdf), k)
-        }
+        (Tab::Overview, Some(sm)) => overview(s, sm, has_pdf, k),
         (Tab::Methods, Some(sm)) => markdown(s, &page_links(&note::methods(sm), has_pdf), k),
         (Tab::Results, Some(sm)) => markdown(s, &page_links(&note::results(sm), has_pdf), k),
         (Tab::Connections, _) => connections(s, p, k),
@@ -1310,13 +1233,7 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         }
         return pane.child(pdf_pane(s, p, k));
     }
-    let content = col()
-        .w_full()
-        .max_w(724.0)
-        .px(if compact { 16.0 } else { 32.0 })
-        .pt(if compact { 16.0 } else { 24.0 })
-        .pb(56.0)
-        .gap(20.0)
+    let content = super::layout::page_column(compact, 724.0)
         .children(shows_header(s, p).then(|| header(s, p, k)));
     // Until Claude has read it, there is nothing to tab between: show the abstract, if any.
     // A paper found by a search shows where the words are.

@@ -49,6 +49,13 @@ pub fn overview(s: &Summary) -> String {
         }
         out.push('\n');
     }
+    out.push_str(&overview_details(s));
+    out
+}
+
+/// The sections following the findings, shared with the structured reading view.
+pub fn overview_details(s: &Summary) -> String {
+    let mut out = String::new();
     if !s.key_numbers.is_empty() {
         out.push_str("## Key numbers\n\n| Value | Meaning |\n|---|---|\n");
         for n in &s.key_numbers {
@@ -295,4 +302,32 @@ pub fn note(p: &Paper, cx: &NoteContext) -> String {
     // `[p. 5]` opens the PDF at that page in Obsidian.
     let pdf = p.pdf.as_deref().and_then(|rel| rel.rsplit('/').next());
     crate::pages::obsidian(&out, pdf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Finding;
+
+    #[test]
+    fn overview_keeps_evidence_and_details_together_in_exported_markdown() {
+        let s = Summary {
+            tldr: "Brief.".into(),
+            research_question: "Why?".into(),
+            key_findings: vec![Finding {
+                finding: "A change.".into(),
+                evidence: "Measurements [p. 2].".into(),
+                excerpt: "Values of x_1 and x_2 increased.".into(),
+            }],
+            conclusions: "More data needed.".into(),
+            ..Default::default()
+        };
+        assert_eq!(overview_details(&s), "## Conclusions\n\nMore data needed.\n\n");
+        assert_eq!(overview(&s), concat!(
+            "> **TL;DR** — Brief.\n\n## Research question\n\nWhy?\n\n",
+            "## Key findings\n\n1. A change.\n   <br>*Evidence:* Measurements [p. 2].\n",
+            "   <br>*Source text:* “Values of x\\_1 and x\\_2 increased.”\n\n",
+            "## Conclusions\n\nMore data needed.\n\n",
+        ));
+    }
 }

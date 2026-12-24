@@ -138,7 +138,9 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         cite = cite.child(text(read_glyph(p.read_state)).font(glyph(GLYPH_SMALL, k)).color(if p.read_state == ReadState::Reading { c.text_accent } else { c.icon_faint }).help(p.read_state.label()));
     }
     // Faint ink is too faint on the selected row's fill.
-    let quiet = if picked || selected && !picking { c.text_muted } else { c.text_faint };
+    let active = picked || selected && !picking;
+    let quiet = if active { c.text_muted } else { c.text_faint };
+    let has_footer = p.status != Status::Ready || !p.tags.is_empty();
     let mut foot = row().w_full().gap(4.0).items_center().mt(2.0).clip_soft(0.0);
     if p.status != Status::Ready {
         let (color, glyph) = status_look(p.status, k);
@@ -156,12 +158,15 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         .key(format!("paper-{}", p.id))
         .w_full()
         .min_h(ENTRY_HEIGHT)
-        .px(12.0)
-        .py(10.0)
+        .justify_center()
+        .pl(10.0)
+        .pr(12.0)
+        .py(8.0)
         .gap(4.0)
         .radius(k.radius.sm)
-        .fill(if selected && !picking || picked { crate::theme::selected(k) } else if menu_open { c.hover } else { rune::Color::TRANSPARENT })
-        .hover_fill(if selected && !picking || picked { crate::theme::selected(k) } else { c.hover })
+        .border_sides([0.0, 0.0, 0.0, 2.0], if active { c.text_accent } else { rune::Color::TRANSPARENT })
+        .fill(if active { crate::theme::selected(k) } else if menu_open { c.hover } else { rune::Color::TRANSPARENT })
+        .hover_fill(if active { crate::theme::selected(k) } else { c.hover })
         .role(if picking { "checkbox" } else { "listitem" })
         .checked(picked)
         .label(p.display_title().to_owned())
@@ -179,7 +184,7 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         .on_secondary_press(move |s: &mut App, at, _| s.row_menu = (!s.selecting).then_some((id, at)))
         .child(top)
         .child(cite)
-        .child(foot);
+        .children(has_footer.then_some(foot));
     crate::theme::mark(row_el, &s.search_terms(), k)
 }
 
@@ -325,7 +330,7 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let heading = row()
         .w_full()
         .items_center()
-        .gap(if s.compact.get() { 2.0 } else { 4.0 })
+        .gap(if s.compact.get() { 2.0 } else { 6.0 })
         // On a phone the bar above names the list.
         .children((!s.compact.get()).then(|| text(s.filter_title()).font(crate::theme::section(k)).color(c.text_base).truncate().shrink()))
         .child(text(if s.compact.get() { format!("{} paper{}", papers.len(), if papers.len() == 1 { "" } else { "s" }) } else { papers.len().to_string() }).font(k.ty.small).color(c.text_faint))
@@ -417,7 +422,7 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(col().key("found-list").w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).scroll(ScrollSpec::default()).child(found(s, find, k)));
     }
     let mut pane = pane
-        .child(col().w_full().px(12.0).pt(12.0).pb(10.0).gap(10.0).children(adding.then(|| add_bar(s, k))).child(search_bar(s, k)).child(heading))
+        .child(col().w_full().px(12.0).pt(12.0).pb(8.0).gap(8.0).children(adding.then(|| add_bar(s, k))).child(search_bar(s, k)).child(heading))
         .child(col().key("paper-list").w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).scroll(ScrollSpec::default())
             .on_mount(|s: &mut App, tx: &mut Tx| {
                 if s.list_scroll.get() > 0.0 {
@@ -608,6 +613,35 @@ mod tests {
         assert!(w.rt.find("detail-scroll").is_none());
         w.press("paper-2");
         assert!((w.at("paper-title").1 - y).abs() < 1.0, "title moved from {y} to {}", w.at("paper-title").1);
+    }
+
+    #[test]
+    fn evidence_and_literal_quotes_stay_with_their_finding() {
+        use papyrus_core::{Summary, model::Finding};
+        for size in [(1100.0, 780.0), (393.0, 852.0)] {
+            let mut w = Window::new(size);
+            w.rt.update(|s, _| {
+                s.snap.papers[0].summary = Some(Summary {
+                    key_findings: vec![
+                        Finding {
+                            finding: "Precision improved.".into(),
+                            evidence: "Larger sample [p. 2].".into(),
+                            excerpt: "Values of x_1 and x_2 increased.".into(),
+                        },
+                        Finding { finding: "Variability fell.".into(), ..Default::default() },
+                    ],
+                    ..Default::default()
+                });
+                s.open_paper(1);
+            });
+            w.wait(0.6);
+            let evidence = w.at("evidence-0").1;
+            let quote = w.at("excerpt-0").1;
+            assert!(evidence < quote && quote < w.at("finding-1").1);
+            assert!(w.rt.find("evidence-1").is_none());
+            assert!(w.rt.find("excerpt-1").is_none());
+            assert!(w.rt.find("tldr").is_none());
+        }
     }
 
     #[test]

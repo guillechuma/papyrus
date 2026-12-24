@@ -8,6 +8,7 @@ pub mod lightbox;
 pub mod palette;
 pub mod phone;
 pub mod preview;
+mod reading;
 pub mod sidebar;
 
 use crate::state::{App, Page};

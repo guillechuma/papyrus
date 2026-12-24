@@ -2,7 +2,7 @@
 
 use crate::state::{App, Filter, Page};
 use crate::theme::{GLYPH, GLYPH_SMALL, glyph, ago, chip, g, gbtn, icon};
-use crate::ui::detail::{markdown, wikilinks, wikilinks_short};
+use crate::ui::reading::{markdown, wikilinks, wikilinks_short};
 use crate::ui::list::el_spacer;
 use crate::worker::Cmd;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
@@ -13,19 +13,13 @@ use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Kit, SegmentedContro
 fn page(s: &App, title: &str, subtitle: &str, body: El, k: &Kit) -> El {
     // On a phone the bar above says the title.
     let compact = s.compact.get();
-    let mut head = col().gap(6.0);
+    let mut head = col().w_full().gap(8.0);
     if !compact {
         head = head.child(text(title.to_owned()).font(crate::theme::title(k)).color(k.c.text_strong));
     }
     col().grow(1.0).h_full().min_h(0.0).child(
         col().key("page-scroll").w_full().grow(1.0).min_h(0.0).items_center().scroll(ScrollSpec::default()).child(
-            col()
-                .w_full()
-                .max_w(820.0)
-                .px(if compact { 16.0 } else { 32.0 })
-                .pt(if compact { 16.0 } else { 24.0 })
-                .pb(40.0)
-                .gap(16.0)
+            super::layout::page_column(compact, 820.0)
                 .child(head.child(text(subtitle.to_owned()).font(k.ty.ui).color(k.c.text_muted).wrap()))
                 .child(body),
         ),
@@ -163,7 +157,7 @@ pub fn tags(s: &App, k: &Kit) -> El {
 /// Settings, in groups. Picks are saved at once and typed ones on leaving the field, but for the
 /// library folder and the home base, which have a button.
 pub fn settings(s: &App, k: &Kit) -> El {
-    let mut body = col().w_full().gap(32.0).child(fonts_group(s, k)).child(reading_group(s, k)).child(home_base_group(s, k)).child(adding_group(s, k));
+    let mut body = col().w_full().gap(crate::theme::SECTION_GAP).child(fonts_group(s, k)).child(reading_group(s, k)).child(home_base_group(s, k)).child(adding_group(s, k));
     if !crate::phone::MOBILE {
         body = body.child(library_group(s, k));
     }
@@ -196,7 +190,7 @@ fn group(title: &str, fields: Vec<El>, k: &Kit) -> El {
     let c = &k.c;
     col()
         .w_full()
-        .gap(10.0)
+        .gap(8.0)
         .child(crate::theme::heading(title, k))
         .child(col().w_full().gap(24.0).px(16.0).py(16.0).radius(k.radius.lg).border(1.0, c.border_weak).children(fields))
         .key(format!("group-{title}"))
@@ -518,7 +512,12 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     .items_center()
                     .child(
                         TextInput::new(&s.feed_query)
-                            .placeholder(if s.feed_subject.is_some() { "Optional words to narrow it, e.g. single cell" } else { "A topic to follow, e.g. spatial transcriptomics" })
+                            .placeholder(match (s.feed_subject.is_some(), s.compact.get()) {
+                                (true, true) => "Optional keywords",
+                                (true, false) => "Optional words to narrow it, e.g. single cell",
+                                (false, true) => "A topic to follow",
+                                (false, false) => "A topic to follow, e.g. spatial transcriptomics",
+                            })
                             .on_edit(|s: &mut App| &mut s.feed_query)
                             .on_submit(|s: &mut App, _: &mut Tx| {
                                 let q = s.feed_query.text.clone();
@@ -627,26 +626,27 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         let url = it.url.clone();
         // The one the keys act on (j/k, a, x, o) is outlined.
         let border = if s.feed_at == Some(iid) { (2.0, c.text_accent) } else if it.seen { (1.0, c.border_weak) } else { (1.0, c.border_base) };
-        let mut card = crate::theme::card(col(), k).border(border.0, border.1);
+        let mut card = crate::theme::card(col(), k).gap(12.0).border(border.0, border.1);
         let mut head = row().w_full().gap(8.0);
         if !it.seen {
             head = head.child(rune::el().w(7.0).h(7.0).radius(k.radius.sm).fill(c.text_accent).mt(6.0));
         }
-        head = head.child(text(it.title.clone()).font(crate::theme::item(k)).color(c.text_base).wrap().selectable(true).shrink().grow(1.0));
-        card = card
-            .child(head)
-            .child(text(it.authors.clone()).font(k.ty.small).color(c.text_muted).truncate())
-            .child(text(format!("{}, {}", it.source, short_date(&it.date))).font(k.ty.small).color(c.text_faint));
+        head = head.child(text(it.title.clone()).font(crate::theme::section(k)).color(c.text_strong).wrap().selectable(true).shrink().grow(1.0));
+        let byline = col().w_full().gap(4.0)
+            .children((!it.authors.is_empty()).then(|| text(it.authors.clone()).font(k.ty.small).color(c.text_muted).truncate()))
+            .child(text(format!("{}, {}", it.source, short_date(&it.date))).font(k.ty.small).color(c.text_muted).truncate());
+        card = card.child(col().w_full().gap(8.0).child(head).child(byline));
         if !it.abstract_.is_empty() {
-            card = card.child(text(it.abstract_.trim_start_matches("Abstract").trim_start().to_owned()).font(s.excerpt(k)).color(c.text_muted).wrap().max_lines(4).selectable(true));
+            card = card.child(text(it.abstract_.trim_start_matches("Abstract").trim_start().to_owned()).font(s.excerpt(k)).color(c.text_base).wrap().max_lines(4).selectable(true));
         }
+        let add = if s.width.get() < 370.0 { "Add" } else { "Add to library" };
         card = card.child(
             row()
                 .w_full()
                 .gap(6.0)
-                .mt(4.0)
+                .flex_wrap()
                 .child(
-                    Button::new(format!("{} Add to library", g::PLUS))
+                    Button::new(format!("{} {add}", g::PLUS))
                         .variant(ButtonVariant::Contrast)
                         .control_size(ControlSize::Small)
                         .help("It is read once the PDF is fetched")

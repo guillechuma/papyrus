@@ -20,6 +20,8 @@ pub static FONTS: &[&[u8]] = &[
 ];
 pub const FAMILY: &str = "OpenMono Nerd";
 
+pub const SECTION_GAP: f32 = 24.0;
+
 pub fn kit(dark: bool) -> Kit {
     let (bg, fg): (u32, u32) = if dark { (0x161b22, 0xdfe4ec) } else { (0xeef0e6, 0x1e232b) };
     let seed = if dark {
