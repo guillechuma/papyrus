@@ -162,7 +162,7 @@ pub struct App {
     pub refs: HashMap<i64, Result<Vec<Reference>, String>>,
     pub refs_loading: HashSet<i64>,
     /// Papers' figures, once loaded.
-    pub figures: HashMap<i64, Result<Vec<crate::worker::Shown>, String>>,
+    pub figures: crate::images::Figures,
     pub figures_loading: HashSet<i64>,
     pub refs_all: bool,
     /// Earlier readings by paper, loaded when the read-again panel opens.
@@ -225,8 +225,9 @@ pub struct App {
     pub place_due: Option<f64>,
     /// The link the pointer is on in a digest: its URL, where it is, and since when.
     pub link_hover: Option<(String, [f32; 4], f64)>,
-    /// Pictures of PDF pages for `[p. N]` previews, by (paper, page); None while it renders.
-    pub page_previews: HashMap<(i64, usize), Option<rune::Pixels>>,
+    /// A cached None is an unavailable page, not another request on every poll.
+    pub page_previews: crate::images::Previews,
+    preview_loading: Option<(i64, usize)>,
     /// A removal waiting out its Undo.
     pub undo: Option<crate::undo::Pending>,
     /// Exports include notes, highlights, stars and reading status.
@@ -320,7 +321,7 @@ impl App {
             settings_proxy: TextEdit::new(c.library_proxy.clone()),
             refs: HashMap::new(),
             refs_loading: HashSet::new(),
-            figures: HashMap::new(),
+            figures: crate::images::Figures::figures(),
             figures_loading: HashSet::new(),
             refs_all: false,
             history: HashMap::new(),
@@ -361,7 +362,8 @@ impl App {
             alert_clicks: Default::default(),
             place_saved: None,
             place_due: None,
-            page_previews: HashMap::new(),
+            page_previews: crate::images::Previews::previews(),
+            preview_loading: None,
             export_personal: true,
             compare_focus: TextEdit::new(""),
             compare_gen: 0,
@@ -917,7 +919,7 @@ impl App {
                         if self.pdf_for == Some(id) {
                             self.pdf_for = None;
                         }
-                        self.figures.remove(&id);
+                        self.invalidate_images(id);
                     }
                     Err(e) => {
                         self.files_failed.insert(id, e);
@@ -1066,18 +1068,15 @@ impl App {
                 Ev::NotOpened(e) => self.not_opened = Some(e),
                 Ev::Info(m) => self.notify(m, false),
                 Ev::PagePreview(id, page, px) => {
-                    match px {
-                        Some(px) => {
-                            self.page_previews.insert((id, page), Some(px));
-                        }
-                        None => {
-                            self.page_previews.remove(&(id, page));
-                        }
+                    if self.preview_loading.take() == Some((id, page)) && self.paper(id).is_some() {
+                        self.page_previews.finish((id, page), px);
                     }
                 }
                 Ev::Figures(id, r) => {
                     self.figures_loading.remove(&id);
-                    self.figures.insert(id, r);
+                    if self.selected == Some(id) {
+                        self.figures.insert(id, r);
+                    }
                 }
                 Ev::Refs(id, r) => {
                     self.refs_loading.remove(&id);
@@ -1136,11 +1135,15 @@ impl App {
         self.was_held = q.held.is_some();
     }
 
+    fn invalidate_images(&mut self, id: i64) {
+        self.figures.remove(&id);
+        self.page_previews.retain(|(paper, _), _| *paper != id);
+    }
+
     /// A paper's reading ended: say so, here or through the system.
     fn ended(&mut self, id: i64, status: Status, msg: &str) {
         self.progress.remove(&id);
-        // A reading finds the figures afresh.
-        self.figures.remove(&id);
+        self.invalidate_images(id);
         let title = self.paper(id).map(|p| p.display_title().to_string()).unwrap_or_default();
         match status {
             Status::Ready => self.notify(format!("Summarized: {title}"), false),
@@ -1204,6 +1207,7 @@ impl App {
         if r.files > 0 {
             // Figures and PDFs that were missing may be here now.
             self.figures.retain(|_, f| f.as_ref().is_ok_and(|f| !f.is_empty()));
+            self.page_previews.retain(|_, p| p.is_some());
             if self.pdf_for.is_some() && self.pdf.page_count() == 0 {
                 self.pdf_for = None;
             }
@@ -1287,8 +1291,8 @@ impl App {
                 tx.wake_at(due);
             } else if let (Some(page), Some(id)) = (url.strip_prefix("page:").and_then(|n| n.parse::<usize>().ok()), self.selected) {
                 let at = (id, page.saturating_sub(1));
-                if let std::collections::hash_map::Entry::Vacant(e) = self.page_previews.entry(at) {
-                    e.insert(None);
+                if self.preview_loading.is_none() && self.page_previews.get(&at).is_none() {
+                    self.preview_loading = Some(at);
                     self.send(Cmd::PagePreview(at.0, at.1));
                 }
                 changed = true;
@@ -1317,11 +1321,12 @@ impl App {
 
     /// Load the selected paper's figures when its Figures tab shows.
     fn sync_figures(&mut self) {
+        self.figures.release_oversized(self.selected);
         if self.tab != Tab::Figures || self.page != Page::Library {
             return;
         }
         let Some(id) = self.selected else { return };
-        if self.figures.contains_key(&id) || self.figures_loading.contains(&id) {
+        if self.figures.get(&id).is_some() || !self.figures_loading.is_empty() {
             return;
         }
         self.figures_loading.insert(id);

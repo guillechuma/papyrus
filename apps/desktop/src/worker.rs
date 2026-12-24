@@ -712,7 +712,8 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 false
                             }
                             Cmd::PagePreview(id, page) => {
-                                let pdf = lib.pdf_path(&lib.db.paper(id)?);
+                                // Always complete the request, even if the paper was removed.
+                                let pdf = lib.db.paper(id).ok().and_then(|p| lib.pdf_path(&p));
                                 let ev = ev_tx.clone();
                                 let wake = wake.clone();
                                 std::thread::spawn(move || {

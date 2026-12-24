@@ -3,6 +3,7 @@
 //! `cargo run -p papyrus` opens the window on `~/Papyrus` (or `$PAPYRUS_HOME`).
 //! Headless: `-- --snap out.png [--scene NAME]`, `-- --tree tree.json`, `-- --list-scenes`.
 
+mod images;
 mod keys;
 pub(crate) use papyrus_core::queue;
 mod state;

@@ -18,7 +18,8 @@ pub fn preview(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let Some(id) = s.selected else { return };
         let pic = match s.page_previews.get(&(id, n.saturating_sub(1))) {
             Some(Some(px)) => rune::el().w_full().max_w(380.0).pixels(px).radius(k.radius.sm),
-            _ => row().w(380.0).h(120.0).center().child(Spinner::new().build(k)),
+            Some(None) => text("Page preview unavailable").font(k.ty.small).color(rune::Color::BLACK),
+            None => row().w(380.0).h(120.0).center().child(Spinner::new().build(k)),
         };
         col()
             .w(392.0)
