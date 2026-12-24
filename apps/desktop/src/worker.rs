@@ -68,13 +68,7 @@ impl Snapshot {
 
     fn with_feed(lib: &Library, query: FeedQuery) -> anyhow::Result<Snapshot> {
         let papers = lib.db.papers()?;
-        let mut links = HashMap::new();
-        for p in &papers {
-            let l = lib.db.links_of(p.id)?;
-            if !l.is_empty() {
-                links.insert(p.id, l);
-            }
-        }
+        let links = lib.db.all_links()?;
         let mut highlights: HashMap<i64, Vec<Highlight>> = HashMap::new();
         for h in lib.db.all_highlights()? {
             highlights.entry(h.paper_id).or_default().push(h);

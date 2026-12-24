@@ -299,6 +299,7 @@ pub struct LinkView {
     pub other_id: i64,
     pub other_key: String,
     pub other_title: String,
+    pub other_doi: Option<String>,
     pub relation: String,
     pub note: String,
     /// True when this paper made the link (it `relation`s the other).

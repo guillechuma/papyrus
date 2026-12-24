@@ -195,9 +195,8 @@ impl Library {
             }
         };
         ensure!(!papers.is_empty(), "There are no papers to export");
-        let by_id: HashMap<i64, &Paper> = all.iter().map(|p| (p.id, p)).collect();
         let tmp = out.with_extension("papyrus-part");
-        let result = self.write_archive(&papers, &by_id, &tmp, personal, ids.is_none() && personal, with_pdf);
+        let result = self.write_archive(&papers, &tmp, personal, ids.is_none() && personal, with_pdf);
         match result {
             Ok(pdfs) => {
                 std::fs::rename(&tmp, out).with_context(|| format!("saving {}", out.display()))?;
@@ -210,7 +209,7 @@ impl Library {
         }
     }
 
-    fn write_archive(&self, papers: &[&Paper], by_id: &HashMap<i64, &Paper>, path: &Path, personal: bool, whole: bool, with_pdf: &dyn Fn(&Paper) -> bool) -> Result<usize> {
+    fn write_archive(&self, papers: &[&Paper], path: &Path, personal: bool, whole: bool, with_pdf: &dyn Fn(&Paper) -> bool) -> Result<usize> {
         let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
         let mut zip = ZipWriter::new(BufWriter::new(file));
         let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(true);
@@ -221,7 +220,7 @@ impl Library {
         zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
         let mut pdfs = 0;
         for p in papers {
-            let mut r = self.record(p, by_id, personal)?;
+            let mut r = self.record(p, personal)?;
             if let Some(src) = self.pdf_path(p).filter(|_| with_pdf(p)) {
                 let name = format!("pdfs/{}.pdf", p.key);
                 zip.start_file(name.as_str(), stored)?;
@@ -255,13 +254,13 @@ impl Library {
         Ok(pdfs)
     }
 
-    pub(crate) fn record(&self, p: &Paper, by_id: &HashMap<i64, &Paper>, personal: bool) -> Result<Record> {
+    pub(crate) fn record(&self, p: &Paper, personal: bool) -> Result<Record> {
         let links = self
             .db
             .links_of(p.id)?
             .into_iter()
             .filter(|l| l.outgoing)
-            .map(|l| LinkTo { doi: by_id.get(&l.other_id).and_then(|o| o.doi.clone()), key: l.other_key, relation: l.relation, note: l.note })
+            .map(|l| LinkTo { doi: l.other_doi, key: l.other_key, relation: l.relation, note: l.note })
             .collect();
         let references = if self.db.refs_fetched(p.id)? { Some(self.db.refs_of(p.id)?.into_iter().map(|r| Ref { doi: r.doi, text: r.text }).collect()) } else { None };
         let mut r = Record {

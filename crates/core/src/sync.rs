@@ -669,10 +669,7 @@ impl Library {
         let more = logged.len() > limit;
         logged.truncate(limit);
         let latest = logged.last().map_or(since, |c| c.seq);
-        let papers = self.db.papers()?;
-        let by_id: HashMap<i64, &Paper> = papers.iter().map(|p| (p.id, p)).collect();
-        let by_key: HashMap<&str, &Paper> = papers.iter().map(|p| (p.key.as_str(), p)).collect();
-        let collections = self.db.collections()?;
+        // Resolve only the current batch. An idle pull needs no paper or collection rows.
         let mut changes = Vec::with_capacity(logged.len());
         for c in logged {
             let mut change = Change { seq: c.seq, kind: c.kind.clone(), id: c.ident.clone(), deleted: c.deleted, ..Change::default() };
@@ -681,14 +678,14 @@ impl Library {
                 // deletion.
                 change.deleted = match c.kind.as_str() {
                     "paper" => {
-                        change.paper = by_key.get(c.ident.as_str()).map(|p| self.state_of(p, &by_id)).transpose()?;
+                        change.paper = self.paper_state(&c.ident)?;
                         change.paper.is_none()
                     }
                     "feed" => {
                         change.feed = self.feed_state(&c.ident)?;
                         change.feed.is_none()
                     }
-                    "collection" => !collections.iter().any(|x| x.name == c.ident),
+                    "collection" => !self.db.has_collection(&c.ident)?,
                     _ => true,
                 };
             }
@@ -699,17 +696,12 @@ impl Library {
 
     /// A paper as a device keeps it, or `None` if there is no paper by that key.
     pub fn paper_state(&self, key: &str) -> Result<Option<PaperState>> {
-        let papers = self.db.papers()?;
-        let by_id: HashMap<i64, &Paper> = papers.iter().map(|p| (p.id, p)).collect();
-        papers.iter().find(|p| p.key == key).map(|p| self.state_of(p, &by_id)).transpose()
-    }
-
-    fn state_of(&self, p: &Paper, by_id: &HashMap<i64, &Paper>) -> Result<PaperState> {
-        let mut record = self.record(p, by_id, true)?;
+        let Some(p) = self.db.find_by_key(key)? else { return Ok(None) };
+        let mut record = self.record(&p, true)?;
         record.pdf = p.pdf.clone().filter(|rel| self.root.join(rel).is_file());
         let text = format!("text/{}.md", p.key);
         record.text = self.root.join(&text).is_file().then_some(text);
-        Ok(PaperState { record, status: Some(p.status), status_detail: p.status_detail.clone(), updated_at: p.updated_at, was: self.db.former_keys(p.id)?, files: self.paper_files(p)? })
+        Ok(Some(PaperState { record, status: Some(p.status), status_detail: p.status_detail.clone(), updated_at: p.updated_at, was: self.db.former_keys(p.id)?, files: self.paper_files(&p)? }))
     }
 
     /// A paper's files: its PDF, extracted text and figures.
@@ -836,7 +828,9 @@ mod tests {
         let next = lib.changes(first.latest, 100).unwrap();
         let got: Vec<(&str, &str, bool)> = next.changes.iter().map(|c| (c.kind.as_str(), c.id.as_str(), c.deleted)).collect();
         assert_eq!(got, [("collection", "Thesis", false), ("paper", "b2021", true)]);
-        assert!(lib.changes(next.latest, 100).unwrap().changes.is_empty(), "nothing new");
+        let idle = lib.changes(next.latest, 100).unwrap();
+        assert!(idle.changes.is_empty() && !idle.more);
+        assert_eq!(idle.latest, next.latest);
 
         let paged = lib.changes(0, 1).unwrap();
         assert!(paged.more && paged.changes.len() == 1);

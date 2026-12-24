@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS links (
     note TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (src, dst, relation)
 );
+CREATE INDEX IF NOT EXISTS links_by_destination ON links(dst);
 CREATE TABLE IF NOT EXISTS refs (
     paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
     idx INTEGER NOT NULL,
@@ -938,6 +939,10 @@ impl Db {
         Ok(v)
     }
 
+    pub(crate) fn has_collection(&self, name: &str) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM collections WHERE name=?1)", [name], |r| r.get(0))?)
+    }
+
     pub fn create_collection(&self, name: &str) -> Result<i64> {
         let name = name.trim();
         anyhow::ensure!(!name.is_empty(), "a collection needs a name");
@@ -989,26 +994,41 @@ impl Db {
         Ok(())
     }
 
+    fn link_row(r: &Row) -> rusqlite::Result<LinkView> {
+        Ok(LinkView {
+            other_id: r.get(0)?,
+            other_key: r.get(1)?,
+            other_title: r.get(2)?,
+            relation: r.get(3)?,
+            note: r.get(4)?,
+            outgoing: r.get(5)?,
+            other_doi: r.get(6)?,
+        })
+    }
+
     /// Links from and to a paper.
     pub fn links_of(&self, id: i64) -> Result<Vec<LinkView>> {
-        let mut st = self.conn.prepare(
-            "SELECT p.id, p.key, p.title, l.relation, l.note, 1 FROM links l JOIN papers p ON p.id = l.dst WHERE l.src=?1
+        let mut st = self.conn.prepare_cached(
+            "SELECT p.id, p.key, p.title, l.relation, l.note, 1, p.doi FROM links l JOIN papers p ON p.id = l.dst WHERE l.src=?1
              UNION ALL
-             SELECT p.id, p.key, p.title, l.relation, l.note, 0 FROM links l JOIN papers p ON p.id = l.src WHERE l.dst=?1",
+             SELECT p.id, p.key, p.title, l.relation, l.note, 0, p.doi FROM links l JOIN papers p ON p.id = l.src WHERE l.dst=?1",
         )?;
-        let v = st
-            .query_map([id], |r| {
-                Ok(LinkView {
-                    other_id: r.get(0)?,
-                    other_key: r.get(1)?,
-                    other_title: r.get(2)?,
-                    relation: r.get(3)?,
-                    note: r.get(4)?,
-                    outgoing: r.get::<_, i64>(5)? != 0,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(v)
+        Ok(st.query_map([id], Self::link_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The desktop needs both directions, but not a query per paper.
+    pub fn all_links(&self) -> Result<HashMap<i64, Vec<LinkView>>> {
+        let mut st = self.conn.prepare(
+            "SELECT p.id, p.key, p.title, l.relation, l.note, 1, p.doi, l.src FROM links l JOIN papers p ON p.id = l.dst
+             UNION ALL
+             SELECT p.id, p.key, p.title, l.relation, l.note, 0, p.doi, l.dst FROM links l JOIN papers p ON p.id = l.src",
+        )?;
+        let mut links = HashMap::<i64, Vec<LinkView>>::new();
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            links.entry(row.get(7)?).or_default().push(Self::link_row(row)?);
+        }
+        Ok(links)
     }
 
     // References (Crossref) and citations inside the library.
@@ -1435,6 +1455,9 @@ mod tests {
         assert_eq!(from_a.len(), 1);
         assert!(!from_a[0].outgoing);
         assert_eq!(from_a[0].other_key, "doe2022wheat");
+        let all = db.all_links().unwrap();
+        assert_eq!(all[&a], from_a);
+        assert_eq!(all[&b], db.links_of(b).unwrap());
     }
 
     #[test]
