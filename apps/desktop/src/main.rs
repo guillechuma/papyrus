@@ -216,8 +216,8 @@ static SCENES: &[(&str, fn(&mut App))] = &[
     }),
     ("search", |s| {
         s.search = rune::TextEdit::new("dispersion");
-        let ids = Library::open(&s.root).and_then(|l| l.db.search("dispersion", 50)).unwrap_or_default();
-        s.hits = Some(ids);
+        let ids = Library::open(&s.root).and_then(|l| l.db.search_all("dispersion")).unwrap_or_default();
+        s.set_hits(ids);
     }),
     ("drop", |s| s.drop_hover = true),
     ("feed", |s| s.page = Page::Feed),

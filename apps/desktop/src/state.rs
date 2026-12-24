@@ -119,8 +119,8 @@ pub struct App {
     pub tab: Tab,
     pub search: TextEdit,
     pub search_gen: u64,
-    /// Full-text hits for the search box, best first (None: no search).
-    pub hits: Option<Vec<i64>>,
+    /// Paper ID to relevance rank (None: no search).
+    pub hits: Option<HashMap<i64, usize>>,
     pub add: TextEdit,
     pub add_open: bool,
     /// Looking for a paper to add, in the list's place.
@@ -415,6 +415,10 @@ impl App {
         self.toast_until = self.now + if error { 8.0 } else { 4.0 };
     }
 
+    pub fn set_hits(&mut self, ids: Vec<i64>) {
+        self.hits = Some(ids.into_iter().enumerate().map(|(rank, id)| (id, rank)).collect());
+    }
+
     /// Papers the list shows: the filter, then the search, then the sort.
     pub fn visible(&self) -> Vec<&Paper> {
         let keep = |p: &&Paper| match &self.filter {
@@ -428,7 +432,14 @@ impl App {
             Filter::Reading(r) => p.read_state == *r,
         };
         if let Some(hits) = &self.hits {
-            return hits.iter().filter_map(|id| self.paper(*id)).filter(keep).collect();
+            // Join in one pass, even when a broad query matches the entire library.
+            let mut ranked = vec![None; hits.len()];
+            for p in &self.snap.papers {
+                if let Some(&rank) = hits.get(&p.id) && keep(&p) {
+                    ranked[rank] = Some(p);
+                }
+            }
+            return ranked.into_iter().flatten().collect();
         }
         let mut v: Vec<&Paper> = self.snap.papers.iter().filter(keep).collect();
         match self.sort {
@@ -490,8 +501,8 @@ impl App {
         if let Some(id) = self.by_key(key).map(|p| p.id) {
             if !self.visible().iter().any(|p| p.id == id) {
                 self.filter = Filter::All;
-                self.hits = None;
                 self.search = TextEdit::new("");
+                self.search_changed();
             }
             self.open_paper(id);
             self.tab = Tab::Overview;
@@ -1011,7 +1022,7 @@ impl App {
                 }
                 Ev::SearchHits(generation, ids) => {
                     if generation == self.search_gen {
-                        self.hits = Some(ids);
+                        self.set_hits(ids);
                     }
                 }
                 Ev::Answer(id, r) => {
@@ -1324,6 +1335,16 @@ mod tests {
         s.worker = Some(Worker { tx, rx });
         s.load_notes();
         (s, evs, cmds)
+    }
+
+    #[test]
+    fn filters_keep_late_matches_in_relevance_order() {
+        let (mut s, evs, _) = app(vec![paper(1, ""), paper(2, ""), paper(3, "")]);
+        evs.send(Ev::SearchHits(s.search_gen, vec![3, 1, 2])).unwrap();
+        s.drain();
+        assert_eq!(s.visible().iter().map(|p| p.id).collect::<Vec<_>>(), [3, 1, 2]);
+        s.set_filter(Filter::Starred);
+        assert_eq!(s.visible().iter().map(|p| p.id).collect::<Vec<_>>(), [2]);
     }
 
     fn saved(cmds: &Receiver<Cmd>) -> Vec<(i64, String)> {

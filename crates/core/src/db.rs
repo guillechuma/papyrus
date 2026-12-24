@@ -807,9 +807,18 @@ impl Db {
 
     /// Ids of papers matching a full-text query, best first.
     pub fn search(&self, q: &str, limit: usize) -> Result<Vec<i64>> {
+        self.ranked_matches(q, i64::try_from(limit).unwrap_or(i64::MAX))
+    }
+
+    /// The desktop filters and exports from the complete set of matching IDs.
+    pub fn search_all(&self, q: &str) -> Result<Vec<i64>> {
+        self.ranked_matches(q, -1)
+    }
+
+    fn ranked_matches(&self, q: &str, limit: i64) -> Result<Vec<i64>> {
         let Some(q) = fts_query(q) else { return Ok(Vec::new()) };
         let mut st = self.conn.prepare("SELECT rowid FROM papers_fts WHERE papers_fts MATCH ?1 ORDER BY bm25(papers_fts, 10.0, 4.0, 1.0, 6.0) LIMIT ?2")?;
-        let ids = st.query_map(params![q, limit as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let ids = st.query_map(params![q, limit], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(ids)
     }
 
@@ -1385,6 +1394,17 @@ mod tests {
         db.rename_tag("genome", "genomics").unwrap();
         let counts = db.tag_counts().unwrap();
         assert_eq!(counts, vec![TagCount { tag: "genomics".into(), count: 2 }]);
+    }
+
+    #[test]
+    fn desktop_search_includes_matches_beyond_the_first_500() {
+        let db = Db::in_memory().unwrap();
+        for i in 0..501 {
+            db.insert(&paper(&format!("paper{i}"), "Expression")).unwrap();
+        }
+        let all = db.search_all("expression").unwrap();
+        assert_eq!(all.len(), 501);
+        assert_eq!(db.search("expression", 10).unwrap(), all[..10]);
     }
 
     #[test]

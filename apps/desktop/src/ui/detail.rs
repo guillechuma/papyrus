@@ -1296,7 +1296,7 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .children(shows_header(s, p).then(|| header(s, p, k)));
     // Until Claude has read it, there is nothing to tab between: show the abstract, if any.
     // A paper found by a search shows where the words are.
-    let found = if s.hits.as_ref().is_some_and(|h| h.contains(&p.id)) { s.search_terms() } else { Vec::new() };
+    let found = if s.hits.as_ref().is_some_and(|h| h.contains_key(&p.id)) { s.search_terms() } else { Vec::new() };
     let content = if has_tabs(p) {
         content.child(body(s, p, k).key(format!("body-{}-{:?}", p.id, s.tab)))
     } else if let Some(a) = &p.abstract_ {

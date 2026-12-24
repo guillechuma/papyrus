@@ -542,7 +542,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 true
                             }
                             Cmd::Search(generation, q) => {
-                                send(Ev::SearchHits(generation, lib.db.search(&q, 500)?));
+                                send(Ev::SearchHits(generation, lib.db.search_all(&q)?));
                                 false
                             }
                             Cmd::Find(generation, q) => {
@@ -815,7 +815,9 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 if let Ok((id, false)) = &r {
                                     queue.push(Job::Process(*id));
                                 }
-                                lib.db.dismiss_feed_item(item)?;
+                                if r.is_ok() {
+                                    lib.db.dismiss_feed_item(item)?;
+                                }
                                 send(Ev::Added(vec![(ident, r.map_err(err))]));
                                 true
                             }
