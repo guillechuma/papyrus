@@ -176,8 +176,9 @@ pub fn summary_schema() -> Value {
                 "description": "3-8 most important findings, most important first",
                 "items": { "type": "object", "properties": {
                     "finding": s("The finding, one sentence, specific (numbers where they matter)"),
-                    "evidence": s("What supports it: experiment, figure/table, statistic")
-                }, "required": ["finding", "evidence"] }
+                    "evidence": s("What supports it: experiment, figure/table, statistic"),
+                    "excerpt": s("One verbatim passage of 5–30 words supporting the finding from the first PDF page cited in evidence. No quotation marks, ellipses or citation. Empty string if unavailable or no page is cited.")
+                }, "required": ["finding", "evidence", "excerpt"] }
             },
             "methods": {
                 "type": "object",

@@ -840,6 +840,7 @@ impl Library {
         let mut summary = agent.summarize(text, &hints, &ctx, &shown, &folder)?;
         // Page references must name pages the PDF has.
         crate::pages::check_summary(&mut summary, crate::pages::count(text));
+        crate::pages::check_excerpts(&mut summary, text);
         // So must code and accession numbers be the paper's.
         crate::sources::check_summary(&mut summary, text);
 

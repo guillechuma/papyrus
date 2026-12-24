@@ -234,6 +234,9 @@ pub struct Summary {
 pub struct Finding {
     pub finding: String,
     pub evidence: String,
+    /// A short passage from the first PDF page cited in the evidence, if matched.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub excerpt: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

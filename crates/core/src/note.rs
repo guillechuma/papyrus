@@ -36,6 +36,16 @@ pub fn overview(s: &Summary) -> String {
             if !f.evidence.trim().is_empty() {
                 writeln!(out, "   <br>*Evidence:* {}", f.evidence.trim()).ok();
             }
+            if !f.excerpt.is_empty() {
+                out.push_str("   <br>*Source text:* “");
+                for ch in f.excerpt.chars() {
+                    if "\\`*_[]<>$".contains(ch) {
+                        out.push('\\');
+                    }
+                    out.push(ch);
+                }
+                out.push_str("”\n");
+            }
         }
         out.push('\n');
     }

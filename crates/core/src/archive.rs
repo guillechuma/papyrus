@@ -743,7 +743,7 @@ mod tests {
     fn summary(tldr: &str, related: &str) -> Summary {
         Summary {
             tldr: tldr.into(),
-            key_findings: vec![Finding { finding: format!("Builds on [[{related}]]."), evidence: String::new() }],
+            key_findings: vec![Finding { finding: format!("Builds on [[{related}]]."), ..Finding::default() }],
             related: vec![Related { key: related.into(), relation: "extends".into(), note: String::new() }],
             generated_at: 100,
             ..Summary::default()

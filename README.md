@@ -100,8 +100,10 @@ To read on several devices, see [Home base](#home-base) and [iPhone and iPad](#i
   Try again, and the readings finished this session with their times.
 - **Page references.** Claude cites the PDF page for each finding, number and claim, as
   (p. 5). Click one to open the PDF at that page; in the Obsidian note it links into the PDF.
-  Pages are checked against the PDF, so a page it doesn't have is dropped. Readings made
-  before this have none until you read the paper again.
+  Pages outside the PDF are dropped. On new readings, **Source text** under a key finding
+  is a short excerpt matched word for word against the extracted text on the first cited
+  evidence page, ignoring whitespace. An excerpt can be absent, for example for a plot.
+  This checks the quotation, not whether the interpretation is correct. Open the page to judge it.
 - **Focus mode.** Press F or Enter (or the expand button) to show the open paper alone, filling the
   window, with nothing around it; Esc brings back the sidebar and list.
 

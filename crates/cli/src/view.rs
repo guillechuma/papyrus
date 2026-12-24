@@ -5,6 +5,7 @@ use crate::out::{NOT_FOUND, fail, not_found, say, say_json};
 use crate::{Ctx, count};
 use anyhow::Result;
 use papyrus_core::model::relation_label;
+use papyrus_core::pages::by_page;
 use papyrus_core::{Comparison, Highlight, Paper, ReadState, Status};
 use serde_json::{Value, json};
 
@@ -105,22 +106,6 @@ pub fn search(c: &Ctx, words: &str, limit: usize) -> Result<()> {
         papers.iter().for_each(|p| say(format!("{:<28} {}", p.key, p.display_title())));
     }
     Ok(())
-}
-
-/// A paper's text by page. Text that didn't come from a PDF has no pages: it is one part.
-fn by_page(text: &str) -> Vec<(Option<u32>, &str)> {
-    let mut parts = text.split("<!-- page ");
-    let head = parts.next().unwrap_or_default();
-    let mut pages: Vec<(Option<u32>, &str)> = parts
-        .filter_map(|part| {
-            let (n, rest) = part.split_once(" -->")?;
-            Some((Some(n.trim().parse().ok()?), rest.trim()))
-        })
-        .collect();
-    if pages.is_empty() || !head.trim().is_empty() {
-        pages.insert(0, (None, head.trim()));
-    }
-    pages
 }
 
 /// A paper's extracted text, brought from the home base if it isn't here.

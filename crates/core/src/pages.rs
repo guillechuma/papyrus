@@ -32,6 +32,22 @@ impl Cite {
     }
 }
 
+/// A paper's text by page. Text that didn't come from a PDF has no pages: it is one part.
+pub fn by_page(text: &str) -> Vec<(Option<u32>, &str)> {
+    let mut parts = text.split("<!-- page ");
+    let head = parts.next().unwrap_or_default();
+    let mut pages: Vec<(Option<u32>, &str)> = parts
+        .filter_map(|part| {
+            let (n, rest) = part.split_once(" -->")?;
+            Some((Some(n.trim().parse().ok()?), rest.trim()))
+        })
+        .collect();
+    if pages.is_empty() || !head.trim().is_empty() {
+        pages.insert(0, (None, head.trim()));
+    }
+    pages
+}
+
 /// How many pages the extracted text marks (0 for text that came without pages).
 pub fn count(text: &str) -> u32 {
     text.matches("<!-- page ").count() as u32
@@ -126,6 +142,29 @@ pub fn map(text: &str, mut f: impl FnMut(&Cite) -> Option<String>) -> String {
     out
 }
 
+/// Only present a quotation when it occurs on the page opened by the evidence link.
+/// Ignore layout whitespace, never changes to words, punctuation, signs or numbers.
+/// Matching the text does not establish that it supports the interpretation.
+pub(crate) fn check_excerpts(s: &mut Summary, text: &str) {
+    if s.key_findings.iter().all(|f| f.excerpt.is_empty()) {
+        return;
+    }
+    let pages = by_page(text);
+    for f in &mut s.key_findings {
+        let excerpt = std::mem::take(&mut f.excerpt);
+        let words: Vec<_> = excerpt.split_whitespace().take(31).collect();
+        if !(5..=30).contains(&words.len()) || excerpt.len() > 512 {
+            continue;
+        }
+        let Some(page) = f.evidence.match_indices('[').find_map(|(i, _)| parse(&f.evidence[i..]).map(|(c, _)| c.first())) else { continue };
+        if let Some((_, body)) = pages.iter().find(|(n, _)| *n == Some(page))
+            && body.split_whitespace().collect::<Vec<_>>().windows(words.len()).any(|window| window == words)
+        {
+            f.excerpt = words.join(" ");
+        }
+    }
+}
+
 /// Keep only pages the PDF has (none at all when the text had no pages), and take references
 /// out of the TL;DR, which is shown as plain text.
 pub fn check_summary(s: &mut Summary, pages: u32) {
@@ -192,6 +231,26 @@ mod tests {
         };
         assert_eq!(found, vec!["p. 7", "pp. 3–4", "pp. 5, 9", "p. 2"]);
         assert_eq!(map(t, |_| None), t, "unchanged when nothing is replaced");
+    }
+
+    #[test]
+    fn excerpts_need_the_exact_text_on_the_cited_page() {
+        let text = "<!-- page 1 -->\nTreatment reduced\n mortality by 12%.\n<!-- page 2 -->\nA different finding appeared here.";
+        let quote = "Treatment reduced mortality by 12%.";
+        for (page, excerpt, keep) in [
+            ("[p. 1]", quote, true),
+            ("[pp. 1–2]", quote, true),
+            ("[p. 2]", quote, false),
+            ("[p. 1]", "Treatment reduced mortality by 21%.", false),
+            ("[p. 1]", "Treatment reduced mortality by 1", false),
+            ("[p. 1]", "mortality by 12%. A different finding", false),
+            ("", quote, false),
+        ] {
+            let f = crate::model::Finding { evidence: page.into(), excerpt: excerpt.into(), ..Default::default() };
+            let mut s = Summary { key_findings: vec![f], ..Default::default() };
+            check_excerpts(&mut s, text);
+            assert_eq!(s.key_findings[0].excerpt, if keep { quote } else { "" });
+        }
     }
 
     #[test]
