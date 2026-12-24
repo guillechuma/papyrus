@@ -171,6 +171,7 @@ pub enum Cmd {
 
 pub enum Ev {
     Snapshot(Snapshot),
+    Personal(papyrus_core::db::Personal),
     FeedPage(FeedPage),
     /// A paper's notes were saved: snapshots from here on have them.
     NotesSaved(i64, String),
@@ -381,17 +382,19 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                     Ok(s) => send(Ev::Snapshot(s)),
                     Err(e) => send(Ev::Error(err(e))),
                 };
-                // Papers left mid-way by an earlier run start again (a home base sees to its own).
-                if !lib.has_home_base()
-                    && !crate::phone::MOBILE
-                    && let Ok(papers) = lib.db.papers()
-                {
-                    for p in papers.iter().rev().filter(|p| p.status.busy()) {
-                        queue.push(Job::Process(p.id));
-                    }
-                }
-                snapshot(&lib, feed);
                 let mut seen = lib.db.data_version();
+                match Snapshot::with_feed(&lib, feed) {
+                    Ok(s) => {
+                        // Resume interrupted reads from this same snapshot, oldest first.
+                        if !lib.has_home_base() && !crate::phone::MOBILE {
+                            for p in s.papers.iter().rev().filter(|p| p.status.busy()) {
+                                queue.push(Job::Process(p.id));
+                            }
+                        }
+                        send(Ev::Snapshot(s));
+                    }
+                    Err(e) => send(Ev::Error(err(e))),
+                }
                 let mut lib = lib;
                 // Notes that could not be saved: what they said, and the last ones that were.
                 let mut unsaved: HashMap<i64, (String, String)> = HashMap::new();
@@ -412,6 +415,11 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                             continue;
                         }
                         Err(RecvTimeoutError::Disconnected) => return,
+                    };
+                    // Both local edits and edits queued for a home base update this copy.
+                    let personal = match &cmd {
+                        Cmd::Star(id, _) | Cmd::SetReadState(id, _) | Cmd::SaveNotes(id, ..) => Some(*id),
+                        _ => None,
                     };
                     let mut cmd = cmd;
                     let notes = if let Cmd::SaveNotes(id, text, base) = &mut cmd {
@@ -874,8 +882,15 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 unsaved.remove(&id);
                                 send(Ev::NotesSaved(id, text));
                             }
-                            seen = lib.db.data_version();
-                            snapshot(&lib, feed);
+                            let version = lib.db.data_version();
+                            // Another connection (sync, pipeline, CLI) may have changed more.
+                            // Never advance its version on a partial update.
+                            if let Some(id) = personal && version == seen && let Ok(edit) = lib.db.personal(id) {
+                                send(Ev::Personal(edit));
+                            } else {
+                                seen = version;
+                                snapshot(&lib, feed);
+                            }
                         }
                         Ok(false) => {}
                         Err(e) => {

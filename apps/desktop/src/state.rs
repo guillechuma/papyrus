@@ -928,6 +928,24 @@ impl App {
                     self.snap.feed = page;
                     self.hide_removed_feed_items();
                 }
+                Ev::Personal(edit) => {
+                    let Some(i) = self.snap.position(edit.id) else { continue };
+                    let p = &mut self.snap.papers[i];
+                    p.starred = edit.starred;
+                    p.read_state = edit.read_state;
+                    p.updated_at = edit.updated_at;
+                    // A more recent save may still be queued. A merge can also return
+                    // different text from what we sent; show it unless the user kept typing.
+                    if !self.notes_sent.contains_key(&edit.id) {
+                        p.user_notes = edit.notes;
+                        if self.notes_for == Some(edit.id) && self.notes.text == self.notes_were && self.notes_were != p.user_notes {
+                            self.load_notes();
+                        }
+                    }
+                    if !self.search.text.trim().is_empty() {
+                        self.search_changed();
+                    }
+                }
                 Ev::Snapshot(s) => {
                     let first_load = self.snap.papers.is_empty();
                     // Which references are in the library changes as papers come and go.
@@ -952,8 +970,7 @@ impl App {
                         self.arrived(&old);
                     }
                     // Forget progress lines for papers no longer in progress.
-                    let busy: Vec<i64> = self.snap.papers.iter().filter(|p| p.status.busy()).map(|p| p.id).collect();
-                    self.progress.retain(|id, _| busy.contains(id));
+                    self.progress.retain(|id, _| self.snap.position(*id).is_some_and(|i| self.snap.papers[i].status.busy()));
                     if self.selected.is_none_or(|id| self.paper(id).is_none()) {
                         self.selected = self.visible().first().map(|p| p.id);
                         self.paper_open = false;
@@ -1151,7 +1168,10 @@ impl App {
             .papers
             .iter()
             .filter(|p| !p.status.busy())
-            .filter(|p| old.papers.iter().any(|o| o.id == p.id && o.status.busy() && (p.status != Status::Ready || o.summary != p.summary)))
+            .filter(|p| old.position(p.id).is_some_and(|i| {
+                let o = &old.papers[i];
+                o.status.busy() && (p.status != Status::Ready || o.summary != p.summary)
+            }))
             .map(|p| (p.id, p.status, p.status_detail.clone().unwrap_or_default()))
             .collect();
         for (id, status, why) in ended {
@@ -1497,6 +1517,30 @@ mod tests {
         s.drain();
         assert_eq!(s.notes.text, "new, then more elsewhere");
         assert_eq!(saved(&cmds), [(1, "new".into())], "saved once");
+    }
+
+    #[test]
+    fn a_single_paper_update_respects_pending_and_unsubmitted_notes() {
+        let (mut s, evs, _cmds) = app(vec![paper(1, "old"), paper(2, "")]);
+        let edit = |notes: &str| Ev::Personal(papyrus_core::db::Personal {
+            id: 1, starred: true, read_state: ReadState::Read, updated_at: 5, notes: notes.into(),
+        });
+        s.notes = TextEdit::new("sent");
+        s.save_notes();
+        evs.send(edit("old")).unwrap();
+        s.drain();
+        let p = s.paper(1).unwrap();
+        assert!(p.starred && p.read_state == ReadState::Read);
+        assert_eq!(p.user_notes, "sent");
+        evs.send(Ev::NotesSaved(1, "sent".into())).unwrap();
+        evs.send(edit("merged")).unwrap();
+        s.drain();
+        assert_eq!(s.notes.text, "merged");
+        s.notes = TextEdit::new("still typing");
+        evs.send(edit("later")).unwrap();
+        s.drain();
+        assert_eq!(s.notes.text, "still typing");
+        assert_eq!(s.paper(1).unwrap().user_notes, "later");
     }
 
     #[test]

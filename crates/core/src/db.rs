@@ -11,6 +11,15 @@ pub struct Db {
     conn: Connection,
 }
 
+/// Small, independently editable fields. Reading these doesn't decode the digest.
+pub struct Personal {
+    pub id: i64,
+    pub starred: bool,
+    pub read_state: ReadState,
+    pub notes: String,
+    pub updated_at: i64,
+}
+
 /// A record's latest entry in the change log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoggedChange {
@@ -700,6 +709,17 @@ impl Db {
     pub fn touch(&self, id: i64) -> Result<()> {
         self.conn.execute("UPDATE papers SET updated_at=?2 WHERE id=?1", params![id, now()])?;
         Ok(())
+    }
+
+    pub fn personal(&self, id: i64) -> Result<Personal> {
+        let mut st = self.conn.prepare_cached("SELECT starred, read_state, user_notes, updated_at FROM papers WHERE id=?1")?;
+        Ok(st.query_row([id], |r| Ok(Personal {
+            id,
+            starred: r.get(0)?,
+            read_state: ReadState::parse(&r.get::<_, String>(1)?),
+            notes: r.get(2)?,
+            updated_at: r.get(3)?,
+        }))?)
     }
 
     pub fn set_starred(&self, id: i64, starred: bool) -> Result<()> {
