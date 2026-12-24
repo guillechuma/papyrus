@@ -8,11 +8,6 @@ use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row, text};
 use crate::worker::Cmd;
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput, MenuItem};
 
-/// The list gives way to the paper in a narrow window.
-fn width(s: &App) -> f32 {
-    (s.width.get() * 0.34).clamp(310.0, 390.0)
-}
-
 fn add_bar(s: &App, k: &Kit) -> El {
     let submit = |s: &mut App, tx: &mut Tx| {
         s.submit_add();
@@ -22,7 +17,7 @@ fn add_bar(s: &App, k: &Kit) -> El {
         }
     };
     let input = TextInput::new(&s.add)
-        .placeholder("Add a paper: title, DOI or link")
+        .placeholder("Title, DOI or link")
         .autocorrect(false)
         .on_edit(|s: &mut App| &mut s.add)
         .on_submit(submit)
@@ -107,7 +102,7 @@ fn short_authors(all: &str) -> String {
 
 fn search_bar(s: &App, k: &Kit) -> El {
     TextInput::new(&s.search)
-        .placeholder(format!("{}  Search titles, findings, methods, tags…", g::SEARCH))
+        .placeholder(format!("{}  Search papers and tags…", g::SEARCH))
         .on_edit(|s: &mut App| &mut s.search)
         .on_change(|s: &mut App, _: &mut Tx| s.search_changed())
         .on_submit(|s: &mut App, _: &mut Tx| s.search_changed())
@@ -170,6 +165,7 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         .role(if picking { "checkbox" } else { "listitem" })
         .checked(picked)
         .label(p.display_title().to_owned())
+        .help(p.display_title().to_owned())
         .focusable(true)
         .on_press(move |s: &mut App| {
             if s.selecting {
@@ -407,7 +403,7 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let compact = s.compact.get();
     let pane = col().key("list-pane").h_full().min_h(0.0);
     // A phone's list fills it, and adding is behind the bar's + once there are papers.
-    let pane = if compact { pane.w_full() } else { pane.w(width(s)).border_sides([0.0, 1.0, 0.0, 0.0], c.border_weak) };
+    let pane = if compact || s.single_pane() { pane.w_full() } else { pane.w(s.list_width()).border_sides([0.0, 1.0, 0.0, 0.0], c.border_weak) };
     let adding = !compact || s.add_open || s.snap.papers.is_empty();
     if let Some(find) = &s.find {
         let heading = row()
@@ -422,7 +418,16 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     let mut pane = pane
         .child(col().w_full().px(12.0).pt(12.0).pb(10.0).gap(10.0).children(adding.then(|| add_bar(s, k))).child(search_bar(s, k)).child(heading))
-        .child(col().key("paper-list").w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).scroll(ScrollSpec::default()).child(rows));
+        .child(col().key("paper-list").w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).scroll(ScrollSpec::default())
+            .on_mount(|s: &mut App, tx: &mut Tx| {
+                if s.list_scroll.get() > 0.0 {
+                    tx.scroll_to("paper-list", 0.0, s.list_scroll.get());
+                }
+            })
+            .on_scroll_offset({
+                let at = s.list_scroll.clone();
+                move |p: rune::ScrollPos| at.set(p.offset[1])
+            }).child(rows));
     if s.selecting {
         pane = pane.child(select_bar(s, &papers, k));
     }
@@ -577,6 +582,68 @@ mod tests {
             let body = w.rt.state.prose(&k);
             assert_eq!(body.family == k.ty.body.family, font == ProseFont::OpenMono);
             assert_eq!(w.rt.state.prose_editor(&k).metrics.text_area.unwrap().style.family, body.family);
+        }
+    }
+
+    #[test]
+    fn narrow_desktop_returns_to_the_list_and_keeps_the_paper_on_resize() {
+        let mut w = Window::new((900.0, 560.0));
+        w.rt.update(|s, _| {
+            s.snap.papers[1].summary = Some(papyrus_core::Summary { tldr: "A long reading. ".repeat(600), ..Default::default() });
+        });
+        w.press("paper-2");
+        assert!(w.rt.find("list-pane").is_none());
+        w.rt.update(|_, tx| tx.scroll_to("detail-scroll", 0.0, 340.0));
+        w.wait(0.3);
+        for size in [(1150.0, 680.0), (1440.0, 900.0), (900.0, 560.0)] {
+            w.rt.set_viewport(size, 2.0);
+            w.wait(0.6);
+            assert_eq!(w.rt.find("list-pane").is_some(), size.0 >= 960.0);
+            assert_eq!(w.rt.state.sidebar.is_open(), size.0 >= 1300.0);
+            assert_eq!(w.rt.state.selected, Some(2));
+            assert!(w.at("paper-title").1 < 0.0, "resize lost the reading position");
+        }
+        let y = w.at("paper-title").1;
+        w.press("back-to-list");
+        assert!(w.rt.find("detail-scroll").is_none());
+        w.press("paper-2");
+        assert!((w.at("paper-title").1 - y).abs() < 1.0, "title moved from {y} to {}", w.at("paper-title").1);
+    }
+
+    #[test]
+    fn back_restores_the_scrolled_library() {
+        let mut w = Window::new((900.0, 560.0));
+        w.rt.update(|s, _| {
+            s.snap.papers.extend((5..=100).map(|id| Paper { id, key: format!("p{id}"), ..Default::default() }));
+            s.snap.indexes = Default::default();
+        });
+        w.wait(0.2);
+        w.rt.update(|_, tx| tx.scroll_to("paper-list", 0.0, 20.0 * (ENTRY_HEIGHT + 2.0)));
+        w.wait(0.3);
+        let y = w.at("paper-22").1;
+        w.press("paper-22");
+        w.press("back-to-list");
+        assert!((w.at("paper-22").1 - y).abs() < 1.0);
+    }
+
+    #[test]
+    fn phone_sections_menu_reaches_every_secondary_tab() {
+        use crate::state::Tab;
+        let mut w = Window::new((393.0, 852.0));
+        w.rt.update(|s, _| {
+            s.snap.papers[0].summary = Some(Default::default());
+            s.open_paper(1);
+        });
+        w.wait(0.6);
+        for (i, tab) in [Tab::Methods, Tab::Results, Tab::Figures, Tab::Connections].into_iter().enumerate() {
+            w.press("sections-btn");
+            w.press(&format!("sections-item{i}"));
+            assert_eq!(w.rt.state.tab, tab);
+            assert!(!w.rt.state.sections_open);
+        }
+        for tab in [Tab::Pdf, Tab::Notes, Tab::Overview] {
+            w.press(&format!("tab-{}", tab.index()));
+            assert_eq!(w.rt.state.tab, tab);
         }
     }
 

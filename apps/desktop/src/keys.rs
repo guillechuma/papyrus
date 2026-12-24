@@ -370,10 +370,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
             tx.focus("ask-input", true);
         }
         Act::Page(p) => s.go(p),
-        Act::Tab(t) => {
-            s.page = Page::Library;
-            s.tab = t;
-        }
+        Act::Tab(t) => s.show_tab(t),
         Act::Star => {
             if let Some(p) = s.selected_paper() {
                 let (pid, on) = (p.id, !p.starred);
@@ -393,6 +390,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
         }
         Act::Tag if id.is_some() => {
             s.page = Page::Library;
+            s.paper_open = true;
             s.leave_pdf();
             s.tags_editing = true;
             s.tag_adding = true;
@@ -401,6 +399,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
         }
         Act::Collection if id.is_some() => {
             s.page = Page::Library;
+            s.paper_open = true;
             s.leave_pdf();
             s.tags_editing = true;
             s.collection_menu = true;
@@ -408,8 +407,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
             tx.focus("collection-input", true);
         }
         Act::Note if id.is_some() => {
-            s.page = Page::Library;
-            s.tab = Tab::Notes;
+            s.show_tab(Tab::Notes);
             tx.focus("notes-editor", true);
         }
         Act::OpenPdf => {
@@ -431,11 +429,14 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
         }
         Act::More if id.is_some() => {
             s.page = Page::Library;
+            s.paper_open = true;
             s.more_open = true;
         }
         Act::ReadAgain => {
             if let Some(p) = s.selected_paper() {
                 if s.snap.summary(p).is_some() {
+                    s.page = Page::Library;
+                    s.paper_open = true;
                     s.open_reread();
                 } else {
                     let pid = p.id;
@@ -449,13 +450,13 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
             }
         }
         Act::Add => {
-            s.page = Page::Library;
+            s.go(Page::Library);
             s.reading = false;
             s.add_open = true;
             tx.focus("add-input", true);
         }
         Act::Search => {
-            s.page = Page::Library;
+            s.go(Page::Library);
             s.reading = false;
             tx.focus("search-input", true);
         }
@@ -618,7 +619,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Esc: close or leave the innermost thing.
 fn back(s: &mut App) -> bool {
-    if s.more_open {
+    if s.sections_open {
+        s.sections_open = false;
+    } else if s.more_open {
         s.more_open = false;
     } else if s.selecting {
         s.set_selecting(false);
@@ -630,6 +633,8 @@ fn back(s: &mut App) -> bool {
         s.collection_menu = false;
     } else if s.reading {
         s.set_reading(false);
+    } else if s.paper_alone() {
+        s.leave_screen(crate::phone::Screen::Paper);
     } else if s.find.is_some() {
         s.close_find();
     } else if !s.search.text.is_empty() {
@@ -664,9 +669,9 @@ fn library_key(s: &mut App, ev: &KeyEvent, text: &str, tx: &mut Tx) -> bool {
         (_, "[") | (_, "]") => {
             let i = Tab::ALL.iter().position(|t| *t == s.tab).unwrap_or(0);
             let n = Tab::ALL.len();
-            s.tab = Tab::ALL[if text == "]" { (i + 1) % n } else { (i + n - 1) % n }];
+            s.show_tab(Tab::ALL[if text == "]" { (i + 1) % n } else { (i + n - 1) % n }]);
         }
-        (_, d @ ("1" | "2" | "3" | "4" | "5" | "6" | "7")) => s.tab = Tab::ALL[d.parse::<usize>().unwrap_or(1) - 1],
+        (_, d @ ("1" | "2" | "3" | "4" | "5" | "6" | "7")) => s.show_tab(Tab::ALL[d.parse::<usize>().unwrap_or(1) - 1]),
         (_, " ") if !pdf => tx.scroll_page("detail-scroll", if ev.mods.shift { -1 } else { 1 }),
         (_, "h") if pdf => {
             if s.capture_highlight() {

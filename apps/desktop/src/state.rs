@@ -135,6 +135,7 @@ pub struct App {
     pub tags_all: bool,
     /// The paper's "more" menu.
     pub more_open: bool,
+    pub sections_open: bool,
     pub collection_edit: TextEdit,
     pub collection_adding: bool,
     pub collection_menu: bool,
@@ -180,9 +181,10 @@ pub struct App {
     pub row_menu: Option<(i64, rune::PointerPress)>,
     /// Focus mode: the open paper alone in the window (F, Esc to leave).
     pub reading: bool,
-    /// On a phone, where one screen shows at a time (see `phone`): the menu, whether it is
-    /// a paper, and the page it was opened from.
+    /// The phone's navigation sheet.
     pub menu: rune_kit::SheetState,
+    /// Explicitly opened, rather than just selected in a split view. On phones and
+    /// narrow desktops this determines whether the paper replaces the list.
     pub paper_open: bool,
     pub back_to: Option<Page>,
     pub nav: rune_kit::NavigationStackState<crate::phone::Screen>,
@@ -202,10 +204,11 @@ pub struct App {
     pub feed_at: Option<i64>,
     /// Whether a usage limit was holding the queue when last looked at.
     pub was_held: bool,
-    /// How far down the paper's page is scrolled (set as it scrolls; see `place`).
     /// The figure shown filling the window (its index on the Figures tab), and its zoom.
     pub figure_open: Option<usize>,
     pub zoom: rune_kit::ImageZoom,
+    /// Viewports can unmount when going from two panes to one and back.
+    pub list_scroll: std::rc::Rc<std::cell::Cell<f32>>,
     pub detail_scroll: std::rc::Rc<std::cell::Cell<(Option<(i64, Tab)>, f32)>>,
     /// The paper and tab last shown, and how far down each of its tabs was.
     pub tab_shown: Option<(i64, Tab)>,
@@ -299,6 +302,7 @@ impl App {
             tags_editing: false,
             tags_all: false,
             more_open: false,
+            sections_open: false,
             collection_edit: TextEdit::new(""),
             collection_adding: false,
             collection_menu: false,
@@ -350,6 +354,7 @@ impl App {
             was_held: false,
             undo: None,
             link_hover: None,
+            list_scroll: Default::default(),
             detail_scroll: Default::default(),
             tab_shown: None,
             tab_scrolls: [0.0; 7],
@@ -470,6 +475,7 @@ impl App {
     pub fn set_filter(&mut self, f: Filter) {
         self.go(Page::Library);
         self.filter = f;
+        self.list_scroll.set(0.0);
         let papers = self.visible();
         if let Some(first) = papers.first() && !papers.iter().any(|p| Some(p.id) == self.selected) {
             self.select(first.id);
@@ -480,6 +486,17 @@ impl App {
     /// its size and place.
     pub fn set_reading(&mut self, on: bool) {
         self.reading = on && self.page == Page::Library && self.selected.is_some();
+        if self.reading {
+            self.paper_open = true;
+        }
+    }
+
+    pub fn show_tab(&mut self, tab: Tab) {
+        self.page = Page::Library;
+        self.save_notes();
+        self.sections_open = false;
+        self.paper_open = true;
+        self.tab = tab;
     }
 
     pub fn select(&mut self, id: i64) {
@@ -489,6 +506,7 @@ impl App {
             self.tag_adding = false;
             self.tags_editing = false;
             self.more_open = false;
+            self.sections_open = false;
             self.collection_menu = false;
             self.reread_open = false;
             self.refs_all = false;
@@ -648,6 +666,7 @@ impl App {
     }
 
     pub fn search_changed(&mut self) {
+        self.list_scroll.set(0.0);
         let q = self.search.text.trim().to_string();
         self.search_gen += 1;
         if q.is_empty() {
@@ -733,8 +752,8 @@ impl App {
     /// Called when the window's width changes: one too narrow for three panes puts the sidebar away, and brings
     /// it back once it is wide again. It can still be opened by hand meanwhile.
     pub fn keep_sidebar(&mut self, width: f32) {
-        const THREE_PANES: f32 = 1300.0;
-        let narrow = width < THREE_PANES;
+        // Give the list and paper room even when the sidebar was dragged wider.
+        let narrow = width < (self.sidebar.width() + 1040.0).max(1300.0);
         match (narrow, self.sidebar_was) {
             (true, None) => {
                 self.sidebar_was = Some(self.sidebar.is_open());

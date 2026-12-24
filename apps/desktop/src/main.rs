@@ -70,7 +70,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 fn ready(s: &mut App) {
     let best = s.snap.papers.iter().filter(|p| p.status == papyrus_core::Status::Ready).max_by_key(|p| s.snap.links.get(&p.id).map_or(0, Vec::len)).map(|p| p.id);
     if let Some(id) = best {
-        s.select(id);
+        s.open_paper(id);
     }
 }
 
@@ -281,6 +281,10 @@ static SCENES: &[(&str, fn(&mut App))] = &[
     // One screen at a time: with `--size 393x852`.
     ("phone-menu", |s| drop(s.menu.open())),
     ("phone-paper", |s| phone_paper(s, Tab::Overview)),
+    ("phone-sections", |s| {
+        phone_paper(s, Tab::Overview);
+        s.sections_open = true;
+    }),
     ("phone-methods", |s| phone_paper(s, Tab::Methods)),
     ("phone-pdf", |s| phone_paper(s, Tab::Pdf)),
     ("phone-figures", |s| phone_paper(s, Tab::Figures)),

@@ -76,6 +76,7 @@ impl App {
     /// Show a page, from the menu or a link.
     pub fn go(&mut self, page: Page) {
         self.page = page;
+        self.sections_open = false;
         let _ = self.menu.close();
         self.paper_open = false;
         self.back_to = None;
@@ -98,6 +99,7 @@ impl App {
     pub fn leave_screen(&mut self, screen: Screen) {
         match screen {
             Screen::Paper => {
+                self.sections_open = false;
                 self.save_notes();
                 self.paper_open = false;
                 self.page = self.back_to.take().unwrap_or(Page::Library);

@@ -1,6 +1,7 @@
 //! The window: sidebar, then the library (list + detail) or a page, and a status bar.
 
 pub mod detail;
+mod layout;
 pub mod list;
 pub mod pages;
 pub mod lightbox;
@@ -213,12 +214,13 @@ fn panes(s: &App, cx: &mut Cx<App>, k: &Kit, layer: &mut Vec<El>) -> El {
     // Reading mode: the open paper alone, no sidebar, list or status bar.
     let reading = s.reading && s.page == Page::Library && s.selected_paper().is_some();
     let main: El = match s.page {
-        Page::Library if reading => row().w_full().h_full().min_h(0.0).child(detail::detail(s, k, layer)),
+        Page::Library if reading || s.paper_alone() => row().w_full().h_full().min_h(0.0).child(detail::detail(s, k, layer)),
+        Page::Library if s.single_pane() => list::list(s, k, layer),
         Page::Library => row().w_full().h_full().min_h(0.0).child(list::list(s, k, layer)).child(detail::detail(s, k, layer)),
         page => page_view(s, page, k, layer),
     };
     // Pages and a paper's overview say their own title; the bar says a paper's while they don't.
-    let toolbar = match s.selected_paper().filter(|p| s.page == Page::Library && !detail::shows_header(s, p)) {
+    let toolbar = match s.selected_paper().filter(|p| s.page == Page::Library && (reading || !s.single_pane() || s.paper_alone()) && !detail::shows_header(s, p)) {
         Some(p) => Toolbar::new().title(p.display_title()),
         None => Toolbar::new().label(page_title(s.page)),
     };

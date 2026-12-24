@@ -104,8 +104,13 @@ To read on several devices, see [Home base](#home-base) and [iPhone and iPad](#i
   is a short excerpt matched word for word against the extracted text on the first cited
   evidence page, ignoring whitespace. An excerpt can be absent, for example for a plot.
   This checks the quotation, not whether the interpretation is correct. Open the page to judge it.
+- **Window layout.** The sidebar folds away as space gets tight (⌘⇧B toggles it). In a narrow
+  window, opening a paper replaces the list. Use the back arrow or Esc to return to your place.
+  Hover over a paper in the list to see its full title.
+- **Paper sections.** On phones and in tight panes, Overview, PDF and Notes stay visible.
+  More opens Methods, Results, Figures and Related. When one is selected, its name replaces More.
 - **Focus mode.** Press F or Enter (or the expand button) to show the open paper alone, filling the
-  window, with nothing around it; Esc brings back the sidebar and list.
+  window, with nothing around it; Esc returns to the previous layout.
 
 The look is a lab notebook: blue-black ink on cool paper (pale ink on a dark desk at night).
 Highlighter yellow marks only what matters: each paper's one-sentence summary and your own

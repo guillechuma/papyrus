@@ -75,7 +75,7 @@ impl App {
             page: PAGES.iter().find(|(p, _)| *p == self.page).map_or("library", |(_, n)| n).to_owned(),
             filter: filter_name(&self.filter),
             paper: self.selected_paper().map(|p| p.key.clone()),
-            open: self.compact.get() && self.screens().contains(&crate::phone::Screen::Paper),
+            open: (self.compact.get() || self.single_pane()) && self.screens().contains(&crate::phone::Screen::Paper),
             tab: self.tab.index(),
             scroll: self.detail_scroll.get().1.round() as i32,
             pdf_page: if self.pdf_for.is_some() && self.pdf_for == self.selected { self.pdf.current_page() } else { 0 },
@@ -117,6 +117,14 @@ impl App {
         self.place_saved = Some(self.place());
     }
 
+    /// Back to the same paper after its pane was unmounted, not a tab change.
+    pub fn restore_tab_scroll(&mut self, tx: &mut Tx) {
+        let y = self.tab_scrolls[self.tab.index()];
+        if y > 0.0 && self.tab_shown == self.selected.map(|id| (id, self.tab)) {
+            tx.scroll_to("detail-scroll", 0.0, y);
+        }
+    }
+
     /// Called each frame: each tab of a paper is where you left it, and another paper starts at
     /// its top.
     pub fn keep_tab_scroll(&mut self, tx: &mut Tx) {
@@ -136,7 +144,6 @@ impl App {
             self.tab_scrolls = [0.0; 7];
         }
         tx.scroll_to("detail-scroll", 0.0, self.tab_scrolls[tab.index()]);
-        tx.scroll_into_view(format!("tab-{}", tab.index()));
     }
 
     /// Called each frame: scroll back once the page is laid out, and write the place a moment
