@@ -858,14 +858,14 @@ impl Library {
         if !new_text.exists() {
             std::fs::write(new_text, text)?;
         }
-        self.file_summary(p, summary)?;
+        let affected = self.db.transaction(|| self.store_summary(p, summary))?;
+        self.refresh_reading_notes(p.id, affected)?;
         progress(Status::Ready, "Done");
         Ok(())
     }
 
-    /// Make `summary` the paper's reading: keep the old one in its history, set Claude's tags
-    /// and links, and rewrite the notes it touches.
-    fn file_summary(&self, p: &mut Paper, summary: Summary) -> Result<()> {
+    /// Called inside the reading transaction. Return the neighbors whose notes changed.
+    fn store_summary(&self, p: &mut Paper, summary: Summary) -> Result<Vec<i64>> {
         let mut links = Vec::new();
         for r in &summary.related {
             if let Some(other) = self.db.find_by_key(r.key.trim().trim_matches(['[', ']']))? {
@@ -884,15 +884,17 @@ impl Library {
         p.status = Status::Ready;
         p.status_detail = None;
         self.db.update(p)?;
-        let fresh = self.db.paper(p.id)?;
-        self.write_note(&fresh)?;
-        // Papers it links to (or used to), cites, or is cited by show it in their notes.
-        let mut others: Vec<i64> = links.iter().map(|l| l.dst).chain(before).collect();
-        others.extend(self.db.refs_of(p.id)?.into_iter().filter_map(|r| r.in_library));
-        others.extend(self.db.cited_by(p.id)?);
+        Ok(links.iter().map(|l| l.dst).chain(before).collect())
+    }
+
+    /// Write generated files only after the history, tags, links and index have committed.
+    fn refresh_reading_notes(&self, id: i64, mut others: Vec<i64>) -> Result<()> {
+        self.write_note(&self.db.paper(id)?)?;
+        others.extend(self.db.refs_of(id)?.into_iter().filter_map(|r| r.in_library));
+        others.extend(self.db.cited_by(id)?);
         others.sort_unstable();
         others.dedup();
-        for o in others.into_iter().filter(|o| *o != p.id) {
+        for o in others.into_iter().filter(|o| *o != id) {
             if let Ok(other) = self.db.paper(o) {
                 self.write_note(&other).ok();
             }
@@ -938,10 +940,16 @@ impl Library {
 
     /// Bring back an earlier reading; the current one goes into the history.
     pub fn restore_summary(&self, version: i64, paper: i64) -> Result<()> {
-        let v = self.db.summary_versions(paper)?.into_iter().find(|v| v.id == version).ok_or_else(|| anyhow!("That earlier reading is gone"))?;
-        let mut p = self.db.paper(paper)?;
-        self.db.delete_summary_version(version)?;
-        self.file_summary(&mut p, v.summary)
+        let affected = self.db.transaction(|| {
+            let mut p = self.db.paper(paper)?;
+            if p.status.busy() {
+                bail!("Wait for the current reading to finish before restoring an earlier one");
+            }
+            let v = self.db.summary_versions(paper)?.into_iter().find(|v| v.id == version).context("That earlier reading is gone")?;
+            self.db.delete_summary_version(version)?;
+            self.store_summary(&mut p, v.summary)
+        })?;
+        self.refresh_reading_notes(paper, affected)
     }
 
     /// Fetch (or fetch again) a paper's reference list from Crossref.
@@ -1297,6 +1305,35 @@ mod tests {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         Library { db: crate::db::Db::open(&root.join("l.db")).unwrap(), root, config: Config::default() }
+    }
+
+    #[test]
+    fn restore_keeps_both_readings_when_busy_or_a_write_fails() {
+        let lib = lib("restore");
+        let reading = |text: &str| Summary { tldr: text.into(), tags: vec![text.into()], ..Summary::default() };
+        let id = lib.db.insert(&Paper { key: "test".into(), status: Status::Summarizing, summary: Some(reading("current")), ..Paper::default() }).unwrap();
+        lib.db.push_summary_version(id, &reading("earlier")).unwrap();
+        let version = lib.db.summary_versions(id).unwrap()[0].id;
+        assert!(lib.restore_summary(version, id).is_err());
+        lib.db.set_status(id, Status::Ready, None).unwrap();
+
+        // Fail after history and tags have changed but before the new reading is filed.
+        let db = rusqlite::Connection::open(lib.root.join("l.db")).unwrap();
+        db.execute_batch("CREATE TRIGGER stop_restore BEFORE UPDATE OF summary ON papers BEGIN SELECT RAISE(ABORT, 'stop'); END").unwrap();
+        assert!(lib.restore_summary(version, id).is_err());
+        let history = lib.db.summary_versions(id).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, version);
+        assert!(lib.db.tags_of(id).unwrap().is_empty());
+        assert_eq!(lib.db.paper(id).unwrap().summary.unwrap().tldr, "current");
+        assert!(!lib.note_path("test").exists());
+
+        db.execute_batch("DROP TRIGGER stop_restore").unwrap();
+        lib.restore_summary(version, id).unwrap();
+        assert_eq!(lib.db.paper(id).unwrap().summary.unwrap().tldr, "earlier");
+        assert_eq!(lib.db.summary_versions(id).unwrap()[0].summary.tldr, "current");
+        assert_eq!(lib.db.search_all("earlier").unwrap(), [id]);
+        assert!(lib.note_path("test").is_file());
     }
 
     #[test]

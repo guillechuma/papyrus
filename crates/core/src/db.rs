@@ -752,17 +752,11 @@ impl Db {
 
     /// Run `f` in one transaction: all of it is kept, or, on an error, none of it.
     pub fn transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        match f() {
-            Ok(v) => {
-                self.conn.execute_batch("COMMIT")?;
-                Ok(v)
-            }
-            Err(e) => {
-                let _ = self.conn.execute_batch("ROLLBACK");
-                Err(e)
-            }
-        }
+        // Roll back on early return, unwinding, or a failed COMMIT.
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)?;
+        let value = f()?;
+        tx.commit()?;
+        Ok(value)
     }
 
     pub fn set_user_notes(&self, id: i64, notes: &str) -> Result<()> {
