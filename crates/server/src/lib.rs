@@ -359,14 +359,16 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
         ("POST", ["v1", "ops"]) => {
             #[derive(Deserialize)]
             struct Body {
-                ops: Vec<Op>,
+                ops: Vec<Value>,
                 #[serde(default)]
                 ids: Vec<String>,
             }
-            let mut body: Body = json_body(req)?;
+            let body: Body = json_body(req)?;
+            // One that a newer Papyrus sends and this one doesn't know must not hold up the rest.
+            let mut ops: Vec<Option<Op>> = body.ops.into_iter().map(|op| serde_json::from_value(op).ok()).collect();
             // Links are looked up before anyone else has to wait, and not for long.
             let started = Instant::now();
-            for op in &mut body.ops {
+            for op in ops.iter_mut().flatten() {
                 if let Op::AddPaper { input } = op
                     && started.elapsed() < Duration::from_secs(30)
                 {
@@ -374,8 +376,8 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
                 }
             }
             let _one = shared.edits.lock().unwrap_or_else(|e| e.into_inner());
-            let results = sync::apply_all(lib, &shared.queue, &body.ops, &body.ids);
-            if let Some((op, r)) = body.ops.iter().zip(&results).find(|(_, r)| r.later) {
+            let results = sync::apply_all(lib, &shared.queue, &ops, &body.ids);
+            if let Some((Some(op), r)) = ops.iter().zip(&results).find(|(_, r)| r.later) {
                 eprintln!("{}: {}; the device sends it again", op.line(), r.error.as_deref().unwrap_or_default());
             }
             Ok(Reply::Json(json!({ "results": results, "latest": lib.db.latest_change()? })))

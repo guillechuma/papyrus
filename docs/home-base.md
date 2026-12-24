@@ -12,6 +12,13 @@ A device's setting (`home_base` in its settings file) is the machine's Tailscale
 a URL. With it set, these commands go through the home base too: `add`, `import`, `read`, `retry`,
 `reread`, `mark`, `feed`, `ask` and `compare`.
 
+## Updating
+
+Update the home base first, then the devices. In the other order nothing is lost: an edit the home
+base is too old to know waits on the device, which says so, and goes once the home base is updated.
+A library that a newer Papyrus has changed in a way an older one would get wrong is not opened by
+the older one, which asks to be updated.
+
 ## Requests
 
 ```

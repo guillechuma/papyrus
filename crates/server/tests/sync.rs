@@ -295,6 +295,21 @@ fn following_a_home_base() {
     assert!(s.waiting.is_empty());
     look("the digest", &mut |_| device.db.papers().unwrap().iter().any(|p| p.status == Status::Ready));
 
+    // Which files are kept can change while it runs.
+    let base = Library::open(dir.join("home")).unwrap();
+    let mut bring = |key: &str, keep: &str| {
+        c.keep_files = keep.into();
+        c.save().unwrap();
+        let rel = format!("pdfs/{key}.pdf");
+        std::fs::write(base.root.join(&rel), common::pdf_saying(key)).unwrap();
+        base.db.insert(&Paper { key: key.into(), title: key.into(), pdf: Some(rel.clone()), read_state: ReadState::Read, status: Status::Ready, ..Paper::default() }).unwrap();
+        wake.send(()).unwrap();
+        look(key, &mut |_| paper(&device, key).is_some());
+        root.join(rel).is_file()
+    };
+    assert!(!bring("left2001", "some"), "a phone leaves the PDF of a paper read already");
+    assert!(bring("kept2002", "all"), "until it is to keep them all");
+
     // The settings now name a home base that isn't there.
     c.home_base = "http://127.0.0.1:1".into();
     c.save().unwrap();
@@ -375,6 +390,37 @@ fn edits_wait_out_a_passing_problem_in_order() {
     assert_eq!((r.sent, r.errors.len()), (2, 0), "{r:?}");
     let p = paper(&base, "k2020").unwrap();
     assert_eq!((p.user_notes.as_str(), p.starred), ("an hour of thinking", true));
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_edit_the_home_base_is_too_old_for_waits_and_holds_up_nothing() {
+    let dir = folder("unknown");
+    let base = Library::open(dir.join("home")).unwrap();
+    add(&base, "k2020", None, "A study of something quite particular");
+    let (server, home) = serve(dir.join("home"));
+    let phone = Library::open(dir.join("phone")).unwrap();
+    phone.sync(&home).unwrap();
+    phone.db.outbox_push(r#"{"op":"from_the_future","key":"k2020"}"#).unwrap();
+    phone.send(Op::Star { key: "k2020".into(), on: true }).unwrap();
+    let r = phone.sync(&home).unwrap();
+    assert!(r.sent == 1 && r.rejected.is_empty() && r.errors.len() == 1 && r.errors[0].contains("too old"), "{r:?}");
+    assert!(paper(&base, "k2020").unwrap().starred, "the edit after it was made");
+    assert_eq!(phone.db.outbox().unwrap().len(), 1, "it is kept");
+    assert!(!phone.has_waiting().unwrap(), "and not sent over and over");
+    assert!(phone.sync(&home).unwrap().errors.is_empty());
+    phone.send(Op::Star { key: "k2020".into(), on: false }).unwrap();
+    assert!(phone.has_waiting().unwrap());
+    phone.sync(&home).unwrap();
+    assert!(!paper(&base, "k2020").unwrap().starred);
+
+    // The home base starts again, updated perhaps: it is asked once more.
+    server.stop();
+    let (server, home) = serve(dir.join("home"));
+    phone.status_of(&home).unwrap();
+    assert!(phone.has_waiting().unwrap());
+    assert_eq!(phone.sync(&home).unwrap().errors.len(), 1);
     server.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }

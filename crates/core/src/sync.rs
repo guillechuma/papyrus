@@ -297,6 +297,10 @@ pub struct Applied {
     /// device keeps it, and sends it again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub later: bool,
+    /// The home base's Papyrus is too old to know this edit: the device keeps it until the home
+    /// base is updated, and the edits after it go on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// The paper an `add_paper` added or found.
@@ -339,9 +343,15 @@ fn will_pass(e: &anyhow::Error) -> bool {
 ///
 /// `ids` names each op (it may be shorter, or hold empty ones, from an older Papyrus). One done
 /// before, whose answer the device didn't get, is answered as it was then and not done again.
-pub fn apply_all(lib: &Library, queue: &Queue, ops: &[Op], ids: &[String]) -> Vec<Applied> {
+///
+/// `None` stands for an op this Papyrus doesn't know, from a newer one: it is passed over.
+pub fn apply_all(lib: &Library, queue: &Queue, ops: &[Option<Op>], ids: &[String]) -> Vec<Applied> {
     let mut results = Vec::with_capacity(ops.len());
     for (i, op) in ops.iter().enumerate() {
+        let Some(op) = op else {
+            results.push(Applied { unknown: true, error: Some("The home base's Papyrus is too old for this. Update it".into()), ..Applied::default() });
+            continue;
+        };
         let id = ids.get(i).map(String::as_str).filter(|id| !id.is_empty());
         let r = once(lib, id, || apply(lib, queue, op)).unwrap_or_else(Applied::failed);
         let stop = r.later;
@@ -730,6 +740,11 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ops this Papyrus knows, all of them.
+    fn apply_all(lib: &Library, queue: &Queue, ops: &[Op], ids: &[String]) -> Vec<Applied> {
+        super::apply_all(lib, queue, &ops.iter().cloned().map(Some).collect::<Vec<_>>(), ids)
+    }
     use crate::model::Summary;
 
     fn library() -> (tempfile_dir::Dir, Library) {

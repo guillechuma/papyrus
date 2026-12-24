@@ -125,7 +125,10 @@ fn a_device_adds_reads_edits_and_syncs_through_the_home_base() {
     }
     let r = agent().post(format!("{base}/v1/pdfs")).send(&b"not a pdf"[..]).unwrap();
     assert_eq!(r.status().as_u16(), 400);
-    assert_eq!(post(&base, "/v1/ops", json!({ "ops": [{ "op": "format_disk" }] })).0, 400);
+    // An edit from a newer Papyrus is passed over, and those around it are made.
+    let (s, r) = post(&base, "/v1/ops", json!({ "ops": [{ "op": "add_collection", "name": "One" }, { "op": "format_disk" }, { "op": "add_collection", "name": "Two" }] }));
+    let went = |i: usize| (r["results"][i]["ok"] == true, r["results"][i]["unknown"] == true);
+    assert_eq!((s, went(0), went(1), went(2)), (200, (true, false), (false, true), (true, false)), "{r}");
 
     server.stop();
     let _ = std::fs::remove_dir_all(&dir);

@@ -191,7 +191,8 @@ impl HomeBase {
     }
 
     /// Send edits, each with an id of its own: sent again under the same id, it is not made twice.
-    pub fn push(&self, ops: &[Op], ids: &[String]) -> Result<Vec<Applied>> {
+    /// They go as they are kept, those of a newer Papyrus that this one can't read too.
+    pub fn push(&self, ops: &[Value], ids: &[String]) -> Result<Vec<Applied>> {
         #[derive(serde::Deserialize)]
         struct Answer {
             results: Vec<Applied>,
@@ -547,9 +548,17 @@ impl Library {
         Ok(self.db.meta("papers_to_send")?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
     }
 
-    /// Whether anything here waits for the home base.
+    /// The edits in the outbox that the home base's Papyrus was too old for. They wait for it to be
+    /// updated, and so for another `run` of it.
+    fn held(&self, run: &str) -> Result<HashSet<i64>> {
+        let kept: Option<(String, HashSet<i64>)> = self.db.meta("edits_held")?.and_then(|s| serde_json::from_str(&s).ok());
+        Ok(kept.filter(|(in_run, _)| in_run == run).map(|(_, held)| held).unwrap_or_default())
+    }
+
+    /// Whether anything here waits for the home base and can be sent to it now.
     pub fn has_waiting(&self) -> Result<bool> {
-        Ok(!self.db.outbox()?.is_empty() || !self.outgoing().is_empty() || self.papers_due()? || !self.pending_files().is_empty())
+        let held = self.held(&self.db.meta("run")?.unwrap_or_default())?;
+        Ok(self.db.outbox()?.iter().any(|(seq, _)| !held.contains(seq)) || !self.outgoing().is_empty() || self.papers_due()? || !self.pending_files().is_empty())
     }
 
     /// Stand alone again. Papers waiting for the home base to read them go back as they were, and
@@ -719,39 +728,47 @@ impl Library {
                 self.db.find_by_key(k)?.iter().for_each(|p| self.unsend(p));
             }
         }
-        let waiting = self.db.outbox()?;
+        let mut held = self.held(&status.serving)?;
+        let waiting: Vec<(i64, String)> = self.db.outbox()?.into_iter().filter(|(seq, _)| !held.contains(seq)).collect();
         let ids = self.db.outbox_ids()?;
         'outbox: for chunk in waiting.chunks(BATCH) {
-            let (seqs, ops): (Vec<i64>, Vec<Op>) = chunk.iter().filter_map(|(seq, json)| Some((*seq, serde_json::from_str::<Op>(json).ok()?))).unzip();
-            let named: Vec<String> = seqs.iter().map(|seq| ids.get(seq).cloned().unwrap_or_default()).collect();
+            let ops: Vec<Value> = chunk.iter().map(|(_, json)| serde_json::from_str(json).unwrap_or_default()).collect();
+            let named: Vec<String> = chunk.iter().map(|(seq, _)| ids.get(seq).cloned().unwrap_or_default()).collect();
             let results = home.push(&ops, &named)?;
             ensure!(results.len() == ops.len(), "The home base answered {} of {} edits", results.len(), ops.len());
-            for ((seq, op), r) in seqs.iter().zip(&ops).zip(&results) {
+            for ((seq, json), r) in chunk.iter().zip(&results) {
+                let op: Option<Op> = serde_json::from_str(json).ok();
+                let line = op.as_ref().map_or_else(|| "An edit made in a newer Papyrus".into(), Op::line);
                 if r.later {
-                    report.errors.push(format!("{}: {}. It is sent again later", op.line(), r.error.clone().unwrap_or_default()));
-                    self.db.outbox_sent(seq - 1)?;
+                    report.errors.push(format!("{line}: {}. It is sent again later", r.error.clone().unwrap_or_default()));
                     break 'outbox;
                 }
+                if r.unknown {
+                    report.errors.push(format!("{line}: {}. It waits here until then", r.error.clone().unwrap_or_default()));
+                    held.insert(*seq);
+                    self.db.set_meta("edits_held", &serde_json::to_string(&(&status.serving, &held))?)?;
+                    continue;
+                }
+                self.db.outbox_replace(*seq, None)?;
                 report.sent += r.ok as usize;
                 if r.kept_both {
-                    report.kept_both.push(format!("{} were changed on two devices at the same place: both versions are in them", op.line()));
+                    report.kept_both.push(format!("{line} were changed on two devices at the same place: both versions are in them"));
                 }
                 if !r.ok {
-                    report.rejected.push(format!("{}: {}", op.line(), r.error.clone().unwrap_or_default()));
-                    if let Op::Read { keys } = op {
+                    report.rejected.push(format!("{line}: {}", r.error.clone().unwrap_or_default()));
+                    if let Some(Op::Read { keys }) = &op {
                         for k in keys {
                             self.db.find_by_any_key(k)?.iter().for_each(|p| self.unsend(p));
                         }
                     }
-                    if let Op::Reread { key, .. } = op {
+                    if let Some(Op::Reread { key, .. }) = &op {
                         self.db.find_by_any_key(key)?.iter().for_each(|p| self.unsend(p));
                     }
-                } else if let (Op::AddPaper { input }, Some(key)) = (op, &r.key) {
+                } else if let (Some(Op::AddPaper { input }), Some(key)) = (&op, &r.key) {
                     let here = self.db.find_by_any_key(key)?.is_some();
                     asked.push((input.clone(), key.clone(), here));
                 }
             }
-            self.db.outbox_sent(chunk.last().map_or(0, |(seq, _)| *seq))?;
         }
 
         // 4. Changes.
@@ -1313,7 +1330,7 @@ const NEWS_AWAY: Duration = Duration::from_secs(30);
 /// new. With no home base set, wait for one. Returns when `wake`'s other end is gone; call it on
 /// a thread of its own.
 pub fn follow(root: &Path, wake: &Receiver<()>, on: &mut dyn FnMut(HomeEvent)) {
-    let lib = match Library::open(root) {
+    let mut lib = match Library::open(root) {
         Ok(l) => l,
         Err(e) => return on(HomeEvent::State(Box::new(HomeState { error: Some(format!("{e:#}")), ..HomeState::default() }))),
     };
@@ -1322,7 +1339,9 @@ pub fn follow(root: &Path, wake: &Receiver<()>, on: &mut dyn FnMut(HomeEvent)) {
     let mut home: Option<(String, HomeBase)> = None;
     let mut state = HomeState::default();
     loop {
-        let setting = Config::load().home_base.trim().to_string();
+        // As they are now: the home base, and which files are kept here.
+        lib.config = Config::load();
+        let setting = lib.config.home_base.trim().to_string();
         let wait = if setting.is_empty() {
             if home.take().is_some() || state.error.is_some() {
                 state = HomeState::default();

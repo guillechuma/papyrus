@@ -256,6 +256,21 @@ fn child_triggers() -> String {
     sql
 }
 
+/// The format of the index, kept in its `user_version`. Raise it with a change that an older
+/// Papyrus would get wrong or lose, and not for a table or column it can ignore: a library of a
+/// higher format is not opened. Libraries from before formats were counted say 0.
+const FORMAT: i64 = 1;
+
+fn format_of(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+}
+
+fn check_format(conn: &Connection) -> Result<()> {
+    let found = format_of(conn)?;
+    ensure!(found <= FORMAT, "This library was made by a newer Papyrus (format {found}; this one knows up to {FORMAT}). Update Papyrus to open it");
+    Ok(())
+}
+
 fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
     let new_log = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'changes'", [], |r| r.get::<_, i64>(0))? == 0;
@@ -295,6 +310,9 @@ fn migrate(conn: &Connection) -> Result<()> {
             "ALTER TABLE outbox ADD COLUMN uid TEXT NOT NULL DEFAULT '';
              UPDATE outbox SET uid = lower(hex(randomblob(8)));",
         )?;
+    }
+    if format_of(conn)? < FORMAT {
+        conn.pragma_update(None, "user_version", FORMAT)?;
     }
     Ok(())
 }
@@ -369,6 +387,8 @@ impl Db {
     pub fn open(path: &Path) -> Result<Db> {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        // Before anything is written to it.
+        check_format(&conn)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&conn)?;
@@ -455,12 +475,6 @@ impl Db {
     /// Forget the edits made more than `age` seconds ago.
     pub fn forget_edits_made(&self, age: i64) -> Result<()> {
         self.conn.execute("DELETE FROM edits_made WHERE at < ?1", [now() - age])?;
-        Ok(())
-    }
-
-    /// Forget the edits up to and including `seq`, once the home base has them.
-    pub fn outbox_sent(&self, seq: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM outbox WHERE seq <= ?1", [seq])?;
         Ok(())
     }
 
@@ -1399,6 +1413,23 @@ mod tests {
         assert_eq!(db.paper(a).unwrap().collections, vec!["Thesis ch.2".to_string()]);
         db.delete(a).unwrap();
         assert_eq!(db.collections().unwrap()[0].count, 0);
+    }
+
+    #[test]
+    fn a_library_of_a_newer_format_is_left_alone() {
+        let path = std::env::temp_dir().join(format!("papyrus-format-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // One from before formats were counted, and one of today's.
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE old (x)").unwrap();
+        for _ in 0..2 {
+            assert_eq!(format_of(&Db::open(&path).unwrap().conn).unwrap(), FORMAT);
+        }
+        Connection::open(&path).unwrap().execute_batch(&format!("DROP TABLE outbox; PRAGMA user_version = {}", FORMAT + 1)).unwrap();
+        let e = Db::open(&path).err().expect("not opened").to_string();
+        assert!(e.contains("newer Papyrus"), "{e}");
+        let conn = Connection::open(&path).unwrap();
+        assert!(!conn.prepare("SELECT 1 FROM sqlite_master WHERE name = 'outbox'").unwrap().exists([]).unwrap(), "nothing was written to it");
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
