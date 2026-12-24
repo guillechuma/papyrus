@@ -23,6 +23,29 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
+#[derive(Clone, Copy, Default)]
+pub struct FeedQuery {
+    pub topic: Option<i64>,
+    pub page: usize,
+}
+
+#[derive(Clone, Default)]
+pub struct FeedPage {
+    pub query: FeedQuery,
+    pub items: Vec<FeedItem>,
+    pub more: bool,
+}
+
+impl FeedQuery {
+    fn load(self, lib: &Library) -> anyhow::Result<FeedPage> {
+        const SIZE: usize = 150;
+        let mut items = lib.db.feed_page(self.topic, self.page * SIZE, SIZE + 1)?;
+        let more = items.len() > SIZE;
+        items.truncate(SIZE);
+        Ok(FeedPage { query: self, items, more })
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub papers: Vec<Paper>,
@@ -33,13 +56,17 @@ pub struct Snapshot {
     /// Citations between library papers: `(citing, cited)`.
     pub citations: Vec<(i64, i64)>,
     pub feeds: Vec<Feed>,
-    pub feed_items: Vec<FeedItem>,
+    pub feed: FeedPage,
     pub comparisons: Vec<Comparison>,
     pub config: Config,
 }
 
 impl Snapshot {
     pub fn load(lib: &Library) -> anyhow::Result<Snapshot> {
+        Self::with_feed(lib, FeedQuery::default())
+    }
+
+    fn with_feed(lib: &Library, query: FeedQuery) -> anyhow::Result<Snapshot> {
         let papers = lib.db.papers()?;
         let mut links = HashMap::new();
         for p in &papers {
@@ -60,7 +87,7 @@ impl Snapshot {
             highlights,
             citations: lib.db.citations()?,
             feeds: lib.db.feeds()?,
-            feed_items: lib.db.feed_items(300)?,
+            feed: query.load(lib)?,
             comparisons: lib.comparisons(),
             config: lib.config.clone(),
         })
@@ -119,6 +146,7 @@ pub enum Cmd {
     AddFeed(String, Vec<String>),
     DeleteFeed(i64),
     CheckFeeds(Option<i64>),
+    ShowFeed(FeedQuery),
     /// Add a feed's paper to the library.
     AddFromFeed(i64, String),
     DismissFeedItem(i64),
@@ -143,6 +171,7 @@ pub enum Cmd {
 
 pub enum Ev {
     Snapshot(Snapshot),
+    FeedPage(FeedPage),
     /// A paper's notes were saved: snapshots from here on have them.
     NotesSaved(i64, String),
     /// They could not be; an [`Ev::Error`] says why.
@@ -347,7 +376,8 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                     let _ = ev_tx.send(e);
                     wake();
                 };
-                let snapshot = |lib: &Library| match Snapshot::load(lib) {
+                let mut feed = FeedQuery::default();
+                let snapshot = |lib: &Library, feed| match Snapshot::with_feed(lib, feed) {
                     Ok(s) => send(Ev::Snapshot(s)),
                     Err(e) => send(Ev::Error(err(e))),
                 };
@@ -360,7 +390,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                         queue.push(Job::Process(p.id));
                     }
                 }
-                snapshot(&lib);
+                snapshot(&lib, feed);
                 let mut seen = lib.db.data_version();
                 let mut lib = lib;
                 // Notes that could not be saved: what they said, and the last ones that were.
@@ -377,7 +407,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                             let v = lib.db.data_version();
                             if v != seen {
                                 seen = v;
-                                snapshot(&lib);
+                                snapshot(&lib, feed);
                             }
                             continue;
                         }
@@ -806,6 +836,13 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 lib.db.delete_feed(id)?;
                                 true
                             }
+                            Cmd::ShowFeed(query) => {
+                                // Switching topics doesn't need another whole library snapshot.
+                                let page = query.load(&lib)?;
+                                feed = query;
+                                send(Ev::FeedPage(page));
+                                false
+                            }
                             Cmd::CheckFeeds(only) => {
                                 spawn_feed_check(&lib.root, only, &checking_feeds, &ev_tx, &wake, true);
                                 false
@@ -838,7 +875,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 send(Ev::NotesSaved(id, text));
                             }
                             seen = lib.db.data_version();
-                            snapshot(&lib);
+                            snapshot(&lib, feed);
                         }
                         Ok(false) => {}
                         Err(e) => {

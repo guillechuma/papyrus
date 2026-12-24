@@ -558,22 +558,7 @@ impl Db {
              WHERE feed_id = ?1 ORDER BY date DESC, found_at DESC, id DESC",
         )?;
         let v = st
-            .query_map([feed_id], |r| {
-                Ok(FeedItem {
-                    id: r.get(0)?,
-                    feed_id: r.get(1)?,
-                    ident: r.get(2)?,
-                    title: r.get(3)?,
-                    authors: r.get(4)?,
-                    date: r.get(5)?,
-                    source: r.get(6)?,
-                    abstract_: r.get(7)?,
-                    url: r.get(8)?,
-                    seen: r.get::<_, i64>(9)? != 0,
-                    dismissed: r.get::<_, i64>(10)? != 0,
-                    found_at: r.get(11)?,
-                })
-            })?
+            .query_map([feed_id], Self::feed_row)?
             .collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
@@ -1229,31 +1214,48 @@ impl Db {
         Ok(n > 0)
     }
 
+    fn feed_row(r: &Row) -> rusqlite::Result<FeedItem> {
+        Ok(FeedItem {
+            id: r.get(0)?,
+            feed_id: r.get(1)?,
+            ident: r.get(2)?,
+            title: r.get(3)?,
+            authors: r.get(4)?,
+            date: r.get(5)?,
+            source: r.get(6)?,
+            abstract_: r.get(7)?,
+            url: r.get(8)?,
+            seen: r.get::<_, i64>(9)? != 0,
+            dismissed: r.get::<_, i64>(10)? != 0,
+            found_at: r.get(11)?,
+        })
+    }
+
     /// Items not dismissed, newest first.
     pub fn feed_items(&self, limit: usize) -> Result<Vec<FeedItem>> {
+        self.feed_page(None, 0, limit)
+    }
+
+    /// Apply the topic before paging, so a busy topic cannot hide a quieter one.
+    pub fn feed_page(&self, topic: Option<i64>, offset: usize, limit: usize) -> Result<Vec<FeedItem>> {
         let mut st = self.conn.prepare(
             "SELECT id, feed_id, ident, title, authors, date, source, abstract, url, seen, dismissed, found_at FROM feed_items
-             WHERE dismissed = 0 ORDER BY date DESC, found_at DESC, id DESC LIMIT ?1",
+             WHERE dismissed = 0 AND (?1 IS NULL OR feed_id = ?1)
+             ORDER BY date DESC, found_at DESC, id DESC LIMIT ?2 OFFSET ?3",
         )?;
         let v = st
-            .query_map([limit as i64], |r| {
-                Ok(FeedItem {
-                    id: r.get(0)?,
-                    feed_id: r.get(1)?,
-                    ident: r.get(2)?,
-                    title: r.get(3)?,
-                    authors: r.get(4)?,
-                    date: r.get(5)?,
-                    source: r.get(6)?,
-                    abstract_: r.get(7)?,
-                    url: r.get(8)?,
-                    seen: r.get::<_, i64>(9)? != 0,
-                    dismissed: r.get::<_, i64>(10)? != 0,
-                    found_at: r.get(11)?,
-                })
-            })?
+            .query_map(params![topic, i64::try_from(limit)?, i64::try_from(offset)?], Self::feed_row)?
             .collect::<rusqlite::Result<_>>()?;
         Ok(v)
+    }
+
+    /// A device's local item ID becomes a stable (topic, identifier) pair on the wire.
+    pub fn feed_identity(&self, id: i64) -> Result<Option<(String, String)>> {
+        Ok(self.conn.query_row(
+            "SELECT f.query, i.ident FROM feed_items i JOIN feeds f ON f.id = i.feed_id WHERE i.id = ?1 AND i.dismissed = 0",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?)
     }
 
     pub fn mark_feed_items_seen(&self) -> Result<()> {
@@ -1388,6 +1390,24 @@ mod tests {
         db.rename_tag("genome", "genomics").unwrap();
         let counts = db.tag_counts().unwrap();
         assert_eq!(counts, vec![TagCount { tag: "genomics".into(), count: 2 }]);
+    }
+
+    #[test]
+    fn a_quiet_topic_is_not_hidden_behind_newer_items() {
+        let db = Db::in_memory().unwrap();
+        let quiet = db.add_feed("quiet", &[]).unwrap();
+        let busy = db.add_feed("busy", &[]).unwrap();
+        for (i, feed_id) in [quiet, busy, busy].into_iter().enumerate() {
+            db.add_feed_item(&FeedItem { feed_id, ident: format!("item{i}"), date: format!("2026-01-0{}", i + 1), ..FeedItem::default() }).unwrap();
+        }
+        let older = db.feed_page(None, 2, 2).unwrap();
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0].feed_id, quiet);
+        assert_eq!(db.feed_page(Some(quiet), 0, 2).unwrap()[0].id, older[0].id);
+        assert_eq!(db.feed_identity(older[0].id).unwrap(), Some(("quiet".into(), "item0".into())));
+        db.dismiss_feed_item(older[0].id).unwrap();
+        assert_eq!(db.feed_identity(older[0].id).unwrap(), None);
+        assert!(db.feed_page(Some(quiet), 0, 2).unwrap().is_empty());
     }
 
     #[test]

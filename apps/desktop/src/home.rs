@@ -18,8 +18,8 @@ pub fn ops(lib: &Library, cmd: Cmd) -> Result<std::result::Result<Vec<Op>, Cmd>>
     let highlight = |id: i64| -> Result<String> { lib.db.highlight_uid(id)?.context("That highlight is gone") };
     let feed = |id: i64| -> Result<String> { lib.db.feeds()?.into_iter().find(|f| f.id == id).map(|f| f.query).context("That topic is gone") };
     let dismiss = |item: i64| -> Result<Op> {
-        let it = lib.db.feed_items(usize::MAX >> 1)?.into_iter().find(|i| i.id == item).context("That paper is gone")?;
-        Ok(Op::DismissFeedItem { query: feed(it.feed_id)?, ident: it.ident })
+        let (query, ident) = lib.db.feed_identity(item)?.context("That paper is gone")?;
+        Ok(Op::DismissFeedItem { query, ident })
     };
     Ok(Ok(match cmd {
         Cmd::Read(ids) => vec![Op::Read { keys: keys(ids) }],

@@ -243,7 +243,6 @@ pub struct App {
     /// The list's filter menu: reading status and tags.
     pub filter_combo: rune_kit::ComboboxState,
     pub feeds_checking: bool,
-    pub feed_only: Option<i64>,
     pub progress: HashMap<i64, String>,
     pub toast: Option<(String, bool)>,
     pub toast_until: f64,
@@ -373,7 +372,6 @@ impl App {
             subject_combo: rune_kit::ComboboxState::default(),
             filter_combo: rune_kit::ComboboxState::default(),
             feeds_checking: false,
-            feed_only: None,
             progress: HashMap::new(),
             toast: None,
             toast_until: 0.0,
@@ -889,12 +887,16 @@ impl App {
     }
 
     /// The Following page's items shown, in order.
-    pub fn feed_visible(&self) -> Vec<&papyrus_core::FeedItem> {
-        self.snap.feed_items.iter().filter(|i| self.feed_only.is_none_or(|f| f == i.feed_id)).take(150).collect()
+    pub fn show_feed(&self, topic: Option<i64>, page: usize) {
+        self.send(Cmd::ShowFeed(crate::worker::FeedQuery { topic, page }));
+    }
+
+    pub fn feed_visible(&self) -> &[papyrus_core::FeedItem] {
+        &self.snap.feed.items
     }
 
     pub fn unseen_feed_items(&self) -> usize {
-        self.snap.feed_items.iter().filter(|i| !i.seen).count()
+        self.snap.feeds.iter().map(|f| f.unseen).sum()
     }
 
     /// Drain the workers' answers. True when anything changed.
@@ -918,6 +920,11 @@ impl App {
                         self.files_failed.insert(id, e);
                     }
                 },
+                Ev::FeedPage(page) => {
+                    self.feed_at = None;
+                    self.snap.feed = page;
+                    self.hide_removed_feed_items();
+                }
                 Ev::Snapshot(s) => {
                     let first_load = self.snap.papers.is_empty();
                     // Which references are in the library changes as papers come and go.
@@ -933,6 +940,9 @@ impl App {
                         }
                     }
                     self.hide_removed();
+                    if self.snap.feed.query.topic.is_some_and(|id| !self.snap.feeds.iter().any(|f| f.id == id)) {
+                        self.show_feed(None, 0);
+                    }
                     // Removed on another device.
                     let papers = &self.snap.papers;
                     self.picked.retain(|id| papers.iter().any(|p| p.id == *id));

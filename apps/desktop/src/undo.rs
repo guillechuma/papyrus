@@ -102,6 +102,15 @@ impl App {
         });
     }
 
+    /// A page can also arrive on its own while a dismissal is pending.
+    pub fn hide_removed_feed_items(&mut self) {
+        match self.undo.as_ref().map(|p| &p.what) {
+            Some(Undoable::FeedItem(id)) => self.snap.feed.items.retain(|x| x.id != *id),
+            Some(Undoable::Feed(id)) => self.snap.feed.items.retain(|x| x.feed_id != *id),
+            _ => {}
+        }
+    }
+
     /// Keep what waits to be removed out of the snapshot, which the workers send whole.
     pub fn hide_removed(&mut self) {
         let Some(p) = &self.undo else { return };
@@ -129,10 +138,15 @@ impl App {
                 }
                 snap.citations.retain(|(a, b)| !ids.contains(a) && !ids.contains(b));
             }
-            Undoable::FeedItem(id) => snap.feed_items.retain(|x| x.id != *id),
+            Undoable::FeedItem(id) => {
+                if let Some(item) = snap.feed.items.iter().find(|it| it.id == *id && !it.seen)
+                    && let Some(feed) = snap.feeds.iter_mut().find(|f| f.id == item.feed_id)
+                {
+                    feed.unseen = feed.unseen.saturating_sub(1);
+                }
+            }
             Undoable::Feed(id) => {
                 snap.feeds.retain(|x| x.id != *id);
-                snap.feed_items.retain(|x| x.feed_id != *id);
             }
             Undoable::Tag(t) => {
                 snap.tags.retain(|x| x.tag != *t);
@@ -155,5 +169,6 @@ impl App {
             }
             Undoable::Comparison(papers, focus) => snap.comparisons.retain(|c| c.papers != *papers || c.focus != *focus),
         }
+        self.hide_removed_feed_items();
     }
 }

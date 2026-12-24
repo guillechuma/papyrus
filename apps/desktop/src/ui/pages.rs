@@ -542,20 +542,21 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     }
 
     // Followed topics.
+    let query = s.snap.feed.query;
     if !s.snap.feeds.is_empty() {
         let mut r = row().w_full().gap(6.0).flex_wrap().items_center();
-        let all = s.feed_only.is_none();
-        r = r.child(chip("All", if all { c.text_base } else { c.text_muted }, if all { c.layer_02 } else { rune::Color::TRANSPARENT }, k).border(1.0, c.border_weak).role("button").on_press(|s: &mut App| s.feed_only = None).key("feed-all"));
+        let all = query.topic.is_none();
+        r = r.child(chip("All", if all { c.text_base } else { c.text_muted }, if all { c.layer_02 } else { rune::Color::TRANSPARENT }, k).border(1.0, c.border_weak).role("button").on_press(|s: &mut App| s.show_feed(None, 0)).key("feed-all"));
         for f in &s.snap.feeds {
             let id = f.id;
-            let on = s.feed_only == Some(id);
+            let on = query.topic == Some(id);
             let label = if f.unseen > 0 { format!("{} {}  {}", g::RSS, f.query, f.unseen) } else { format!("{} {}", g::RSS, f.query) };
             let checked = f.checked_at.map(|t| format!("checked {}", ago(t))).unwrap_or_else(|| "not checked yet".into());
             let query = f.query.clone();
             let x = text(g::TIMES).font(glyph(GLYPH_SMALL, k)).color(c.text_faint).help("Stop following").role("button").label(format!("Stop following {}", f.query)).on_press(move |s: &mut App| {
                 s.remove(crate::undo::Undoable::Feed(id), format!("Stopped following “{query}”"));
-                if s.feed_only == Some(id) {
-                    s.feed_only = None;
+                if on {
+                    s.show_feed(None, 0);
                 }
             });
             r = r.child(
@@ -563,7 +564,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     .border(1.0, c.border_weak)
                     .hover_fill(c.layer_01)
                     .help(format!("{}; {checked}", f.sources.join(", ")))
-                    .on_press(move |s: &mut App| s.feed_only = if on { None } else { Some(id) })
+                    .on_press(move |s: &mut App| s.show_feed((!on).then_some(id), 0))
                     .child(x)
                     .key(format!("feed-{id}")),
             );
@@ -579,13 +580,20 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .build(k)
             .key("feed-check"));
         }
-        if s.unseen_feed_items() > 0 {
-            r = r.child(Button::new("Mark all seen").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut App| s.send(Cmd::MarkFeedsSeen)).build(k).key("feed-seen"));
+        if all && s.unseen_feed_items() > 0 {
+            r = r.child(Button::new(format!("Mark all {} seen", s.unseen_feed_items())).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut App| s.send(Cmd::MarkFeedsSeen)).build(k).key("feed-seen"));
         }
         body = body.child(r);
     }
 
     // Papers found.
+    if query.page > 0 || s.snap.feed.more {
+        let button = |label| Button::new(label).variant(ButtonVariant::Outline).control_size(ControlSize::Small);
+        body = body.child(row().gap(8.0).items_center()
+            .child(button("Newer").disabled(query.page == 0).on_press(move |s: &mut App| s.show_feed(query.topic, query.page.saturating_sub(1))).build(k).key("feed-newer"))
+            .child(text(format!("Page {}", query.page + 1)).font(k.ty.small).color(c.text_muted))
+            .child(button("Older").disabled(!s.snap.feed.more).on_press(move |s: &mut App| s.show_feed(query.topic, query.page + 1)).build(k).key("feed-older")));
+    }
     let items = s.feed_visible();
     if s.snap.feeds.is_empty() {
         body = body.child(Callout::info().title("Follow the topics you work on").description("Papyrus looks for new papers on arXiv, bioRxiv and medRxiv, and in PubMed if you tick it, every six hours while it runs. Follow words, or everything new in a bioRxiv subject such as Genomics. Add the ones you want with one click and they are read for you.").build(k));
