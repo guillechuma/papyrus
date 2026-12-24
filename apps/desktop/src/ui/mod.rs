@@ -11,7 +11,6 @@ pub mod sidebar;
 
 use crate::state::{App, Page};
 use crate::theme::{GLYPH_LARGE, GLYPH_SMALL, glyph, self, g, icon};
-use crate::worker::Cmd;
 use papyrus_core::Status;
 use rune::{Cx, El, Tx, col, row, text};
 use rune_kit::Kit;
@@ -121,8 +120,7 @@ fn drop_veil(s: &App, k: &Kit) -> Option<El> {
     if !s.drop_hover {
         return None;
     }
-    let attach = s.selected_paper().is_some_and(|p| matches!(p.status, Status::NeedsPdf | Status::Failed) || p.status == Status::Unread && p.pdf.is_none());
-    let msg = if attach { "Drop the PDF to attach it to this paper" } else { "Drop PDFs, a Papyrus export, or a BibTeX or RIS file" };
+    let msg = "Drop PDFs, a Papyrus export, or a BibTeX or RIS file";
     Some(
         col()
             .absolute(0.0, 0.0)
@@ -192,11 +190,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     .on_layout(|s: &mut App, [_, _, w, _]: [f32; 4]| s.keep_sidebar(w))
     .on_drop_files(|s: &mut App, paths: &[std::path::PathBuf], _: &mut Tx| {
         s.drop_hover = false;
-        let target = s.selected_paper().filter(|p| matches!(p.status, Status::NeedsPdf | Status::Failed) || p.status == Status::Unread && p.pdf.is_none()).map(|p| p.id);
-        match (target, paths) {
-            (Some(id), [one]) if one.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) => s.send(Cmd::AttachPdf(id, one.clone())),
-            _ => s.add_files(paths),
-        }
+        s.add_files(paths);
     })
     .on_drop_hover(|s: &mut App, on: bool, _: &mut Tx| s.drop_hover = on);
     if !k.touch_controls() {

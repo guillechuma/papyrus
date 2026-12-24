@@ -513,7 +513,7 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
             } else if p.doi.is_some() || p.url.is_some() {
                 "Papyrus fetches an open-access PDF first."
             } else {
-                if k.touch_controls() { "It has no PDF yet: choose it." } else { "It has no PDF yet: drop one on this window, or choose it." }
+                "It has no PDF yet: choose it."
             };
             let mut buttons = row().w_full().gap(8.0).flex_wrap().items_center().child(
                 Button::new(format!("{}  Read with {}", g::BULB, s.reader()))
@@ -544,7 +544,7 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                         Button::new(format!("{}  Through my library", g::BOOK))
                             .variant(ButtonVariant::Outline)
                             .control_size(ControlSize::Regular)
-                            .help("Opens the paper through your library's access. Save the PDF to the inbox or drop it here.")
+                            .help("Opens the paper through your library's access. Choose the downloaded PDF here.")
                             .on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_url(&url); })
                             .build(k)
                             .key("via-library"),
@@ -555,7 +555,7 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                     Button::new(format!("{}  Publisher's page", g::EXTERNAL))
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Regular)
-                        .help("Download it there, through your institution if you need to, then drop it here")
+                        .help("Download it there, through your institution if you need to, then choose it here")
                         .on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_url(&url); })
                         .build(k),
                 );
@@ -565,7 +565,7 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                 .child(text(if k.touch_controls() {
                     format!("No open-access copy was found. Download the PDF from the publisher (or through your library), then choose it here or share it to Papyrus: it finds its paper by DOI and {} reads it right away.", s.reader())
                 } else {
-                    format!("No open-access copy was found. Download the PDF from the publisher (or through your library), then drop it anywhere on this window, choose it, or save it to the inbox: it finds its paper by DOI and {} reads it right away.", s.reader())
+                    format!("No open-access copy was found. Download the PDF from the publisher (or through your library), then choose it here. {} reads it right away.", s.reader())
                 }).font(k.ty.ui).color(c.text_muted).wrap())
                 .child(buttons);
             if !tried.is_empty() {
@@ -591,7 +591,7 @@ fn state_callout(s: &App, p: &Paper, k: &Kit) -> Option<El> {
                         row()
                             .gap(8.0)
                             .child(Button::new(format!("{}  Try again", g::REFRESH)).variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(move |s: &mut App| s.send(Cmd::Retry(id))).build(k).key("retry-failed"))
-                            .child(choose_pdf("Use a PDF instead…", ButtonVariant::Outline)),
+                            .children(p.pdf.is_none().then(|| choose_pdf("Choose the PDF…", ButtonVariant::Outline))),
                     )
                     .key("failed"),
             )

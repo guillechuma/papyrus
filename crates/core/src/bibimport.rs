@@ -455,7 +455,7 @@ impl Library {
         // Already here: add the keywords, and a PDF it was waiting for.
         if let Some(p) = doi.as_deref().map(|d| self.db.find_by_doi(d)).transpose()?.flatten() {
             self.tag(p.id, e)?;
-            if let Some(pdf) = pdf.filter(|_| matches!(p.status, Status::NeedsPdf | Status::Failed)) {
+            if let Some(pdf) = pdf.filter(|_| p.pdf.is_none() && matches!(p.status, Status::NeedsPdf | Status::Failed)) {
                 self.attach_pdf(p.id, &pdf)?;
                 self.db.set_status(p.id, Status::Unread, None)?;
                 report.unread.push(p.id);

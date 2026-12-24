@@ -696,9 +696,7 @@ impl Library {
                 }
                 Err(e) if e.is::<Refused>() => {
                     report.rejected.push(format!("{}: {e:#}", o.line()));
-                    if o.key.is_none() {
-                        self.keep_in_inbox(&o.pdf)?;
-                    }
+                    self.keep_in_inbox(&o.pdf)?;
                     if let Some(p) = o.key.as_deref().map(|k| self.db.find_by_any_key(k)).transpose()?.flatten() {
                         self.unsend(&p);
                     }

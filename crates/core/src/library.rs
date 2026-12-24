@@ -294,6 +294,18 @@ pub fn content_hash(bytes: &[u8]) -> String {
     format!("{:x}-{h:016x}", bytes.len())
 }
 
+/// A permanent refusal, not an I/O failure to retry on the next sync.
+#[derive(Debug)]
+pub struct PdfConflict;
+
+impl std::fmt::Display for PdfConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This paper already has a different PDF. The original was not replaced.")
+    }
+}
+
+impl std::error::Error for PdfConflict {}
+
 /// A comparison saved in `comparisons/`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comparison {
@@ -566,24 +578,25 @@ impl Library {
         Ok(Some(format!("It gives the DOI of “{}”, which is in the library with another PDF, so it was not added", p.display_title())))
     }
 
-    /// Attach a PDF to a paper (one that "needs PDF", or to replace its PDF) and queue it.
+    /// Fill a missing PDF. A stale selection or upload must never replace an original.
     pub fn attach_pdf(&self, id: i64, path: &Path) -> Result<()> {
-        let mut p = self.db.paper(id)?;
-        let rel = format!("pdfs/{}.pdf", p.key);
-        let dst = self.root.join(&rel);
-        // Copying a file onto itself would truncate it.
-        let same = matches!((path.canonicalize(), dst.canonicalize()), (Ok(a), Ok(b)) if a == b);
-        if !same {
-            std::fs::copy(path, &dst).with_context(|| format!("copying {}", path.display()))?;
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        if !bytes.starts_with(b"%PDF-") {
+            bail!("{} is not a PDF", path.display());
         }
-        if let Ok(bytes) = std::fs::read(&dst) {
-            self.db.set_pdf_hash(id, &content_hash(&bytes))?;
-        }
-        p.pdf = Some(rel);
-        p.source = Some("local".into());
-        p.status = Status::Queued;
-        p.status_detail = None;
-        self.db.update(&p)
+        let hash = content_hash(&bytes);
+        let staged = self.stage(&self.root.join("pdfs"), &bytes)?;
+        self.db.transaction(|| {
+            let mut p = self.db.paper(id)?;
+            let rel = p.pdf.get_or_insert_with(|| format!("pdfs/{}.pdf", p.key));
+            let dst = self.root.join(rel);
+            staged.publish_pdf(&dst, &bytes)?;
+            self.db.set_pdf_hash(id, &hash)?;
+            p.source = Some("local".into());
+            p.status = Status::Queued;
+            p.status_detail = None;
+            self.db.update(&p)
+        })
     }
 
     /// One line per paper for the agent: `key | year | title | tags | tldr`.
@@ -732,7 +745,8 @@ impl Library {
             match found {
                 Ok(FullText::Pdf { bytes, source, url }) => {
                     let rel = format!("pdfs/{}.pdf", p.key);
-                    std::fs::write(self.root.join(&rel), &bytes)?;
+                    let dst = self.root.join(&rel);
+                    self.stage(&self.root.join("pdfs"), &bytes)?.publish_pdf(&dst, &bytes)?;
                     self.db.set_pdf_hash(p.id, &content_hash(&bytes))?;
                     p.pdf = Some(rel);
                     p.source = Some(source);
@@ -746,7 +760,7 @@ impl Library {
                 }
                 Err(tried) => {
                     p.status = Status::NeedsPdf;
-                    p.status_detail = Some(format!("No open-access full text found. Drop the PDF here to finish.\n{}", tried.join("\n")));
+                    p.status_detail = Some(format!("No open-access full text found. Choose the PDF to finish.\n{}", tried.join("\n")));
                     self.db.update(&p)?;
                     let p = self.db.paper(id)?;
                     self.write_note(&p)?;
@@ -1226,9 +1240,7 @@ impl Library {
     pub fn write_note(&self, p: &Paper) -> Result<()> {
         let md = self.note_markdown(p)?;
         let path = self.note_path(&p.key);
-        let tmp = path.with_extension("md.tmp");
-        std::fs::write(&tmp, md)?;
-        std::fs::rename(tmp, path)?;
+        self.stage(&self.root.join("notes"), md.as_bytes())?.replace(&path)?;
         Ok(())
     }
 
@@ -1417,6 +1429,28 @@ mod tests {
         lib.db.set_feeds_due().unwrap();
         assert_eq!(lib.feeds_due().unwrap(), vec![id], "asked for");
         let _ = std::fs::remove_dir_all(&lib.root);
+    }
+
+    #[test]
+    fn attaching_never_replaces_a_failed_papers_original() {
+        let lib = lib("attach");
+        let id = lib.db.insert(&Paper { key: "original".into(), status: Status::NeedsPdf, ..Paper::default() }).unwrap();
+        let incoming = lib.root.join("incoming.pdf");
+        std::fs::write(&incoming, b"not a PDF").unwrap();
+        assert!(lib.attach_pdf(id, &incoming).is_err());
+        assert!(lib.db.paper(id).unwrap().pdf.is_none());
+
+        let original = pdf_saying("Original");
+        std::fs::write(&incoming, &original).unwrap();
+        lib.attach_pdf(id, &incoming).unwrap();
+        let saved = lib.pdf_path(&lib.db.paper(id).unwrap()).unwrap();
+        lib.attach_pdf(id, &saved).unwrap();
+        lib.db.set_status(id, Status::Failed, Some("reader unavailable")).unwrap();
+        std::fs::write(&incoming, pdf_saying("Unrelated")).unwrap();
+        assert!(lib.attach_pdf(id, &incoming).unwrap_err().is::<PdfConflict>());
+        assert_eq!(std::fs::read(saved).unwrap(), original);
+        assert_eq!(lib.db.paper(id).unwrap().status, Status::Failed);
+        assert_eq!(lib.db.find_by_hash(&content_hash(&original)).unwrap().unwrap().id, id);
     }
 
     #[test]

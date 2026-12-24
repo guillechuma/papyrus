@@ -17,6 +17,7 @@ pub mod note;
 pub mod pages;
 pub mod queue;
 pub mod sources;
+mod staged;
 pub mod sync;
 
 pub use agent::Harness;

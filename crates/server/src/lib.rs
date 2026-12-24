@@ -429,6 +429,7 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
             remove_upload(&upload);
             r?;
             match failed {
+                Some(e) if e.is::<papyrus_core::library::PdfConflict>() => Err(Fail(409, e.to_string())),
                 Some(e) => Err(e.into()),
                 None => Ok(Reply::Json(json!({ "key": p.key }))),
             }

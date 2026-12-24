@@ -345,6 +345,15 @@ fn a_pdf_the_home_base_does_not_keep_goes_back_to_the_inbox() {
     assert!(r.rejected.len() == 1 && r.rejected[0].contains("The article"), "{r:?}");
     assert_eq!(std::fs::read(&supplement).unwrap(), bytes);
     assert_eq!(mac.send_folder(&mac.inbox(), true).unwrap(), (0, vec![]), "and is not sent again");
+
+    // A targeted attachment can race with another device filling the same slot.
+    let other = dir.join("other.pdf");
+    std::fs::write(&other, common::pdf_saying("Other article")).unwrap();
+    mac.send_pdf(Some("doe2024"), &other).unwrap();
+    let r = mac.sync(&home).unwrap();
+    assert_eq!(r.rejected.len(), 1, "{r:?}");
+    assert_eq!(std::fs::read(mac.inbox().join("other.pdf")).unwrap(), std::fs::read(other).unwrap());
+    assert_eq!(std::fs::read(home_lib.root.join("pdfs/doe2024.pdf")).unwrap(), common::pdf());
     assert!(!mac.has_waiting().unwrap());
     server.stop();
 }
