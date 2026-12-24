@@ -397,7 +397,7 @@ impl App {
     }
 
     pub fn paper(&self, id: i64) -> Option<&Paper> {
-        self.snap.papers.iter().find(|p| p.id == id)
+        self.snap.papers.get(self.snap.position(id)?)
     }
 
     pub fn selected_paper(&self) -> Option<&Paper> {
@@ -419,13 +419,17 @@ impl App {
 
     /// Papers the list shows: the filter, then the search, then the sort.
     pub fn visible(&self) -> Vec<&Paper> {
+        let collection = match &self.filter {
+            Filter::Collection(id) => self.snap.collections.iter().find(|c| c.id == *id),
+            _ => None,
+        };
         let keep = |p: &&Paper| match &self.filter {
             Filter::All => true,
             Filter::Starred => p.starred,
             Filter::NeedsPdf => p.status == Status::NeedsPdf,
             Filter::Unread => p.status == Status::Unread,
             Filter::Attention => needs_attention(p),
-            Filter::Collection(c) => self.snap.collections.iter().find(|x| x.id == *c).is_some_and(|c| p.collections.contains(&c.name)),
+            Filter::Collection(_) => collection.is_some_and(|c| p.collections.contains(&c.name)),
             Filter::Tag(t) => p.tags.contains(t),
             Filter::Reading(r) => p.read_state == *r,
         };
@@ -443,7 +447,7 @@ impl App {
         match self.sort {
             Sort::Added => {}
             Sort::Year => v.sort_by_key(|p| std::cmp::Reverse(p.year.unwrap_or(0))),
-            Sort::Title => v.sort_by_key(|p| p.display_title().to_lowercase()),
+            Sort::Title => v.sort_by_cached_key(|p| p.display_title().to_lowercase()),
         }
         v
     }
@@ -464,10 +468,9 @@ impl App {
     pub fn set_filter(&mut self, f: Filter) {
         self.go(Page::Library);
         self.filter = f;
-        if let Some(first) = self.visible().first().map(|p| p.id) {
-            if !self.visible().iter().any(|p| Some(p.id) == self.selected) {
-                self.select(first);
-            }
+        let papers = self.visible();
+        if let Some(first) = papers.first() && !papers.iter().any(|p| Some(p.id) == self.selected) {
+            self.select(first.id);
         }
     }
 
@@ -944,8 +947,7 @@ impl App {
                         self.show_feed(None, 0);
                     }
                     // Removed on another device.
-                    let papers = &self.snap.papers;
-                    self.picked.retain(|id| papers.iter().any(|p| p.id == *id));
+                    self.picked.retain(|id| self.snap.position(*id).is_some());
                     if self.on_home_base() {
                         self.arrived(&old);
                     }

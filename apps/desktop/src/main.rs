@@ -173,6 +173,7 @@ static SCENES: &[(&str, fn(&mut App))] = &[
             s.select(p.id);
             (p.id, p.key, p.doi) = (9999, "preprint".into(), Some("10.1101/002832".into()));
             s.snap.papers.push(p);
+            s.snap.positions.take();
             s.tab = Tab::Overview;
         }
     }),

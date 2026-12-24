@@ -28,10 +28,41 @@ fn move_to(s: &mut App, at: usize, tx: &mut Tx) {
 
 fn choose(s: &mut App, at: usize, tx: &mut Tx) {
     let items = keys::palette_items(s, &s.palette_query.text);
-    if let Some(it) = items.into_iter().nth(at) {
+    if let Some(act) = items.action(at) {
         s.palette_open = false;
-        keys::run(s, it.act, tx);
+        keys::run(s, act, tx);
     }
+}
+
+fn result_row(s: &App, it: &keys::Item, i: usize, on: bool, k: &Kit) -> El {
+    let c = &k.c;
+    let paper = matches!(it.act, Act::Paper(_));
+    let glyph = glyph(&it.act);
+    let mut r = row()
+        .w_full()
+        .gap(10.0)
+        .items_center()
+        .px(10.0)
+        .py(8.0)
+        .radius(k.radius.md)
+        .hover_fill(c.layer_01)
+        .child(icon(glyph, GLYPH_SMALL, if on { c.text_accent } else { c.text_faint }, k))
+        .child(text(it.title.clone()).font(if on { k.ty.ui_medium } else { k.ty.ui }).color(c.text_base).truncate().shrink());
+    if paper || !s.palette_query.text.trim().is_empty() {
+        r = r.child(text(it.detail.clone()).font(k.ty.small).color(c.text_faint).truncate().shrink());
+    }
+    r = r.child(crate::ui::list::el_spacer());
+    if !it.keys.is_empty() {
+        r = r.child(kbd(&it.keys, k));
+    }
+    if on {
+        r = r.fill(crate::theme::selected(k));
+    }
+    let act = it.act.clone();
+    r.on_press(move |s: &mut App, tx: &mut Tx| {
+        s.palette_open = false;
+        keys::run(s, act.clone(), tx);
+    }).key(format!("pal-{i}"))
 }
 
 pub fn palette(s: &App, k: &Kit, layer: &mut Vec<El>) {
@@ -40,8 +71,8 @@ pub fn palette(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     let c = &k.c;
     let items = keys::palette_items(s, &s.palette_query.text);
-    let at = s.palette_at.min(items.len().saturating_sub(1));
-    let n = items.len();
+    let n = items.items.len() + items.papers.len();
+    let at = s.palette_at.min(n.saturating_sub(1));
     let input = TextInput::new(&s.palette_query)
         .placeholder("Go to a paper, a page or a command…")
         .on_edit(|s: &mut App| &mut s.palette_query)
@@ -66,37 +97,29 @@ pub fn palette(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .key("palette-input");
     let mut list = col().w_full().gap(2.0);
     let mut last_group = "";
-    for (i, it) in items.iter().enumerate() {
-        let on = i == at;
-        let paper = matches!(it.act, Act::Paper(_));
-        // A heading where the commands' groups change, when nothing is typed.
-        let group = if paper { "Papers" } else { it.detail.as_str() };
-        if s.palette_query.text.trim().is_empty() && group != last_group {
-            list = list.child(text(group.to_string()).font(k.ty.small_medium).color(c.text_faint).px(10.0).pt(if i == 0 { 2.0 } else { 10.0 }).pb(4.0));
-            last_group = if paper { "Papers" } else { &it.detail };
+    let header = |group: &str, first| text(group.to_string()).font(k.ty.small_medium).color(c.text_faint).px(10.0).pt(if first { 2.0 } else { 10.0 }).pb(4.0);
+    for (i, it) in items.items.iter().enumerate() {
+        if s.palette_query.text.trim().is_empty() && it.detail != last_group {
+            list = list.child(header(&it.detail, i == 0));
+            last_group = &it.detail;
         }
-        let glyph = glyph(&it.act);
-        let mut r = row()
-            .w_full()
-            .gap(10.0)
-            .items_center()
-            .px(10.0)
-            .py(8.0)
-            .radius(k.radius.md)
-            .hover_fill(c.layer_01)
-            .child(icon(glyph, GLYPH_SMALL, if on { c.text_accent } else { c.text_faint }, k))
-            .child(text(it.title.clone()).font(if on { k.ty.ui_medium } else { k.ty.ui }).color(c.text_base).truncate().shrink());
-        if paper || !s.palette_query.text.trim().is_empty() {
-            r = r.child(text(it.detail.clone()).font(k.ty.small).color(c.text_faint).truncate().shrink());
-        }
-        r = r.child(crate::ui::list::el_spacer());
-        if !it.keys.is_empty() {
-            r = r.child(kbd(&it.keys, k));
-        }
-        if on {
-            r = r.fill(crate::theme::selected(k));
-        }
-        list = list.child(r.on_press(move |s: &mut App, tx: &mut Tx| choose(s, i, tx)).key(format!("pal-{i}")));
+        list = list.child(result_row(s, it, i, i == at, k));
+    }
+    if !items.papers.is_empty() {
+        let start = items.items.len();
+        let kit = k.clone();
+        let papers = items.papers;
+        let rows = col().key("palette-papers").w_full().gap(2.0).growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                papers.len(),
+                34.0,
+                move |_: &App, i| format!("pal-{}", start + i).into(),
+                move |s: &App, i| s.paper(papers[i]).map_or_else(rune::el, |p| {
+                    result_row(s, &keys::paper_item(p), start + i, start + i == at, &kit)
+                }),
+            )
+            .virtual_rows_version(start);
+        list = list.child(header("Papers", false)).child(rows);
     }
     let footer = row()
         .w_full()

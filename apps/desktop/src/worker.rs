@@ -49,6 +49,7 @@ impl FeedQuery {
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub papers: Vec<Paper>,
+    pub positions: std::sync::OnceLock<HashMap<i64, usize>>,
     pub tags: Vec<TagCount>,
     pub collections: Vec<Collection>,
     pub links: HashMap<i64, Vec<LinkView>>,
@@ -62,6 +63,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn position(&self, id: i64) -> Option<usize> {
+        self.positions.get_or_init(|| self.papers.iter().enumerate().map(|(i, p)| (p.id, i)).collect()).get(&id).copied()
+    }
+
     pub fn load(lib: &Library) -> anyhow::Result<Snapshot> {
         Self::with_feed(lib, FeedQuery::default())
     }
@@ -75,6 +80,7 @@ impl Snapshot {
         }
         Ok(Snapshot {
             papers,
+            positions: Default::default(),
             tags: lib.db.tag_counts()?,
             collections: lib.db.collections()?,
             links,

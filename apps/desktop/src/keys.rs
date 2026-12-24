@@ -165,8 +165,8 @@ fn item(title: impl Into<String>, detail: &str, act: Act) -> Item {
     Item { title: title.into(), detail: detail.into(), keys: shown(keys_for(&act)), act, words: String::new() }
 }
 
-/// Every command the state allows, then every paper.
-fn everything(s: &App) -> Vec<Item> {
+/// Every command the state allows. Only build tags and collections for a query.
+fn commands(s: &App, searching: bool) -> Vec<Item> {
     let mut v = Vec::new();
     if let Some(p) = &s.undo {
         v.push(Item { title: format!("Undo: {}", p.label), detail: "Undo".into(), keys: shown("⌘Z"), act: Act::Undo, words: String::new() });
@@ -223,25 +223,29 @@ fn everything(s: &App) -> Vec<Item> {
     v.push(item(if paused { "Resume reading" } else { "Pause reading" }, "Reading queue", Act::Pause(!paused)));
     v.push(item("Show or hide the sidebar", "Window", Act::Sidebar));
     v.push(item("Keyboard shortcuts", "Help", Act::Help));
+    if !searching {
+        return v;
+    }
     for c in &s.snap.collections {
         v.push(item(c.name.clone(), "Collection", Act::Filter(Filter::Collection(c.id))));
     }
     for t in &s.snap.tags {
         v.push(item(format!("#{}", t.tag), "Tag", Act::Filter(Filter::Tag(t.tag.clone()))));
     }
-    for p in &s.snap.papers {
-        let who = p.authors.first().map(|a| a.rsplit(' ').next().unwrap_or(a).to_string()).unwrap_or_default();
-        let detail = match (who.is_empty(), p.year) {
-            (false, Some(y)) => format!("{who}{}, {y}", if p.authors.len() > 1 { " et al." } else { "" }),
-            (false, None) => who,
-            (true, Some(y)) => y.to_string(),
-            (true, None) => String::new(),
-        };
-        let mut it = item(p.display_title(), &detail, Act::Paper(p.id));
-        it.words = format!("{} {} {} {}", p.authors.join(" "), p.key, p.year.map(|y| y.to_string()).unwrap_or_default(), p.tags.join(" "));
-        v.push(it);
-    }
     v
+}
+
+pub fn paper_item(p: &papyrus_core::Paper) -> Item {
+    let who = p.authors.first().map(|a| a.rsplit(' ').next().unwrap_or(a).to_string()).unwrap_or_default();
+    let detail = match (who.is_empty(), p.year) {
+        (false, Some(y)) => format!("{who}{}, {y}", if p.authors.len() > 1 { " et al." } else { "" }),
+        (false, None) => who,
+        (true, Some(y)) => y.to_string(),
+        (true, None) => String::new(),
+    };
+    let mut it = item(p.display_title(), &detail, Act::Paper(p.id));
+    it.words = format!("{} {} {} {}", p.authors.join(" "), p.key, p.year.map(|y| y.to_string()).unwrap_or_default(), p.tags.join(" "));
+    it
 }
 
 /// How well `query` finds `hay`: every word must be in it, whole or as letters in order.
@@ -265,18 +269,32 @@ pub fn score(hay: &str, query: &str) -> Option<i32> {
     Some(total)
 }
 
-/// The palette's rows for a query: commands first when it is empty, else the best matches.
-pub fn palette_items(s: &App, query: &str) -> Vec<Item> {
-    let q = query.trim();
-    let all = everything(s);
-    if q.is_empty() {
-        // Commands, then papers in the list's order.
-        let mut v: Vec<Item> = all.iter().filter(|i| !matches!(i.act, Act::Paper(_) | Act::Filter(Filter::Tag(_) | Filter::Collection(_)))).cloned().collect();
-        v.extend(s.visible().iter().filter_map(|p| all.iter().find(|i| i.act == Act::Paper(p.id)).cloned()));
-        return v;
+/// Only commands and ranked matches need full items. With no query the paper tail
+/// is just IDs, in list order. Build the actual items as the user scrolls.
+pub struct Palette {
+    pub items: Vec<Item>,
+    pub papers: Vec<i64>,
+}
+
+impl Palette {
+    pub fn action(&self, at: usize) -> Option<Act> {
+        if at < self.items.len() {
+            Some(self.items[at].act.clone())
+        } else {
+            self.papers.get(at - self.items.len()).copied().map(Act::Paper)
+        }
     }
+}
+
+pub fn palette_items(s: &App, query: &str) -> Palette {
+    let q = query.trim();
+    let items = commands(s, !q.is_empty());
+    if q.is_empty() {
+        let papers = s.visible().iter().map(|p| p.id).collect();
+        return Palette { items, papers };
+    }
+    let all = items.into_iter().chain(s.snap.papers.iter().map(paper_item));
     let mut scored: Vec<(i32, Item)> = all
-        .into_iter()
         .filter_map(|i| {
             let title = score(&i.title, q);
             let rest = score(&format!("{} {} {}", i.title, i.detail, i.words), q).map(|n| n - 50);
@@ -286,7 +304,7 @@ pub fn palette_items(s: &App, query: &str) -> Vec<Item> {
     scored.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
     let mut v: Vec<Item> = scored.into_iter().map(|(_, i)| i).take(60).collect();
     v.push(Item { title: format!("Ask the library: “{q}”"), detail: format!("{} answers from your papers", s.reader()), keys: String::new(), act: Act::Ask(q.to_string()), words: String::new() });
-    v
+    Palette { items: v, papers: Vec::new() }
 }
 
 fn next_read_state(r: ReadState) -> ReadState {

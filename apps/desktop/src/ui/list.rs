@@ -349,14 +349,20 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let heading = if papers.is_empty() {
         heading
     } else {
-        let ids: Vec<i64> = papers.iter().map(|p| p.id).collect();
         let name = s.filter_title();
-        let help = format!("Export the {} paper{} shown", ids.len(), if ids.len() == 1 { "" } else { "s" });
-        heading.child(gbtn(g::SHARE, &help, k).on_press(move |s: &mut App, tx: &mut Tx| s.export(Some(ids.clone()), &name, tx)).key("export-shown"))
+        let help = format!("Export the {} paper{} shown", papers.len(), if papers.len() == 1 { "" } else { "s" });
+        heading.child(gbtn(g::SHARE, &help, k).on_press(move |s: &mut App, tx: &mut Tx| {
+            let ids = s.visible().iter().map(|p| p.id).collect();
+            s.export(Some(ids), &name, tx);
+        }).key("export-shown"))
     };
     // Imported papers wait for the person: read them all in one go from here.
-    let unread: Vec<i64> = papers.iter().filter(|p| p.status == Status::Unread).map(|p| p.id).collect();
-    let heading = if matches!(s.filter, Filter::Unread | Filter::Attention) && !unread.is_empty() {
+    let unread: Vec<i64> = if matches!(s.filter, Filter::Unread | Filter::Attention) {
+        papers.iter().filter(|p| p.status == Status::Unread).map(|p| p.id).collect()
+    } else {
+        Vec::new()
+    };
+    let heading = if !unread.is_empty() {
         let ids = unread;
         let n = ids.len();
         col().w_full().gap(8.0).child(heading).child(
@@ -382,7 +388,20 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         empty(s, k)
     } else {
         let coming = adding.iter().enumerate().fold(col().w_full().gap(2.0), |acc, (i, what)| acc.child(adding_row(s, i, what, k)));
-        papers.iter().fold(coming, |acc, p| acc.child(paper_row(s, p, k)))
+        // The viewport can reveal an unmounted paper by key (palette, keyboard jumps).
+        let ids: std::rc::Rc<[i64]> = papers.iter().map(|p| p.id).collect();
+        let keys = ids.clone();
+        let order = ids.clone();
+        let kit = k.clone();
+        let rows = col().key("paper-rows").w_full().gap(2.0).growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                ids.len(),
+                ENTRY_HEIGHT,
+                move |_: &App, i| format!("paper-{}", keys[i]).into(),
+                move |s: &App, i| s.paper(ids[i]).map_or_else(rune::el, |p| paper_row(s, p, &kit)),
+            )
+            .virtual_rows_version(&*order);
+        coming.child(rows)
     };
     let rows = with_menu(s, rows, k, layer);
     let compact = s.compact.get();
@@ -537,6 +556,28 @@ mod tests {
         fn deleted(&self) -> Vec<Vec<i64>> {
             self.cmds.try_iter().filter_map(|c| if let Cmd::Delete(ids) = c { Some(ids) } else { None }).collect()
         }
+    }
+
+    #[test]
+    fn an_unmounted_paper_can_be_reached_by_key_and_by_palette() {
+        let mut w = Window::new((1200.0, 800.0));
+        w.rt.update(|s, _| {
+            s.snap.papers.extend((5..=1000).map(|id| Paper { id, key: format!("p{id}"), title: format!("Paper {id}"), ..Paper::default() }));
+            s.snap.positions.take();
+        });
+        w.wait(0.2);
+        assert!(w.rt.find("paper-1000").is_none());
+        w.rt.update(|s, tx| crate::keys::run(s, crate::keys::Act::Paper(1000), tx));
+        w.wait(0.6);
+        w.at("paper-1000");
+        w.rt.update(crate::keys::open_palette);
+        w.wait(0.3);
+        let last = crate::keys::palette_items(&w.rt.state, "").items.len() + 999;
+        w.rt.update(|_, tx| tx.scroll_into_view_in("palette-list", format!("pal-{last}")));
+        w.wait(0.6);
+        w.press(&format!("pal-{last}"));
+        assert!(!w.rt.state.palette_open);
+        assert_eq!(w.rt.state.selected, Some(1000));
     }
 
     #[test]

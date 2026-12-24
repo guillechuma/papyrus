@@ -132,6 +132,7 @@ impl App {
                     snap.tags.retain(|t| t.count > 0);
                 }
                 snap.papers.retain(|x| !ids.contains(&x.id));
+                snap.positions.take();
                 snap.links.retain(|id, _| !ids.contains(id));
                 for l in snap.links.values_mut() {
                     l.retain(|x| !ids.contains(&x.other_id));
