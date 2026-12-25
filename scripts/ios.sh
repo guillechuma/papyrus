@@ -41,7 +41,7 @@ flags=(-p papyrus --target "$target")
 [ "$profile" = release ] && flags+=(--release)
 IPHONEOS_DEPLOYMENT_TARGET=$min cargo build "${flags[@]}"
 
-args=(-p papyrus --name Papyrus --bundle-id "$bundle" --version "$version" --deployment-target "$min" --target "$mode"
+args=(--manifest-path "$PWD/Cargo.toml" -p papyrus --name Papyrus --bundle-id "$bundle" --version "$version" --deployment-target "$min" --target "$mode"
   --binary "target/$target/$profile/papyrus" --info-plist "$out/Info.plist" --out "$out/$mode")
 [ -f apps/desktop/ios/icon.png ] && args+=(--icon apps/desktop/ios/icon.png)
 "$rune/scripts/ios-app" "${args[@]}" ${extra[@]+"${extra[@]}"}
