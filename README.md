@@ -37,7 +37,9 @@ To read on several devices, see [Home base](#home-base) and [iPhone and iPad](#i
 - **Reading status.** Mark papers to read, reading or read, and filter by status in the sidebar or with the list's filter button.
 - **Read it again.** Re-read a paper with another model or thinking level. Papyrus reuses the
   saved text, and earlier readings are kept so you can restore one.
-- **Ask.** Press ⌘K to ask a question across your library; the answer cites the papers.
+- **Ask.** Press ⌘K to ask a question across your library; the answer cites the papers. You can ask
+  follow-ups. Each conversation is saved to `answers/`, and the Ask page lists them, to open, go on
+  with or delete. Like comparisons, they stay on the device that asked.
 - **BibTeX.** Copy a paper's entry with ⇧Y, or run `papyrus-cli bib` for the whole library.
 - **Citations.** Each paper's reference list comes from Crossref. References already in your
   library are linked both ways ("cites" and "cited by", also in the notes), and the others can
@@ -238,8 +240,9 @@ notes/<key>.md            one note per paper: front matter, #tags, [[links]], yo
 pdfs/<key>.pdf
 inbox/                    drop PDFs here: they are added, then removed from the inbox (one that
                           could not be added stays)
-text/<key>.md             the full text extracted from the PDF (what "Ask" searches)
+text/<key>.md             the full text extracted from the PDF (searched too, and by "Ask")
 comparisons/<a>-vs-<b>.md saved comparisons
+answers/<question>.md     questions you asked and their answers
 .papyrus/library.db       SQLite: papers, tags, collections, links, citations, highlights,
                           earlier readings, followed topics, full-text search, and a log
                           of changes that a home base's devices sync from
@@ -331,7 +334,8 @@ papyrus-cli add 10.1186/s13059-014-0550-8 arXiv:1303.3997 ~/paper.pdf
 |---|---|
 | `add <doi, arXiv id, link or PDF>…` | Add and read papers |
 | `list`, `show <key>`, `tags` | The papers, one's note, the tags in use |
-| `search <words>`, `ask <question>` | Search the full text; ask the library |
+| `search <words>`, `ask <question>` | Search papers and their full text; ask the library |
+| `answers`, `answers show <n>` | Questions asked before (`ask --follow-up <n>` goes on with one) |
 | `read [key…]`, `retry <key>` | Read imported papers; try one again |
 | `reread <key> [model] [effort]` | Read again from the saved text |
 | `mark <key> to-read\|reading\|read\|none` | Set the reading status |

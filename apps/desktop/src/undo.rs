@@ -18,6 +18,8 @@ pub enum Undoable {
     Highlight(i64),
     /// A saved comparison: its papers' keys and its focus.
     Comparison(Vec<String>, String),
+    /// A saved conversation, by its file.
+    Answer(std::path::PathBuf),
 }
 
 #[derive(Clone, Debug)]
@@ -99,6 +101,7 @@ impl App {
             Undoable::Collection(id) => Cmd::DeleteCollection(id),
             Undoable::Highlight(id) => Cmd::DeleteHighlight(id),
             Undoable::Comparison(papers, focus) => Cmd::DeleteComparison(papers, focus),
+            Undoable::Answer(path) => Cmd::DeleteAnswer(path),
         });
     }
 
@@ -169,6 +172,7 @@ impl App {
                     hs.retain(|h| h.id != *id);
                 }
             }
+            Undoable::Answer(path) => snap.answers.retain(|c| c.path != *path),
             Undoable::Comparison(papers, focus) => snap.comparisons.retain(|c| c.papers != *papers || c.focus != *focus),
         }
         self.hide_removed_feed_items();

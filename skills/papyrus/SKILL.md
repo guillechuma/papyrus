@@ -46,7 +46,7 @@ computer's copy; `--sync` brings it up to date first (use it once, at the start)
 ```sh
 papyrus-cli list --json                          # also --tag, --collection, --year 2020-2024,
                                                  # --status busy, --mark to-read, --starred, --limit
-papyrus-cli search seed extend --json            # titles, authors, tags, readings, notes; all words must match
+papyrus-cli search seed extend --json            # titles, authors, tags, readings, notes, full texts; all words must match
 papyrus-cli text --find "seed extend" --json     # passages of the full texts, with key and page
 papyrus-cli show li2013aligning --json           # everything about papers: reading, links, notes, files
 papyrus-cli text li2013aligning --pages 3-5      # the paper's own text
@@ -57,7 +57,8 @@ papyrus-cli bib li2013aligning                   # BibTeX
 
 To answer a question, `search` and `text --find` with a few different words, then `show` the best
 matches, and check what matters in `text --pages`. `ask` has Papyrus's own reader answer across the
-library instead; it takes a minute or more.
+library instead; it takes a minute or more. Its answers are kept: `answers --json` lists them, and
+`ask --follow-up NUMBER` goes on with one.
 
 ## Add a paper
 

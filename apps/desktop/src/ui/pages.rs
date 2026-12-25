@@ -36,8 +36,30 @@ const EXAMPLES: [&str; 4] = [
 pub fn ask(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let ready = s.snap.papers.iter().filter(|p| p.status == papyrus_core::Status::Ready).count();
+    let chat = s.chat.as_ref();
     let mut thread = col().w_full().gap(16.0);
-    if s.qa.is_empty() {
+    if let Some(chat) = chat {
+        for (i, qa) in chat.turns.iter().enumerate() {
+            let answer: El = match &qa.answer {
+                None => row().gap(10.0).items_center().child(Spinner::new().build(k)).child(text(format!("{} is reading your notes…", s.reader())).font(k.ty.ui).color(c.text_muted)),
+                Some(Ok(a)) => markdown(s, &wikilinks(a, s), k),
+                Some(Err(e)) => {
+                    let q = qa.question.clone();
+                    let again = Button::new("Ask again").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut App| {
+                        s.question = TextEdit::new(&q);
+                        s.ask();
+                    });
+                    col().w_full().gap(10.0).child(Callout::danger().title("Couldn't answer").description(e.clone()).build(k)).child(again.build(k).key("ask-again").self_start())
+                }
+            };
+            thread = thread.child(
+                crate::theme::card(col(), k)
+                    .child(row().gap(10.0).child(icon(g::COMMENTS, GLYPH, c.text_accent, k)).child(text(qa.question.clone()).font(s.prose(k)).color(c.text_base).wrap().shrink().selectable(true)))
+                    .child(answer)
+                    .key(format!("qa-{i}")),
+            );
+        }
+    } else if s.snap.answers.is_empty() {
         let mut ex = col().gap(6.0).child(crate::theme::heading("Try asking", k));
         for (i, e) in EXAMPLES.iter().enumerate() {
             ex = ex.child(
@@ -60,19 +82,8 @@ pub fn ask(s: &App, k: &Kit) -> El {
             );
         }
         thread = thread.child(ex);
-    }
-    for qa in s.qa.iter().rev() {
-        let answer: El = match &qa.answer {
-            None => row().gap(10.0).items_center().child(Spinner::new().build(k)).child(text(format!("{} is reading your notes…", s.reader())).font(k.ty.ui).color(c.text_muted)),
-            Some(Ok(a)) => markdown(s, &wikilinks(a, s), k),
-            Some(Err(e)) => Callout::danger().title("Couldn't answer").description(e.clone()).build(k),
-        };
-        thread = thread.child(
-            crate::theme::card(col(), k)
-                .child(row().gap(10.0).child(icon(g::COMMENTS, GLYPH, c.text_accent, k)).child(text(qa.question.clone()).font(s.prose(k)).color(c.text_base).wrap().shrink().selectable(true)))
-                .child(answer)
-                .key(format!("qa-{}", qa.id)),
-        );
+    } else {
+        thread = thread.child(saved_answers(s, k));
     }
     let composer = row()
         .w_full()
@@ -80,7 +91,7 @@ pub fn ask(s: &App, k: &Kit) -> El {
         .items_end()
         .child(
             TextArea::new(&s.question).label("Ask the library")
-                .placeholder("Ask anything about the papers in your library…")
+                .placeholder(if chat.is_some() { "Ask a follow-up…" } else { "Ask anything about the papers in your library…" })
                 .auto_grow(2, 8)
                 .width(None)
                 .on_edit(|s: &mut App| &mut s.question)
@@ -90,14 +101,90 @@ pub fn ask(s: &App, k: &Kit) -> El {
                 .grow(1.0)
                 .shrink(),
         )
-        .child(Button::new("Ask").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).disabled(ready == 0).on_press(|s: &mut App| s.ask()).build(k).key("ask-btn"));
+        .child(Button::new("Ask").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).disabled(ready == 0 || chat.is_some_and(crate::state::Chat::waiting)).on_press(|s: &mut App| s.ask()).build(k).key("ask-btn"));
     let subtitle = format!(
         "{} searches the notes and full texts of your {ready} summarized paper{} and answers with citations you can {}",
         s.reader(),
         if ready == 1 { "" } else { "s" },
         if k.touch_controls() { "open." } else { "click. Return sends, Shift+Return adds a line." }
     );
-    page(s, "Ask the library", &subtitle, col().w_full().gap(16.0).child(composer).child(thread), k)
+    // A conversation reads down to the next question; a new one starts at the top.
+    let body = match chat {
+        Some(chat) => col().w_full().gap(16.0).child(chat_bar(s, chat, k)).child(thread).child(composer),
+        None => col().w_full().gap(16.0).child(composer).child(thread),
+    };
+    page(s, "Ask the library", &subtitle, body, k)
+}
+
+/// What there is to do with the open conversation.
+fn chat_bar(s: &App, chat: &crate::state::Chat, k: &Kit) -> El {
+    let back = Button::new("New question").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut App, tx: &mut Tx| {
+        s.chat = None;
+        s.question = TextEdit::new("");
+        tx.focus("ask-input", false);
+    });
+    let mut bar = row().w_full().gap(6.0).items_center().child(back.build(k).key("ask-new"));
+    let Some(path) = chat.path.clone() else { return bar };
+    let name = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    bar = bar.child(text(format!("Saved to answers/{name}")).font(k.ty.small).color(k.c.text_faint).truncate().shrink()).child(el_spacer());
+    let copy = chat.turns.iter().filter_map(|t| Some(format!("**{}**\n\n{}", t.question, t.answer.as_ref()?.as_ref().ok()?))).collect::<Vec<_>>().join("\n\n");
+    bar.child(gbtn(g::COPY, "Copy as Markdown", k).on_press(move |s: &mut App, tx: &mut Tx| {
+        tx.copy(copy.clone());
+        s.notify("Copied the conversation", false);
+    }))
+    // A phone's files are inside the app, where no other app opens them.
+    .children((!crate::phone::MOBILE).then(|| {
+        let path = path.clone();
+        gbtn(g::FILE_TEXT, "Open the saved file", k).on_press(move |_: &mut App, tx: &mut Tx| { let _ = tx.open_path(&path); })
+    }))
+    // Not while an answer is on its way to it.
+    .children((!chat.waiting() && s.snap.answers.iter().any(|a| a.path == path)).then(|| delete_answer(path.clone(), k).key("ask-delete")))
+}
+
+fn delete_answer(path: std::path::PathBuf, k: &Kit) -> El {
+    gbtn(g::TRASH, "Delete the conversation", k).on_press(move |s: &mut App| {
+        if s.chat.as_ref().is_some_and(|c| c.path.as_ref() == Some(&path)) {
+            s.chat = None;
+        }
+        s.remove(crate::undo::Undoable::Answer(path.clone()), "Deleted a conversation");
+    })
+}
+
+/// The questions asked before, to open or delete.
+fn saved_answers(s: &App, k: &Kit) -> El {
+    let c = &k.c;
+    let mut list = col().w_full().gap(2.0).child(crate::theme::heading("Earlier questions", k));
+    for (i, one) in s.snap.answers.iter().enumerate() {
+        let more = one.turns.len() - 1;
+        let about = if more == 0 { ago(one.asked) } else { format!("{}, {more} follow-up{}", ago(one.asked), if more == 1 { "" } else { "s" }) };
+        let open = one.clone();
+        list = list.child(
+            row()
+                .key(format!("answer-{i}"))
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .px(12.0)
+                .py(10.0)
+                .radius(k.radius.sm)
+                .hover_fill(c.hover)
+                .role("button")
+                .label(format!("Open the answer to: {}", one.title()))
+                .keyboard(k)
+                .on_press(move |s: &mut App| s.open_chat(&open))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(text(one.title().to_owned()).font(crate::theme::item(k)).color(c.text_base).wrap().max_lines(2))
+                        .child(text(about).font(k.ty.small).color(c.text_muted).truncate()),
+                )
+                .child(delete_answer(one.path.clone(), k).key(format!("answer-delete-{i}"))),
+        );
+    }
+    list
 }
 
 pub fn tags(s: &App, k: &Kit) -> El {

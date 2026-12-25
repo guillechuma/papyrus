@@ -6,7 +6,7 @@ use crate::{Ctx, count};
 use anyhow::Result;
 use papyrus_core::model::relation_label;
 use papyrus_core::pages::by_page;
-use papyrus_core::{Comparison, Highlight, Paper, ReadState, Status};
+use papyrus_core::{Comparison, Conversation, Highlight, Paper, ReadState, Status};
 use serde_json::{Value, json};
 
 /// A paper as lists give it.
@@ -99,11 +99,17 @@ fn full(c: &Ctx, p: &Paper) -> Result<Value> {
 }
 
 pub fn search(c: &Ctx, words: &str, limit: usize) -> Result<()> {
-    let papers = c.lib.db.search(words, limit)?.into_iter().map(|id| c.lib.db.paper(id)).collect::<Result<Vec<_>>>()?;
+    c.lib.index_texts()?;
+    let hits = c.lib.db.search(words)?.into_iter().take(limit).map(|h| Ok((c.lib.db.paper(h.id)?, h.in_text))).collect::<Result<Vec<_>>>()?;
     if c.json {
-        say_json(&papers.iter().map(paper_json).collect());
+        let one = |(p, in_text): &(Paper, bool)| {
+            let mut v = paper_json(p);
+            v["in_full_text"] = json!(in_text);
+            v
+        };
+        say_json(&hits.iter().map(one).collect());
     } else {
-        papers.iter().for_each(|p| say(format!("{:<28} {}", p.key, p.display_title())));
+        hits.iter().for_each(|(p, in_text)| say(format!("{:<28} {}{}", p.key, p.display_title(), if *in_text { "  [in the full text]" } else { "" })));
     }
     Ok(())
 }
@@ -398,6 +404,41 @@ pub fn find(c: &Ctx, words: &str) -> Result<()> {
     }
     for f in found {
         say(format!("{:<34} {}  {}{}", f.ident, f.date.get(..4).unwrap_or("    "), f.title, here(&f.ident).map(|k| format!("  [in library: {k}]")).unwrap_or_default()));
+    }
+    Ok(())
+}
+
+pub fn answers(c: &Ctx) -> Result<()> {
+    let all = c.lib.answers();
+    if c.json {
+        say_json(&all.iter().enumerate().map(|(i, x)| answer_json(i + 1, x)).collect());
+        return Ok(());
+    }
+    for (i, x) in all.iter().enumerate() {
+        let more = x.turns.len() - 1;
+        say(format!("{:>3}. {}{}", i + 1, x.title().split_whitespace().collect::<Vec<_>>().join(" "), if more == 0 { String::new() } else { format!("  (+{})", count(more, "follow-up")) }));
+    }
+    Ok(())
+}
+
+fn answer_json(number: usize, x: &Conversation) -> Value {
+    let turns: Vec<Value> = x.turns.iter().map(|t| json!({ "question": t.question, "answer": t.answer })).collect();
+    json!({ "number": number, "asked_at": x.asked, "file": x.path, "turns": turns })
+}
+
+/// The saved conversation `number` in the list.
+pub fn answer(c: &Ctx, number: usize) -> Result<Conversation> {
+    let all = c.lib.answers();
+    let n = all.len();
+    number.checked_sub(1).and_then(|i| all.into_iter().nth(i)).ok_or_else(|| not_found(format!("No answer {number}: there {} {}", if n == 1 { "is" } else { "are" }, count(n, "answer"))))
+}
+
+pub fn show_answer(c: &Ctx, number: usize) -> Result<()> {
+    let x = answer(c, number)?;
+    if c.json {
+        say_json(&answer_json(number, &x));
+    } else {
+        say(x.turns.iter().map(|t| format!("# {}\n\n{}", t.question, t.answer)).collect::<Vec<_>>().join("\n\n"));
     }
     Ok(())
 }

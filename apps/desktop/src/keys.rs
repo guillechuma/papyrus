@@ -479,6 +479,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
         }
         Act::Ask(q) => {
             s.page = Page::Ask;
+            s.chat = None;
             s.question = TextEdit::new(q);
             s.ask();
             tx.focus("ask-input", false);

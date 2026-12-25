@@ -143,12 +143,16 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
     // Faint ink is too faint on the selected row's fill.
     let active = picked || selected && !picking;
     let quiet = if active { c.text_muted } else { c.text_faint };
-    let has_footer = p.status != Status::Ready || !p.tags.is_empty();
+    let in_text = s.text_hits.contains(&id);
+    let has_footer = p.status != Status::Ready || !p.tags.is_empty() || in_text;
     let mut foot = row().w_full().gap(4.0).items_center().mt(2.0).clip_soft(0.0);
     if p.status != Status::Ready {
         let (color, glyph) = status_look(p.status, k);
         let label = if p.status.busy() { s.progress_line(p) } else { p.status.label().to_string() };
         foot = foot.child(icon(glyph, GLYPH_SMALL, color, k)).child(text(label).font(k.ty.small).color(color).truncate().shrink());
+    } else if in_text {
+        // Why it is here, as nothing else on the row or in its reading may show the words.
+        foot = foot.child(icon(g::FILE_TEXT, GLYPH_SMALL, quiet, k)).child(text("Found in the full text").font(k.ty.small).color(quiet).truncate().shrink());
     } else {
         // Tags as plain words: the list is for scanning titles, not for chrome.
         let shown: Vec<String> = p.tags.iter().take(3).map(|t| format!("#{t}")).collect();
@@ -260,7 +264,7 @@ fn empty(s: &App, k: &Kit) -> El {
     let (title, hint) = if s.snap.papers.is_empty() {
         ("Your library is empty", "Type a title or paste a DOI above, or drop PDFs anywhere in the window.")
     } else if s.hits.is_some() {
-        ("No matches", "Try other words: search covers titles, authors, summaries, methods and tags.")
+        ("No matches", "Try other words: search covers titles, authors, tags, readings, your notes and the full texts.")
     } else {
         ("Nothing here yet", "Papers you file here will show up in this list.")
     };

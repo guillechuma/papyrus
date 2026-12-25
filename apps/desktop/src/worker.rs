@@ -13,6 +13,7 @@
 
 pub use crate::snapshot::{FeedQuery, Snapshot};
 use crate::snapshot::FeedPage;
+use papyrus_core::answers::{Turn, follow_up};
 use papyrus_core::{Config, Library, Paper, ReadState, Reference, Status, SummaryVersion};
 use papyrus_core::homebase::{HomeEvent, HomeState, SyncReport};
 use papyrus_core::sync::Op;
@@ -43,7 +44,9 @@ pub enum Cmd {
     Search(u64, String),
     /// (generation, words) Look for a paper to add, by title or author.
     Find(u64, String),
-    Ask(u64, String),
+    /// A question, what was said before it, and the saved conversation it goes on with.
+    Ask(u64, String, Vec<Turn>, Option<PathBuf>),
+    DeleteAnswer(PathBuf),
     SaveConfig(Config),
     Refresh,
     SetReadState(i64, ReadState),
@@ -110,9 +113,10 @@ pub enum Ev {
     Progress(i64, Status, String),
     /// Inputs added: (input, Ok((id, already there)) or the error).
     Added(Vec<(String, Result<(i64, bool), String>)>),
-    SearchHits(u64, Vec<i64>),
+    SearchHits(u64, Vec<papyrus_core::db::Hit>),
     Found(u64, Result<Vec<papyrus_core::fetch::Found>, String>),
-    Answer(u64, Result<String, String>),
+    /// The answer, and where the conversation is saved (unless that failed).
+    Answer(u64, Result<(String, Option<PathBuf>), String>),
     /// The library couldn't be opened, so nothing will be loaded or saved.
     NotOpened(String),
     Error(String),
@@ -288,6 +292,32 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
             .expect("watch thread");
     }
 
+    // The index of the papers' own text, which searches use: brought in step at the start, and
+    // after each change to the library. The first time takes a moment for each paper.
+    let texts = sync.then(|| {
+        let (tx, rx) = channel::<()>();
+        let (root, ev) = (root.clone(), ev_tx.clone());
+        std::thread::Builder::new()
+            .name("papyrus-texts".into())
+            .spawn(move || {
+                let Ok(lib) = Library::open(&root) else { return };
+                let mut failed = false;
+                loop {
+                    let r = lib.index_texts();
+                    if let Err(e) = &r && !failed {
+                        let _ = ev.send(Ev::Error(format!("Search can't cover the papers' full text: {e:#}")));
+                    }
+                    failed = r.is_err();
+                    if rx.recv().is_err() {
+                        return;
+                    }
+                    while rx.try_recv().is_ok() {}
+                }
+            })
+            .expect("texts thread");
+        tx
+    });
+
     // Store.
     {
         let queue = queue.clone();
@@ -309,7 +339,12 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                 };
                 let mut feed = FeedQuery::default();
                 let snapshot = |lib: &Library, feed| match Snapshot::with_feed(lib, feed) {
-                    Ok(s) => send(Ev::Snapshot(s)),
+                    Ok(s) => {
+                        send(Ev::Snapshot(s));
+                        if let Some(t) = &texts {
+                            let _ = t.send(());
+                        }
+                    }
                     Err(e) => send(Ev::Error(err(e))),
                 };
                 let mut seen = lib.db.data_version();
@@ -510,7 +545,7 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 true
                             }
                             Cmd::Search(generation, q) => {
-                                send(Ev::SearchHits(generation, lib.db.search_all(&q)?));
+                                send(Ev::SearchHits(generation, lib.db.search(&q)?));
                                 false
                             }
                             Cmd::Find(generation, q) => {
@@ -524,13 +559,27 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 });
                                 false
                             }
-                            Cmd::Ask(generation, q) => {
+                            Cmd::DeleteAnswer(path) => {
+                                lib.remove_answer(&path)?;
+                                true
+                            }
+                            Cmd::Ask(generation, q, earlier, to) => {
                                 let root = lib.root.clone();
                                 let ev = ev_tx.clone();
                                 let wake = wake.clone();
                                 std::thread::spawn(move || {
-                                    let r = Library::open(&root).and_then(|l| if l.has_home_base() { l.home_base()?.ask(&q) } else { l.ask(&q) }).map_err(err);
-                                    let _ = ev.send(Ev::Answer(generation, r));
+                                    let whole = follow_up(&q, &earlier);
+                                    let r = Library::open(&root).and_then(|l| {
+                                        let answer = if l.has_home_base() { l.home_base()?.ask(&whole) } else { l.ask(&whole) }?;
+                                        // An answer that can't be saved is still shown.
+                                        let saved = l.save_answer(to.as_deref(), Turn { question: q, answer: answer.clone() });
+                                        if let Err(e) = &saved {
+                                            let _ = ev.send(Ev::Error(format!("The answer was not saved: {e:#}")));
+                                        }
+                                        let path = saved.ok().map(|c| c.path);
+                                        Ok((answer, path))
+                                    });
+                                    let _ = ev.send(Ev::Answer(generation, r.map_err(err)));
                                     wake();
                                 });
                                 false

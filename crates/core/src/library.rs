@@ -10,6 +10,7 @@
 //!   .papyrus/library.db       SQLite index: papers, tags, collections, links, full-text search
 //!   text/<key>.md             each paper's full text, extracted from the PDF
 //!   comparisons/*.md          side-by-side comparisons of papers
+//!   answers/*.md              questions asked of the library, and their answers
 //! ```
 
 use crate::agent::{Agent, Harness, LibraryContext, find_harness};
@@ -350,6 +351,20 @@ impl Comparison {
 /// A focus as it is saved: on one line, without the quotes that go around it.
 fn one_line(focus: &str) -> String {
     focus.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'")
+}
+
+/// `name.md` in `dir`, or `name-2.md` and so on where that is another one, which `same` tells from
+/// what a file says.
+pub(crate) fn free_path(dir: &Path, name: &str, same: impl Fn(&str) -> bool) -> Result<PathBuf> {
+    for n in 1.. {
+        let path = dir.join(if n == 1 { format!("{name}.md") } else { format!("{name}-{n}.md") });
+        match std::fs::read(&path) {
+            Ok(doc) if !same(&String::from_utf8_lossy(&doc)) => continue,
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("reading {}", path.display())),
+            _ => return Ok(path),
+        }
+    }
+    unreachable!("an endless range")
 }
 
 impl Library {
@@ -1082,16 +1097,40 @@ impl Library {
     /// Where a comparison called `name` goes: `name.md`, or `name-2.md` and so on where that is
     /// another one, which `same` tells from what a file says.
     pub(crate) fn comparison_path(&self, name: &str, same: impl Fn(&str) -> bool) -> Result<PathBuf> {
-        let dir = self.root.join("comparisons");
-        for n in 1.. {
-            let path = dir.join(if n == 1 { format!("{name}.md") } else { format!("{name}-{n}.md") });
-            match std::fs::read(&path) {
-                Ok(doc) if !same(&String::from_utf8_lossy(&doc)) => continue,
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("reading {}", path.display())),
-                _ => return Ok(path),
+        free_path(&self.root.join("comparisons"), name, same)
+    }
+
+    /// Bring the index of the papers' own text in step with `text/`, wherever its files came from.
+    /// Returns how many papers changed; with none, nothing is written.
+    pub fn index_texts(&self) -> Result<usize> {
+        let mut had = self.db.texts_indexed()?;
+        let mut n = 0;
+        for (id, key) in self.db.paper_keys()? {
+            let was = had.remove(&id);
+            let path = self.text_path(&key);
+            let Some(stamp) = std::fs::metadata(&path).ok().and_then(|m| Some(format!("{}:{}", m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos(), m.len()))) else {
+                if was.is_some() {
+                    self.db.unindex_text(id)?;
+                    n += 1;
+                }
+                continue;
+            };
+            if was.as_ref() == Some(&stamp) {
+                continue;
             }
+            // One removed or renamed just now is looked at the next time.
+            let Ok(text) = std::fs::read(&path) else { continue };
+            // The marks between pages are no words of the paper.
+            let text: String = String::from_utf8_lossy(&text).lines().filter(|l| !l.starts_with("<!-- page ")).flat_map(|l| [l, "\n"]).collect();
+            self.db.index_text(id, &text, &stamp)?;
+            n += 1;
         }
-        unreachable!("an endless range")
+        // Papers that an older Papyrus removed.
+        for id in had.into_keys() {
+            self.db.unindex_text(id)?;
+            n += 1;
+        }
+        Ok(n)
     }
 
     /// Look for a paper by its title or authors, anywhere.
@@ -1335,6 +1374,38 @@ mod tests {
     }
 
     #[test]
+    fn a_search_covers_the_papers_own_text() {
+        let lib = lib("texts");
+        let add = |key: &str, title: &str, text: &str| {
+            std::fs::write(lib.text_path(key), text).unwrap();
+            lib.db.insert(&Paper { key: key.into(), title: title.into(), ..Paper::default() }).unwrap()
+        };
+        let found = |q: &str| lib.db.search(q).unwrap().iter().map(|h| (h.id, h.in_text)).collect::<Vec<_>>();
+        let cattle = add("a", "Rewilded cattle", "<!-- page 1 -->\nSamples went to Lethbridge.\n<!-- page 2 -->\nThen home.");
+        let title = add("b", "Lethbridge soils", "Nothing of note.");
+        assert_eq!(lib.index_texts().unwrap(), 2);
+        assert_eq!(lib.index_texts().unwrap(), 0, "nothing changed");
+        assert_eq!(found("lethbridge"), [(title, false), (cattle, true)], "a title goes first");
+        assert_eq!(found("cattle lethbridge"), [(cattle, true)], "one word in the title, one in the text");
+        assert_eq!(found("lethbridge nothing cattle"), []);
+        assert_eq!(found("page"), [], "the marks between pages are not text");
+        assert_eq!(found(" - "), []);
+
+        // An edit of the record leaves the text's index alone.
+        lib.db.add_tag(cattle, "grazing", false).unwrap();
+        assert_eq!(found("grazing lethbridge"), [(cattle, true)]);
+        std::fs::write(lib.text_path("a"), "Read again, from another PDF.").unwrap();
+        std::fs::remove_file(lib.text_path("b")).unwrap();
+        assert_eq!(lib.index_texts().unwrap(), 2);
+        assert_eq!((found("lethbridge"), found("another pdf"), found("note")), (vec![(title, false)], vec![(cattle, true)], vec![]));
+
+        lib.remove(cattle).unwrap();
+        assert_eq!(found("another"), []);
+        assert_eq!(lib.index_texts().unwrap(), 0);
+        std::fs::remove_dir_all(&lib.root).unwrap();
+    }
+
+    #[test]
     fn external_notes_survive_regeneration_and_removal() {
         let lib = lib("external-notes");
         let id = lib.db.insert(&Paper { key: "study".into(), ..Paper::default() }).unwrap();
@@ -1390,7 +1461,7 @@ mod tests {
         lib.restore_summary(version, id).unwrap();
         assert_eq!(lib.db.paper(id).unwrap().summary.unwrap().tldr, "earlier");
         assert_eq!(lib.db.summary_versions(id).unwrap()[0].summary.tldr, "current");
-        assert_eq!(lib.db.search_all("earlier").unwrap(), [id]);
+        assert_eq!(lib.db.search("earlier").unwrap()[0].id, id);
         assert!(lib.note_path("test").is_file());
     }
 

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The folders of a library that are backed up; its index comes besides.
-const FOLDERS: &[&str] = &["pdfs", "text", "figures", "notes", "comparisons", "inbox"];
+const FOLDERS: &[&str] = &["pdfs", "text", "figures", "notes", "comparisons", "answers", "inbox"];
 
 /// Where the index is, in a library and so in a backup.
 const INDEX: &str = ".papyrus/library.db";

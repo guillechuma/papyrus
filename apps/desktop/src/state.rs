@@ -64,10 +64,25 @@ pub enum Sort {
 }
 
 pub struct Qa {
-    pub id: u64,
     pub question: String,
     /// None while the agent is still working.
     pub answer: Option<Result<String, String>>,
+}
+
+/// The conversation on the Ask page.
+#[derive(Default)]
+pub struct Chat {
+    /// Of its last question: tells its answer from one to a conversation left meanwhile.
+    pub generation: u64,
+    /// Where it is saved, from its first answer on.
+    pub path: Option<PathBuf>,
+    pub turns: Vec<Qa>,
+}
+
+impl Chat {
+    pub fn waiting(&self) -> bool {
+        self.turns.last().is_some_and(|t| t.answer.is_none())
+    }
 }
 
 /// A comparison asked of Claude.
@@ -121,6 +136,8 @@ pub struct App {
     pub search_gen: u64,
     /// Paper ID to relevance rank (None: no search).
     pub hits: Option<HashMap<i64, usize>>,
+    /// Of the hits, those with some of the words only in the paper's own text.
+    pub text_hits: HashSet<i64>,
     pub add: TextEdit,
     pub add_open: bool,
     /// Looking for a paper to add, in the list's place.
@@ -148,8 +165,9 @@ pub struct App {
     /// What went wrong in the last sync, already said.
     pub home_trouble: Option<String>,
     pub question: TextEdit,
-    pub qa: Vec<Qa>,
-    pub qa_gen: u64,
+    /// The conversation open on the Ask page; without one, it lists those saved.
+    pub chat: Option<Chat>,
+    pub ask_gen: u64,
     pub rename_tag: Option<(String, TextEdit)>,
     pub settings_home: TextEdit,
     pub settings_claude: TextEdit,
@@ -293,6 +311,7 @@ impl App {
             search: TextEdit::new(""),
             search_gen: 0,
             hits: None,
+            text_hits: HashSet::new(),
             add: TextEdit::new(""),
             add_open: false,
             find: None,
@@ -312,8 +331,8 @@ impl App {
             notes_sent: HashMap::new(),
             home_trouble: None,
             question: TextEdit::new(""),
-            qa: Vec::new(),
-            qa_gen: 0,
+            chat: None,
+            ask_gen: 0,
             rename_tag: None,
             settings_home: TextEdit::new(c.home_base),
             settings_claude: TextEdit::new(c.claude_path),
@@ -420,8 +439,9 @@ impl App {
         self.toast_until = self.now + if error { 8.0 } else { 4.0 };
     }
 
-    pub fn set_hits(&mut self, ids: Vec<i64>) {
-        self.hits = Some(ids.into_iter().enumerate().map(|(rank, id)| (id, rank)).collect());
+    pub fn set_hits(&mut self, hits: Vec<papyrus_core::db::Hit>) {
+        self.text_hits = hits.iter().filter(|h| h.in_text).map(|h| h.id).collect();
+        self.hits = Some(hits.into_iter().enumerate().map(|(rank, h)| (h.id, rank)).collect());
     }
 
     /// Papers the list shows: the filter, then the search, then the sort.
@@ -671,6 +691,7 @@ impl App {
         self.search_gen += 1;
         if q.is_empty() {
             self.hits = None;
+            self.text_hits.clear();
         } else {
             self.send(Cmd::Search(self.search_gen, q));
         }
@@ -681,10 +702,28 @@ impl App {
         if q.is_empty() {
             return;
         }
-        self.qa_gen += 1;
-        self.qa.push(Qa { id: self.qa_gen, question: q.clone(), answer: None });
-        self.send(Cmd::Ask(self.qa_gen, q));
+        if self.chat.as_ref().is_some_and(Chat::waiting) {
+            self.notify("Wait for this answer, or start a new question", false);
+            return;
+        }
         self.question = TextEdit::new("");
+        self.ask_gen += 1;
+        let chat = self.chat.get_or_insert_default();
+        // A question that got no answer makes way for the next one.
+        chat.turns.retain(|t| matches!(t.answer, Some(Ok(_))));
+        let earlier = chat.turns.iter().filter_map(|t| Some(papyrus_core::Turn { question: t.question.clone(), answer: t.answer.as_ref()?.as_ref().ok()?.clone() })).collect();
+        chat.generation = self.ask_gen;
+        chat.turns.push(Qa { question: q.clone(), answer: None });
+        let to = chat.path.clone();
+        self.send(Cmd::Ask(self.ask_gen, q, earlier, to));
+    }
+
+    /// Show a saved conversation, to read or go on with.
+    pub fn open_chat(&mut self, c: &papyrus_core::Conversation) {
+        let turns = c.turns.iter().map(|t| Qa { question: t.question.clone(), answer: Some(Ok(t.answer.clone())) }).collect();
+        // No question has this generation, so no answer still to come ends up here.
+        self.chat = Some(Chat { generation: 0, path: Some(c.path.clone()), turns });
+        self.page = Page::Ask;
     }
 
     pub fn save_settings(&mut self) {
@@ -985,6 +1024,10 @@ impl App {
                     if self.snap.feed.query.topic.is_some_and(|id| !self.snap.feeds.iter().any(|f| f.id == id)) {
                         self.show_feed(None, 0);
                     }
+                    // A paper read since may match what is being searched for.
+                    if self.hits.is_some() {
+                        self.send(Cmd::Search(self.search_gen, self.search.text.trim().to_string()));
+                    }
                     // Removed on another device.
                     self.picked.retain(|id| self.snap.position(*id).is_some());
                     if self.on_home_base() {
@@ -1078,9 +1121,24 @@ impl App {
                         self.set_hits(ids);
                     }
                 }
-                Ev::Answer(id, r) => {
-                    if let Some(q) = self.qa.iter_mut().find(|q| q.id == id) {
-                        q.answer = Some(r);
+                Ev::Answer(generation, r) => {
+                    // The list of saved ones has it now.
+                    if r.is_ok() {
+                        self.send(Cmd::Refresh);
+                    }
+                    if let Some(chat) = self.chat.as_mut().filter(|c| c.generation == generation) {
+                        let r = r.map(|(answer, path)| {
+                            chat.path = path.or(chat.path.take());
+                            answer
+                        });
+                        if let Some(t) = chat.turns.last_mut() {
+                            t.answer = Some(r);
+                        }
+                    } else {
+                        match r {
+                            Ok(_) => self.notify("Your answer is ready, on the Ask page", false),
+                            Err(e) => self.notify(format!("Couldn't answer: {e}"), true),
+                        }
                     }
                 }
                 Ev::Error(e) => self.notify(e, true),
@@ -1399,11 +1457,45 @@ mod tests {
     #[test]
     fn filters_keep_late_matches_in_relevance_order() {
         let (mut s, evs, _) = app(vec![paper(1, ""), paper(2, ""), paper(3, "")]);
-        evs.send(Ev::SearchHits(s.search_gen, vec![3, 1, 2])).unwrap();
+        evs.send(Ev::SearchHits(s.search_gen, [3, 1, 2].map(|id| papyrus_core::db::Hit { id, in_text: id == 1 }).to_vec())).unwrap();
         s.drain();
         assert_eq!(s.visible().iter().map(|p| p.id).collect::<Vec<_>>(), [3, 1, 2]);
         s.set_filter(Filter::Starred);
         assert_eq!(s.visible().iter().map(|p| p.id).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn a_conversation_goes_on_and_is_not_mixed_with_another() {
+        let (mut s, evs, cmds) = app(vec![paper(1, "")]);
+        let asked = |cmds: &Receiver<Cmd>| cmds.try_iter().filter_map(|c| if let Cmd::Ask(g, q, earlier, to) = c { Some((g, q, earlier.len(), to)) } else { None }).collect::<Vec<_>>();
+        let ask = |s: &mut App, q: &str| {
+            s.question = TextEdit::new(q);
+            s.ask();
+        };
+        let file = PathBuf::from("answers/one.md");
+        ask(&mut s, "One?");
+        ask(&mut s, "Too soon?");
+        assert_eq!(asked(&cmds), [(1, "One?".into(), 0, None)]);
+        assert_eq!(s.question.text, "Too soon?", "what was typed stays");
+        evs.send(Ev::Answer(1, Ok(("Yes.".into(), Some(file.clone()))))).unwrap();
+        s.drain();
+        ask(&mut s, "Why?");
+        assert_eq!(asked(&cmds), [(2, "Why?".into(), 1, Some(file.clone()))]);
+
+        // One that failed makes way for the next, and is no part of what was said.
+        evs.send(Ev::Answer(2, Err("no plan left".into()))).unwrap();
+        s.drain();
+        ask(&mut s, "Why, then?");
+        assert_eq!(asked(&cmds), [(3, "Why, then?".into(), 1, Some(file))]);
+        assert_eq!(s.chat.as_ref().unwrap().turns.len(), 2);
+
+        // Another is begun before the answer comes.
+        s.chat = None;
+        ask(&mut s, "Two?");
+        evs.send(Ev::Answer(3, Ok(("Because.".into(), None)))).unwrap();
+        s.drain();
+        let chat = s.chat.as_ref().unwrap();
+        assert!(chat.waiting() && chat.turns.len() == 1 && chat.path.is_none());
     }
 
     fn saved(cmds: &Receiver<Cmd>) -> Vec<(i64, String)> {

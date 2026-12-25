@@ -65,9 +65,9 @@ pub enum Cmd {
         #[arg(required = true)]
         keys: Vec<String>,
     },
-    /// Search titles, authors, tags, readings, notes and highlights, best match first
+    /// Search titles, authors, tags, readings, notes, highlights and full texts, best match first
     ///
-    /// To look for words in the papers' own text, use `text --find`.
+    /// To see the passages of the papers' own text, use `text --find`.
     Search {
         #[arg(required = true)]
         words: Vec<String>,
@@ -155,9 +155,19 @@ pub enum Cmd {
 
     // Ask.
     /// Ask a question across the library; the answer cites papers by key (takes a minute or so)
+    ///
+    /// The answer is saved: see `answers`.
     Ask {
         #[arg(required = true)]
         question: Vec<String>,
+        /// Go on with a saved conversation, by its number in `answers`
+        #[arg(long, value_name = "NUMBER")]
+        follow_up: Option<usize>,
+    },
+    /// The questions asked before, with their answers
+    Answers {
+        #[command(subcommand)]
+        cmd: Option<AnswerCmd>,
     },
     /// Compare papers side by side (takes a minute or so)
     Compare {
@@ -348,6 +358,18 @@ pub enum QueueCmd {
     Next { key: String },
     /// Stop reading a paper, or take it out of the queue
     Stop { key: String },
+}
+
+#[derive(Subcommand)]
+pub enum AnswerCmd {
+    /// Print one, by its number in the list
+    Show { number: usize },
+    /// Delete one, by its number in the list
+    Delete {
+        number: usize,
+        #[command(flatten)]
+        yes: Yes,
+    },
 }
 
 #[derive(Subcommand)]

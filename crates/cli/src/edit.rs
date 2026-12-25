@@ -11,7 +11,8 @@ use papyrus_core::homebase::{SyncReport, is_unreachable};
 use papyrus_core::library::content_hash;
 use papyrus_core::queue::Queue;
 use papyrus_core::sync::{self, Op, QueueState};
-use papyrus_core::{Paper, Status, expand};
+use papyrus_core::answers::{Turn, follow_up};
+use papyrus_core::{Conversation, Paper, Status, expand};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -357,17 +358,36 @@ pub fn say_queue(q: &QueueState) {
     q.waiting.iter().for_each(|w| say(format!("Waiting    {}  {}", w.key, w.title)));
 }
 
-pub fn ask(c: &Ctx, question: &str) -> Result<()> {
+pub fn ask(c: &Ctx, question: &str, number: Option<usize>) -> Result<()> {
+    let earlier = number.map(|n| crate::view::answer(c, n)).transpose()?;
+    let whole = follow_up(question, earlier.as_ref().map_or(&[], |e| &e.turns));
     let answer = match &c.home {
-        Some(h) => h.ask(question)?,
-        None => c.lib.ask(question)?,
+        Some(h) => h.ask(&whole)?,
+        None => c.lib.ask(&whole)?,
     };
+    // An answer that can't be saved is still shown.
+    let saved = c.lib.save_answer(earlier.as_ref().map(|e| e.path.as_path()), Turn { question: question.into(), answer: answer.clone() });
+    if let Err(e) = &saved {
+        eprintln!("The answer was not saved: {e:#}");
+    }
+    let file = saved.ok().map(|s| s.path);
     if c.json {
         let cited: Vec<String> = c.lib.db.papers()?.into_iter().map(|p| p.key).filter(|k| cites(&answer, k)).collect();
-        say_json(&json!({ "question": question, "answer": answer, "papers": cited }));
+        say_json(&json!({ "question": question, "answer": answer, "papers": cited, "file": file }));
     } else {
         say(answer);
+        if let Some(f) = file {
+            eprintln!("\nSaved to {}", f.display());
+        }
     }
+    Ok(())
+}
+
+/// Delete a saved conversation, which only this device has.
+pub fn delete_answer(c: &Ctx, x: &Conversation) -> Result<()> {
+    c.lib.remove_answer(&x.path)?;
+    let done = format!("Delete the answer to “{}”", x.title());
+    if c.json { say_json(&json!({ "done": [done] })) } else { say(done) }
     Ok(())
 }
 

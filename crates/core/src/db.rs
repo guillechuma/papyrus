@@ -4,7 +4,7 @@
 use crate::model::{Collection, Feed, FeedItem, Highlight, Link, LinkView, Paper, ReadState, Reference, Status, Summary, SummaryVersion, TagCount};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub struct Db {
@@ -168,6 +168,10 @@ CREATE TABLE IF NOT EXISTS home_files (
     PRIMARY KEY (paper_id, path)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS papers_fts USING fts5(title, authors, body, tags, tokenize = 'porter unicode61');
+-- The papers' own text: only the index of it, since text/<key>.md holds the words. `stamp` tells
+-- which version of the file was indexed (see `Library::index_texts`).
+CREATE VIRTUAL TABLE IF NOT EXISTS texts_fts USING fts5(body, content = '', contentless_delete = 1, tokenize = 'porter unicode61');
+CREATE TABLE IF NOT EXISTS texts_indexed (paper_id INTEGER PRIMARY KEY, stamp TEXT NOT NULL);
 "#;
 
 pub fn now() -> i64 {
@@ -410,13 +414,17 @@ pub fn norm_tag(t: &str) -> String {
 }
 
 /// A user's search box text as an FTS5 query: every word must match, as a prefix.
-fn fts_query(q: &str) -> Option<String> {
-    let words: Vec<String> = q
-        .split(|c: char| !c.is_alphanumeric() && c != '-')
-        .filter(|w| !w.is_empty())
-        .map(|w| format!("\"{}\"*", w.replace('"', "")))
-        .collect();
-    if words.is_empty() { None } else { Some(words.join(" ")) }
+fn fts_words(q: &str) -> Vec<String> {
+    // A hyphen alone is no word.
+    q.split(|c: char| !c.is_alphanumeric() && c != '-').filter(|w| w.contains(|c: char| c != '-')).map(|w| format!("\"{w}\"*")).collect()
+}
+
+/// A paper that a search found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub id: i64,
+    /// Some of the words are only in the paper's own text, not in its record, reading or notes.
+    pub in_text: bool,
 }
 
 impl Db {
@@ -799,7 +807,7 @@ impl Db {
     pub fn delete(&self, id: i64) -> Result<()> {
         self.conn.execute("DELETE FROM papers WHERE id=?1", [id])?;
         self.conn.execute("DELETE FROM papers_fts WHERE rowid=?1", [id])?;
-        Ok(())
+        self.unindex_text(id)
     }
 
     pub fn paper(&self, id: i64) -> Result<Paper> {
@@ -843,21 +851,60 @@ impl Db {
         Ok(out)
     }
 
-    /// Ids of papers matching a full-text query, best first.
-    pub fn search(&self, q: &str, limit: usize) -> Result<Vec<i64>> {
-        self.ranked_matches(q, i64::try_from(limit).unwrap_or(i64::MAX))
+    /// The papers with every word of `q`, best first: those that have them all in their record,
+    /// reading, notes and highlights, then those where the paper's own text has some of them.
+    pub fn search(&self, q: &str) -> Result<Vec<Hit>> {
+        let words = fts_words(q);
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = |sql: &str, q: &str| -> Result<Vec<i64>> { Ok(self.conn.prepare_cached(sql)?.query_map([q], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?) };
+        let mut hits: Vec<Hit> = ids("SELECT rowid FROM papers_fts WHERE papers_fts MATCH ?1 ORDER BY bm25(papers_fts, 10.0, 4.0, 1.0, 6.0)", &words.join(" "))?.into_iter().map(|id| Hit { id, in_text: false }).collect();
+        // A word may be in the title and the next one only in the text.
+        let mut all: Option<HashSet<i64>> = None;
+        for w in &words {
+            let mut with: HashSet<i64> = ids("SELECT rowid FROM texts_fts WHERE texts_fts MATCH ?1", w)?.into_iter().collect();
+            with.extend(ids("SELECT rowid FROM papers_fts WHERE papers_fts MATCH ?1", w)?);
+            all = Some(match all {
+                Some(had) => had.intersection(&with).copied().collect(),
+                None => with,
+            });
+        }
+        let mut rest = all.unwrap_or_default();
+        for h in &hits {
+            rest.remove(&h.id);
+        }
+        if !rest.is_empty() {
+            let by_text = ids("SELECT rowid FROM texts_fts WHERE texts_fts MATCH ?1 ORDER BY rank", &words.join(" OR "))?;
+            hits.extend(by_text.into_iter().filter(|id| rest.contains(id)).map(|id| Hit { id, in_text: true }));
+        }
+        Ok(hits)
     }
 
-    /// The desktop filters and exports from the complete set of matching IDs.
-    pub fn search_all(&self, q: &str) -> Result<Vec<i64>> {
-        self.ranked_matches(q, -1)
+    /// Which version of its text each paper is indexed with.
+    pub(crate) fn texts_indexed(&self) -> Result<HashMap<i64, String>> {
+        Ok(self.conn.prepare("SELECT paper_id, stamp FROM texts_indexed")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
     }
 
-    fn ranked_matches(&self, q: &str, limit: i64) -> Result<Vec<i64>> {
-        let Some(q) = fts_query(q) else { return Ok(Vec::new()) };
-        let mut st = self.conn.prepare("SELECT rowid FROM papers_fts WHERE papers_fts MATCH ?1 ORDER BY bm25(papers_fts, 10.0, 4.0, 1.0, 6.0) LIMIT ?2")?;
-        let ids = st.query_map(params![q, limit], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        Ok(ids)
+    pub(crate) fn paper_keys(&self) -> Result<Vec<(i64, String)>> {
+        Ok(self.conn.prepare("SELECT id, key FROM papers")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn index_text(&self, id: i64, text: &str, stamp: &str) -> Result<()> {
+        self.transaction(|| {
+            self.unindex_text(id)?;
+            // Not if the paper was removed meanwhile.
+            if self.conn.execute("INSERT INTO texts_indexed (paper_id, stamp) SELECT id, ?2 FROM papers WHERE id = ?1", params![id, stamp])? > 0 {
+                self.conn.execute("INSERT INTO texts_fts (rowid, body) VALUES (?1, ?2)", params![id, text])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn unindex_text(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM texts_fts WHERE rowid = ?1", [id])?;
+        self.conn.execute("DELETE FROM texts_indexed WHERE paper_id = ?1", [id])?;
+        Ok(())
     }
 
     /// Rebuild one paper's full-text row.
@@ -1489,14 +1536,12 @@ mod tests {
     }
 
     #[test]
-    fn desktop_search_includes_matches_beyond_the_first_500() {
+    fn a_search_finds_every_match() {
         let db = Db::in_memory().unwrap();
         for i in 0..501 {
             db.insert(&paper(&format!("paper{i}"), "Expression")).unwrap();
         }
-        let all = db.search_all("expression").unwrap();
-        assert_eq!(all.len(), 501);
-        assert_eq!(db.search("expression", 10).unwrap(), all[..10]);
+        assert_eq!(db.search("expression").unwrap().len(), 501);
     }
 
     #[test]
@@ -1525,8 +1570,8 @@ mod tests {
         p.summary = Some(Summary { tldr: "Base editors raise yield in rice".into(), ..Summary::default() });
         let a = db.insert(&p).unwrap();
         let b = db.insert(&paper("doe2022wheat", "Wheat genomes")).unwrap();
-        assert_eq!(db.search("rice edit", 10).unwrap(), vec![a]);
-        assert!(db.search("banana", 10).unwrap().is_empty());
+        assert_eq!(db.search("rice edit").unwrap(), [Hit { id: a, in_text: false }]);
+        assert!(db.search("banana").unwrap().is_empty());
         db.set_links_from(b, &[Link { src: b, dst: a, relation: "builds-on".into(), note: "uses the same editor".into() }]).unwrap();
         let from_a = db.links_of(a).unwrap();
         assert_eq!(from_a.len(), 1);

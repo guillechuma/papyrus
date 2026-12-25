@@ -143,6 +143,8 @@ pub struct ImportReport {
     /// Followed topics and comparisons new to the library.
     pub topics: usize,
     pub comparisons: usize,
+    /// Questions asked of the library.
+    pub answers: usize,
     /// Records that could not be imported, with why.
     pub errors: Vec<String>,
 }
@@ -155,7 +157,7 @@ impl ImportReport {
         if !self.merged.is_empty() {
             s.push_str(&format!(", merged {} already here", n(self.merged.len())));
         }
-        for (n, one) in [(self.topics, "topic"), (self.comparisons, "comparison")] {
+        for (n, one) in [(self.topics, "topic"), (self.comparisons, "comparison"), (self.answers, "answer")] {
             if n > 0 {
                 s.push_str(&format!(", {n} {one}{}", if n == 1 { "" } else { "s" }));
             }
@@ -242,12 +244,14 @@ impl Library {
             let whole = Whole { collections: self.db.collections()?.into_iter().map(|c| c.name).collect(), topics };
             zip.start_file(WHOLE, deflated)?;
             zip.write_all(&serde_json::to_vec_pretty(&whole)?)?;
-            let dir = self.root.join("comparisons");
-            let files = if dir.is_dir() { std::fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()? } else { Vec::new() };
-            for path in files.iter().map(|f| f.path()).filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "md")) {
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-                zip.start_file(format!("comparisons/{name}"), deflated)?;
-                zip.write_all(&std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?)?;
+            for folder in ["comparisons", "answers"] {
+                let dir = self.root.join(folder);
+                let files = if dir.is_dir() { std::fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()? } else { Vec::new() };
+                for path in files.iter().map(|f| f.path()).filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "md")) {
+                    let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| !n.starts_with('.')) else { continue };
+                    zip.start_file(format!("{folder}/{name}"), deflated)?;
+                    zip.write_all(&std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?)?;
+                }
             }
         }
         zip.finish()?.flush()?;
@@ -433,15 +437,25 @@ impl Library {
         }
         for file in &files {
             // Only a plain file name: an export must not write anywhere else.
-            let Some(name) = file.strip_prefix("comparisons/").and_then(|n| n.strip_suffix(".md")) else { continue };
+            let Some((folder, name)) = file.split_once('/').and_then(|(f, n)| Some((f, n.strip_suffix(".md")?))) else { continue };
             if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', ':', '\0']) {
                 continue;
             }
-            let doc = rename_compared(&String::from_utf8_lossy(&read_entry(zip, file)?), keys);
-            let path = self.comparison_path(name, |have| have == doc)?;
+            let doc = |zip: &mut ZipArchive<R>| -> Result<String> { Ok(String::from_utf8_lossy(&read_entry(zip, file)?).into_owned()) };
+            let (path, doc, new) = match folder {
+                "comparisons" => {
+                    let doc = rename_compared(&doc(zip)?, keys);
+                    (self.comparison_path(name, |have| have == doc)?, doc, &mut report.comparisons)
+                }
+                "answers" => {
+                    let doc = rename_wikilinks(&doc(zip)?, keys);
+                    (self.answer_path(name, |have| have == doc)?, doc, &mut report.answers)
+                }
+                _ => continue,
+            };
             if !path.exists() {
                 std::fs::write(path, doc)?;
-                report.comparisons += 1;
+                *new += 1;
             }
         }
         Ok(())
@@ -854,6 +868,7 @@ mod tests {
         let feed = a.db.put_feed("rna splicing", &["arxiv".into()], Some(500)).unwrap();
         a.db.put_feed_item(&FeedItem { feed_id: feed, ident: "10.1/new".into(), title: "New".into(), dismissed: true, seen: true, ..FeedItem::default() }).unwrap();
         a.save_comparison(&a.db.papers().unwrap(), "", "See [[smith2020x]].").unwrap();
+        a.save_answer(None, crate::Turn { question: "Who?".into(), answer: "[[smith2020x]]".into() }).unwrap();
         let out = a.root.join("all.papyrus");
         a.export_archive(None, &out, true).unwrap();
 
@@ -862,7 +877,8 @@ mod tests {
         paper(&b, "smith2020x", "10.1/other", "Quite a different paper from that one", None);
         let r = b.import_archive(&out).unwrap();
         assert_eq!((r.topics, r.comparisons, r.errors.len()), (1, 1, 0), "{:?}", r.errors);
-        assert!(r.line().contains("1 topic, 1 comparison"), "{}", r.line());
+        assert!(r.line().contains("1 topic, 1 comparison, 1 answer"), "{}", r.line());
+        assert_eq!(b.answers()[0].turns[0].answer, "[[smith2020xb]]");
         assert!(b.db.collections().unwrap().iter().any(|c| c.name == "Still empty"));
         let f = b.db.feed_by_query("rna splicing").unwrap().unwrap();
         assert_eq!((f.sources.as_slice(), f.checked_at), (&["arxiv".to_string()][..], Some(500)));
@@ -873,7 +889,7 @@ mod tests {
         assert!(doc.contains("See [[smith2020xb]].") && head.contains("smith2020xb") && head.contains("jones2021y"), "{doc}");
         // Again: nothing twice.
         let r = b.import_archive(&out).unwrap();
-        assert_eq!((r.topics, r.comparisons, docs().len()), (0, 0, 1));
+        assert_eq!((r.topics, r.comparisons, r.answers, docs().len()), (0, 0, 0, 1));
 
         // Only the papers, or some of them: nothing of the library's own.
         for (ids, personal) in [(None, false), (Some(&[one][..]), true)] {

@@ -1,6 +1,6 @@
 //! The UI's read model. Indexes belong to one snapshot and are built only as needed.
 
-use papyrus_core::{Collection, Comparison, Config, Feed, FeedItem, Highlight, Library, LinkView, Paper, Summary, TagCount};
+use papyrus_core::{Collection, Comparison, Config, Conversation, Feed, FeedItem, Highlight, Library, LinkView, Paper, Summary, TagCount};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
@@ -42,6 +42,8 @@ pub struct Snapshot {
     pub feeds: Vec<Feed>,
     pub feed: FeedPage,
     pub comparisons: Vec<Comparison>,
+    /// Questions asked, with their answers.
+    pub answers: Vec<Conversation>,
     pub config: Config,
 }
 
@@ -92,6 +94,7 @@ impl Snapshot {
             feeds: lib.db.feeds()?,
             feed: query.load(lib)?,
             comparisons: lib.comparisons(),
+            answers: lib.answers(),
             config: lib.config.clone(),
         })
     }

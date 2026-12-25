@@ -207,6 +207,18 @@ static SCENES: &[(&str, fn(&mut App))] = &[
     }),
     ("reading-pdf", |s| { ready(s); s.tab = Tab::Pdf; s.reading = true; }),
     ("ask", |s| s.page = Page::Ask),
+    ("ask-chat", |s| {
+        let qa = |q: &str, a: Option<&str>| state::Qa { question: q.into(), answer: a.map(|a| Ok(a.into())) };
+        s.chat = Some(state::Chat {
+            generation: 1,
+            path: Some(s.root.join("answers/which-methods-handle-few-replicates.md")),
+            turns: vec![
+                qa("Which methods handle few replicates?", Some("**DESeq2** shares information across genes, so that a dispersion can be estimated from two or three replicates [[love2014moderated]].\n\n- It shrinks each gene's dispersion toward a fitted trend.\n- It shrinks fold changes of genes with few counts.")),
+                qa("How does it treat outliers?", None),
+            ],
+        });
+        s.page = Page::Ask;
+    }),
     ("tags", |s| s.page = Page::Tags),
     ("settings", |s| s.page = Page::Settings),
     ("needs-pdf", |s| {
@@ -219,7 +231,7 @@ static SCENES: &[(&str, fn(&mut App))] = &[
     }),
     ("search", |s| {
         s.search = rune::TextEdit::new("dispersion");
-        let ids = Library::open(&s.root).and_then(|l| l.db.search_all("dispersion")).unwrap_or_default();
+        let ids = Library::open(&s.root).and_then(|l| l.db.search("dispersion")).unwrap_or_default();
         s.set_hits(ids);
     }),
     ("drop", |s| s.drop_hover = true),

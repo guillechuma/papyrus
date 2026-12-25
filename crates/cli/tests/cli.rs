@@ -169,7 +169,20 @@ fn a_library_of_its_own() {
     organize(&d, &key);
     let answer = d.ok(&["ask", "which", "is", "fastest?"]);
     assert!(answer["answer"].as_str().unwrap().contains("BWA-MEM"));
+    // Answers are kept, and gone on with.
+    d.ok(&["ask", "and", "why?", "--follow-up", "1"]);
+    let kept = d.ok(&["answers"]);
+    let asked: Vec<&str> = kept[0]["turns"].as_array().unwrap().iter().map(|t| t["question"].as_str().unwrap()).collect();
+    assert_eq!((kept.as_array().unwrap().len(), asked), (1, vec!["which is fastest?", "and why?"]));
+    assert_eq!(kept[0]["file"], answer["file"]);
+    d.ok(&["answers", "delete", "1", "--yes"]);
+    assert_eq!(d.ok(&["answers"]), json!([]));
+    // Words of the text alone find the paper too.
+    std::fs::write(d.dir.join(format!("lib/text/{key}.md")), "Samples went to Lethbridge.").unwrap();
+    let hit = d.ok(&["search", "lethbridge"]);
+    assert_eq!((&hit[0]["key"], &hit[0]["in_full_text"]), (&json!(key), &json!(true)));
     d.ok(&["remove", &key, "--yes"]);
+    assert_eq!(d.ok(&["search", "lethbridge"]), json!([]));
     assert_eq!(d.ok(&["list"]), json!([]));
 }
 

@@ -7,7 +7,7 @@ mod out;
 mod view;
 
 use anyhow::{Result, anyhow, bail};
-use args::{Cli, Cmd, CollectionCmd, ComparisonCmd, FeedCmd, HighlightCmd, QueueCmd, TagCmd};
+use args::{AnswerCmd, Cli, Cmd, CollectionCmd, ComparisonCmd, FeedCmd, HighlightCmd, QueueCmd, TagCmd};
 use clap::Parser;
 use out::{DONE, FAILED, TYPED_WRONG, fail, not_found, say, say_json};
 use papyrus_core::db::norm_tag;
@@ -101,7 +101,14 @@ fn run(cli: Cli) -> Result<u8> {
             };
             edit::queue(&c, op)?;
         }
-        Cmd::Ask { question } => edit::ask(&c, &question.join(" "))?,
+        Cmd::Ask { question, follow_up } => edit::ask(&c, &question.join(" "), follow_up)?,
+        Cmd::Answers { cmd: None } => view::answers(&c)?,
+        Cmd::Answers { cmd: Some(AnswerCmd::Show { number }) } => view::show_answer(&c, number)?,
+        Cmd::Answers { cmd: Some(AnswerCmd::Delete { number, yes }) } => {
+            let x = view::answer(&c, number)?;
+            edit::sure(yes, &format!("the answer to “{}”", x.title()))?;
+            edit::delete_answer(&c, &x)?;
+        }
         Cmd::Compare { keys, focus, words } => edit::compare(&c, &keys, &focus.unwrap_or_else(|| words.join(" ")))?,
         Cmd::Comparisons { cmd: None } => view::comparisons(&c)?,
         Cmd::Comparisons { cmd: Some(ComparisonCmd::Show { number }) } => view::show_comparison(&c, number)?,
