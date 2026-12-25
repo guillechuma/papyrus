@@ -35,6 +35,8 @@ pub enum ProseFont {
 #[serde(default)]
 pub struct Config {
     pub prose_font: ProseFont,
+    /// Show PDF pages light on dark while the app is dark.
+    pub dark_pages: bool,
     /// The library folder; empty means ~/Papyrus.
     pub library: String,
     /// What reads papers and answers questions: `claude` (Claude Code, also when empty) or `pi`.
@@ -131,6 +133,7 @@ impl Default for Config {
             home_base: String::new(),
             keep_files: String::new(),
             prose_font: ProseFont::default(),
+            dark_pages: false,
         }
     }
 }

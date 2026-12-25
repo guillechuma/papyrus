@@ -176,6 +176,7 @@ fn glyph(act: &Act) -> &'static str {
         Act::NextReadState => g::BOOKMARK,
         Act::Note => g::PENCIL,
         Act::OpenPdf => g::EXTERNAL,
+        Act::DarkPages => g::MOON,
         Act::CopyLink => g::LINK,
         Act::CopyBibtex => g::COPY,
         Act::More => g::ELLIPSIS,

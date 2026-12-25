@@ -61,6 +61,10 @@ fn doi_at(s: &str) -> Option<String> {
         i += 1;
     }
     let mut doi = &s[..i];
+    // A Markdown link's words end here, and its address begins.
+    if let Some((words, _)) = doi.split_once("](") {
+        doi = words;
+    }
     // Trailing punctuation belongs to the sentence, not the DOI.
     while doi.len() > start_suffix && doi.ends_with(['.', ',', ';', ')', ']', '\'']) {
         // Keep a closing parenthesis that closes one opened inside the DOI.
@@ -1059,6 +1063,7 @@ mod tests {
         assert_eq!(find_doi("https://doi.org/10.1038/s41586-020-2649-2").as_deref(), Some("10.1038/s41586-020-2649-2"));
         assert_eq!(find_doi("see doi:10.1101/2023.01.02.522470.").as_deref(), Some("10.1101/2023.01.02.522470"));
         assert_eq!(find_doi("v10.2 then 10.1016/S0140-6736(20)30183-5, next").as_deref(), Some("10.1016/S0140-6736(20)30183-5"));
+        assert_eq!(find_doi("[https://doi.org/10.1038/s41467-026-81255-4](https://doi.org/10.1038/s41467-026-81255-4)").as_deref(), Some("10.1038/s41467-026-81255-4"));
         assert_eq!(find_doi("no doi here"), None);
     }
 

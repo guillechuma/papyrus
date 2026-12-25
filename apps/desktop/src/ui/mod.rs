@@ -181,6 +181,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let compact = crate::phone::compact(window);
     s.compact.set(compact);
     s.width.set(window.0);
+    // The PDF's pages follow at the next poll, which has to come.
+    if s.dark.replace(cx.system_dark()) != cx.system_dark()
+        && let Some(wake) = &s.wake
+    {
+        wake();
+    }
     let k = theme::kit(cx.system_dark(), compact || cx.touch_controls()).with_fill_fields(compact);
     let mut layer: Vec<El> = Vec::new();
     let mut root = if phone::needs_home(s) {

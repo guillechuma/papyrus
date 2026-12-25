@@ -713,6 +713,24 @@ mod tests {
     }
 
     #[test]
+    fn pages_are_dark_only_while_the_app_is_and_the_setting_is_on() {
+        use reader_rune_view::reader_core::PageTheme;
+        let mut w = Window::new((1200.0, 800.0));
+        w.rt.update(|s, _| s.page = crate::state::Page::Settings);
+        w.wait(0.3);
+        w.press("set-dark-pages");
+        w.wait(0.3);
+        assert!(w.cmds.try_iter().any(|cmd| matches!(cmd, Cmd::SaveConfig(c) if c.dark_pages)));
+        assert_eq!(w.rt.state.pdf.page_theme(), PageTheme::Original);
+        w.rt.set_system_dark(true);
+        w.wait(0.3);
+        assert_eq!(w.rt.state.pdf.page_theme(), PageTheme::Night);
+        w.rt.update(|s, _| s.toggle_dark_pages());
+        w.wait(0.3);
+        assert_eq!(w.rt.state.pdf.page_theme(), PageTheme::Original);
+    }
+
+    #[test]
     fn prose_picker_previews_and_saves_each_choice_locally() {
         use papyrus_core::ProseFont;
         let mut w = Window::new((1200.0, 800.0));

@@ -25,6 +25,7 @@ pub enum Act {
     Collection,
     Note,
     OpenPdf,
+    DarkPages,
     CopyLink,
     CopyBibtex,
     More,
@@ -94,6 +95,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("c", "Add to a collection"),
             ("n", "Write a note"),
             ("o", "Open the PDF in another app"),
+            ("d", "Dark or original PDF pages (PDF tab, while the app is dark)"),
             ("z", "Enlarge the figures; ← → step, ⌘+ ⌘− zoom (Figures tab)"),
             ("y", "Copy the note link [[key]]"),
             ("⇧Y", "Copy BibTeX"),
@@ -133,6 +135,7 @@ fn keys_for(act: &Act) -> &'static str {
         Act::Collection => "c",
         Act::Note => "n",
         Act::OpenPdf => "o",
+        Act::DarkPages => "d",
         Act::CopyLink => "y",
         Act::CopyBibtex => "⇧Y",
         Act::More => ".",
@@ -198,6 +201,9 @@ fn commands(s: &App, searching: bool) -> Vec<Item> {
         v.push(item("Write a note", here, Act::Note));
         if p.pdf.is_some() {
             v.push(item("Open the PDF in another app", here, Act::OpenPdf));
+            if s.dark.get() {
+                v.push(item(if s.snap.config.dark_pages { "Original PDF pages" } else { "Dark PDF pages" }, "PDF", Act::DarkPages));
+            }
         }
         v.push(item("Copy the note link", here, Act::CopyLink));
         v.push(item("Copy BibTeX", here, Act::CopyBibtex));
@@ -412,6 +418,7 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
             s.show_tab(Tab::Notes);
             tx.focus("notes-editor", true);
         }
+        Act::DarkPages => s.toggle_dark_pages(),
         Act::OpenPdf => {
             if let Some(path) = s.selected_paper().and_then(|p| p.pdf.as_ref()).map(|rel| s.root.join(rel)) {
                 let _ = tx.open_path(&path);
@@ -681,6 +688,7 @@ fn library_key(s: &mut App, ev: &KeyEvent, text: &str, tx: &mut Tx) -> bool {
                 tx.focus("highlight-note", false);
             }
         }
+        (_, "d") if pdf && s.dark.get() => run(s, Act::DarkPages, tx),
         (_, "s") if !pdf => run(s, Act::Star, tx),
         (_, "r") => run(s, Act::NextReadState, tx),
         (_, "t") => run(s, Act::Tag, tx),
@@ -768,7 +776,7 @@ mod tests {
     #[test]
     fn every_action_key_is_in_the_sheet() {
         let sheet: Vec<&str> = SHORTCUTS.iter().flat_map(|(_, keys)| keys.iter().map(|(k, _)| *k)).collect();
-        for act in [Act::Star, Act::NextReadState, Act::Tag, Act::Collection, Act::Note, Act::OpenPdf, Act::CopyLink, Act::CopyBibtex, Act::More, Act::Help, Act::Filter(Filter::Starred), Act::Page(Page::Feed)] {
+        for act in [Act::Star, Act::NextReadState, Act::Tag, Act::Collection, Act::Note, Act::OpenPdf, Act::DarkPages, Act::CopyLink, Act::CopyBibtex, Act::More, Act::Help, Act::Filter(Filter::Starred), Act::Page(Page::Feed)] {
             let k = keys_for(&act);
             assert!(sheet.iter().any(|s| s.split(" or ").any(|part| part == k) || *s == k), "{k} for {act:?} is not in the sheet");
         }

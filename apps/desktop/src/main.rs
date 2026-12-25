@@ -45,6 +45,7 @@ fn setup(s: &mut App, waker: Waker) {
     if !headless() {
         alerts::setup(s, waker.clone());
     }
+    s.wake = Some(waker.clone());
     s.pdf.set_fit(reader_rune_view::Fit::Width);
     s.pdf.setup(waker.clone());
     s.math.set_waker(waker.clone());
@@ -62,8 +63,10 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     s.keep_place(tx);
     s.keep_tab_scroll(tx);
     let changed = changed | s.keep_screens(tx);
+    let changed = changed | s.keep_page_theme();
     let changed = changed | s.pdf_touch.poll(&mut s.pdf, now, tx);
-    s.pdf.poll(tx) | s.math.changed() | s.zoom.poll(now, tx) | changed
+    let changed = changed | s.pdf.poll(tx) | s.pdf_tiles_changed();
+    s.math.changed() | s.zoom.poll(now, tx) | changed
 }
 
 /// Select the summarized paper with the most links (for scenes).

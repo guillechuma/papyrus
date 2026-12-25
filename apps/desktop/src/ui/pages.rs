@@ -244,7 +244,7 @@ pub fn tags(s: &App, k: &Kit) -> El {
 /// Settings, in groups. Picks are saved at once and typed ones on leaving the field, but for the
 /// library folder and the home base, which have a button.
 pub fn settings(s: &App, k: &Kit) -> El {
-    let mut body = col().w_full().gap(crate::theme::SECTION_GAP).child(fonts_group(s, k)).child(reading_group(s, k)).child(home_base_group(s, k)).child(adding_group(s, k));
+    let mut body = col().w_full().gap(crate::theme::SECTION_GAP).child(fonts_group(s, k)).child(pdf_group(s, k)).child(reading_group(s, k)).child(home_base_group(s, k)).child(adding_group(s, k));
     if !crate::phone::MOBILE {
         body = body.child(library_group(s, k));
     }
@@ -270,6 +270,11 @@ fn fonts_group(s: &App, k: &Kit) -> El {
         .font(s.prose(k)).color(k.c.text_base).wrap().key("prose-sample");
     let input = col().w_full().gap(12.0).child(picker).child(sample);
     group("Fonts", vec![field("Prose", "Applies to readings, answers and notes on this device. Titles and controls stay in Open Mono.", input, k)], k)
+}
+
+fn pdf_group(s: &App, k: &Kit) -> El {
+    let dark = rune_kit::Checkbox::new(s.snap.config.dark_pages).label("Dark pages while the app is dark").on_toggle(|s: &mut App| s.toggle_dark_pages()).build(k).key("set-dark-pages");
+    group("PDF", vec![hinted(dark, "Light text on dark paper, with photos as they are. The PDF itself isn't changed. On this device.", k)], k)
 }
 
 /// Settings that belong together, under their name.

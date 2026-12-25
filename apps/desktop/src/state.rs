@@ -3,6 +3,7 @@
 use crate::worker::{Cmd, Ev, Snapshot, Worker};
 use papyrus_core::{Paper, ReadState, Reference, Status, SummaryVersion};
 use reader_rune_view::PdfView;
+use reader_rune_view::reader_core::PageTheme;
 use rune::{TextEdit, Tx};
 use rune_kit::shell::PaneState;
 use std::collections::{HashMap, HashSet};
@@ -208,6 +209,12 @@ pub struct App {
     pub nav: rune_kit::NavigationStackState<crate::phone::Screen>,
     /// Whether the window shows one screen at a time; the view says, from its size.
     pub compact: std::cell::Cell<bool>,
+    /// How many of the PDF's tiles were ready at the last poll, and how many of them only in draft.
+    pub pdf_tiles: (usize, usize),
+    /// Has the window poll again.
+    pub wake: Option<rune::Waker>,
+    /// Whether the app is showing dark, as of the last frame.
+    pub dark: std::cell::Cell<bool>,
     /// The first screen of a phone with no home base, for snapshots of it.
     pub show_connect: bool,
     /// "Go to anything" (⌘P): its query and the highlighted row.
@@ -363,6 +370,9 @@ impl App {
             back_to: None,
             nav: crate::phone::first_screens(),
             compact: Default::default(),
+            pdf_tiles: (0, 0),
+            wake: None,
+            dark: std::cell::Cell::new(false),
             show_connect: false,
             palette_open: false,
             palette_query: TextEdit::new(""),
@@ -1327,6 +1337,32 @@ impl App {
             }
             None => self.pdf = PdfView::new(),
         }
+    }
+
+    /// Show the PDF's pages dark, or as printed. Only while the app is dark: on a light desk they
+    /// are always as printed.
+    pub fn toggle_dark_pages(&mut self) {
+        self.snap.config.dark_pages = !self.snap.config.dark_pages;
+        self.send(Cmd::SaveConfig(self.snap.config.clone()));
+    }
+
+    /// Whether tiles came in or went since the last poll. The viewer's own poll doesn't tell of
+    /// those it took in between two polls (on a layout, or a change of page theme), and the page
+    /// would stay blank until something else redraws the window.
+    pub fn pdf_tiles_changed(&mut self) -> bool {
+        let tiles = self.pdf.tiles();
+        let now = (tiles.len(), tiles.values().filter(|t| t.provisional).count());
+        std::mem::replace(&mut self.pdf_tiles, now) != now
+    }
+
+    /// Keep the pages in step with the setting and the system's appearance.
+    pub fn keep_page_theme(&mut self) -> bool {
+        let theme = PageTheme::from_dark(self.dark.get() && self.snap.config.dark_pages);
+        let changed = self.pdf.page_theme() != theme;
+        if changed {
+            self.pdf.set_page_theme(theme);
+        }
+        changed
     }
 
     /// Have a paper's PDF and figures here, from the home base if need be.

@@ -308,6 +308,10 @@ pub fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
                 .key("reading-btn"),
         );
     }
+    // Elsewhere it is in the bar over the PDF.
+    if s.compact.get() && k.dark && s.tab == Tab::Pdf && p.pdf.is_some() {
+        r = r.child(dark_pages_button(s, k));
+    }
     let pdf = p.pdf.as_ref().map(|rel| s.root.join(rel));
     if MOBILE && pdf.is_some() {
         r = r.child(gbtn(g::SHARE, "Share the PDF", k).on_press(move |s: &mut App, tx: &mut Tx| s.share_pdf(id, tx)).key("share-pdf"));
@@ -1169,11 +1173,24 @@ fn bar(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     bar = if has_tabs(s, p) { bar.child(tabs(s, k, layer)) } else { bar.child(el_spacer()) };
     if s.tab == Tab::Pdf && p.pdf.is_some() {
+        bar = bar.children(k.dark.then(|| dark_pages_button(s, k)));
         // Lit once a passage is selected.
         let picked = s.pdf.selected_text().is_some_and(|t| !t.trim().is_empty());
         bar = bar.child(gbtn(g::BRUSH, "Highlight the selected passage (H)", k).fill(if picked { crate::theme::selected(k) } else { rune::Color::TRANSPARENT }).on_press(highlight).key("highlight-btn"));
     }
     bar.child(actions(s, p, k, layer))
+}
+
+/// Lit while the PDF's pages are dark. Only there while the app is.
+fn dark_pages_button(s: &App, k: &Kit) -> El {
+    let on = s.snap.config.dark_pages;
+    let help = match (on, crate::phone::MOBILE) {
+        (true, true) => "Original pages",
+        (false, true) => "Dark pages",
+        (true, false) => "Original pages (D)",
+        (false, false) => "Dark pages (D)",
+    };
+    gbtn(g::MOON, help, k).fill(if on { crate::theme::selected(k) } else { rune::Color::TRANSPARENT }).on_press(|s: &mut App| s.toggle_dark_pages()).key("dark-pages")
 }
 
 /// On a phone, whose actions are in the bar above.

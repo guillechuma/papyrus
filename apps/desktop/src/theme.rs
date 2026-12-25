@@ -144,6 +144,7 @@ pub mod g {
     pub const CHECK_CIRCLE: &str = "\u{f058}";
     pub const RSS: &str = "\u{f09e}";
     pub const COLUMNS: &str = "\u{f0db}";
+    pub const MOON: &str = "\u{f186}";
     pub const BRUSH: &str = "\u{f1fc}";
     pub const HISTORY: &str = "\u{f1da}";
     pub const SQUARE_O: &str = "\u{f096}";
