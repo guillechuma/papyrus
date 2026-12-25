@@ -1,7 +1,7 @@
 //! The selected paper: header, tags and collections, then the agent's reading in tabs.
 
 use crate::state::{App, Filter, Tab};
-use crate::theme::{GLYPH, GLYPH_LARGE, GLYPH_SMALL, glyph, ago, chip, g, gbtn, icon, marker, read_glyph, status_look};
+use crate::theme::{Control, action_chip, GLYPH, GLYPH_LARGE, GLYPH_SMALL, glyph, ago, chip, g, gbtn, icon, marker, read_glyph, status_look};
 use crate::ui::list::el_spacer;
 use crate::ui::reading::{markdown, overview, page_links};
 use crate::undo::Undoable;
@@ -35,34 +35,26 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
             .items_center()
             .child(text(g::FOLDER).font(glyph(GLYPH_SMALL, k)).color(c.icon_muted))
             .child(text(name.clone()).font(k.ty.small_medium).color(c.text_base))
-            .role("link")
             .help("Show this collection")
             .key(format!("colchip-{name}"));
         if let Some(cid) = cid {
-            e = e.on_press(move |s: &mut App| s.set_filter(Filter::Collection(cid)));
+            e = e.role("link").keyboard(k).min_h(24.0).touch_target(k).label(name.clone()).on_press(move |s: &mut App| s.set_filter(Filter::Collection(cid)));
         }
         r = r.child(e);
     }
     for t in p.tags.iter().take(shown) {
         let tag = t.clone();
         let mut e = row().gap(4.0).items_center().child(
-            text(format!("#{t}"))
-                .font(k.ty.small)
-                .color(c.text_muted)
-                .role("link")
+            row().min_h(24.0).touch_target(k).items_center()
+                .child(text(format!("#{t}")).font(k.ty.small).color(c.text_muted))
+                .role("link").keyboard(k).label(format!("#{t}"))
                 .help("Show papers with this tag")
                 .on_press(move |s: &mut App| s.set_filter(Filter::Tag(tag.clone()))),
         );
         if editing {
             let tag2 = t.clone();
             e = e.child(
-                text(g::TIMES)
-                    .font(glyph(GLYPH_SMALL, k))
-                    .color(c.text_faint)
-                    .px(4.0)
-                    .help("Remove tag")
-                    .role("button")
-                    .label(format!("Remove {t}"))
+                gbtn(g::TIMES, &format!("Remove tag {t}"), k)
                     .on_press(move |s: &mut App| s.send(Cmd::RemoveTag(id, tag2.clone()))),
             );
         }
@@ -70,11 +62,11 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
     }
     if folded {
         let rest = p.tags[shown..].iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ");
-        r = r.child(text(format!("+{}", p.tags.len() - shown)).font(k.ty.small_medium).color(c.text_faint).px(6.0).radius(k.radius.sm).hover_fill(c.layer_01).role("button").help(rest).on_press(|s: &mut App| s.tags_all = true).key("tags-more"));
+        r = r.child(row().min_h(24.0).touch_target(k).center().keyboard(k).child(text(format!("+{}", p.tags.len() - shown)).font(k.ty.small_medium).color(c.text_faint)).px(6.0).radius(k.radius.sm).hover_fill(c.layer_01).role("button").label(format!("+{} more tags", p.tags.len() - shown)).help(rest).on_press(|s: &mut App| s.tags_all = true).key("tags-more"));
     }
     if s.tag_adding {
         r = r.child(
-            TextInput::new(&s.tag_edit)
+            TextInput::new(&s.tag_edit).label("New tag")
                 .placeholder("new tag, then Return")
                 .on_edit(|s: &mut App| &mut s.tag_edit)
                 .on_submit(move |s: &mut App, tx: &mut Tx| {
@@ -93,14 +85,14 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
     }
     if editing {
         if !s.tag_adding {
-            r = r.child(link_btn(&format!("{} Tag", g::PLUS), k).on_press(|s: &mut App, tx: &mut Tx| {
+            r = r.child(link_btn("Add tag", k).on_press(|s: &mut App, tx: &mut Tx| {
                 s.tag_adding = true;
                 s.tag_edit = TextEdit::new("");
                 tx.focus("tag-input", false);
             }).key("add-tag"));
         }
         if !s.collection_menu {
-            r = r.child(link_btn(&format!("{} Collection", g::PLUS), k).on_press(|s: &mut App| {
+            r = r.child(link_btn("Add collection", k).on_press(|s: &mut App| {
                 s.collection_menu = true;
                 s.collection_edit = TextEdit::new("");
             }).key("edit-collections"));
@@ -111,14 +103,14 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
             s.collection_menu = false;
         }).key("filing-done"));
     } else {
-        let label = if !p.tags.is_empty() || !p.collections.is_empty() {
-            format!("{} Edit", g::PENCIL)
+        let (label, name) = if !p.tags.is_empty() || !p.collections.is_empty() {
+            ("Edit", "Edit tags and collections")
         } else if s.compact.get() {
-            format!("{} Tags", g::PLUS)
+            ("Tags", "Tags and collections")
         } else {
-            format!("{} Add tags or a collection", g::PLUS)
+            ("Add tags or a collection", "Add tags or a collection")
         };
-        r = r.child(link_btn(&label, k).label("Edit tags and collections").on_press(|s: &mut App| s.tags_editing = true).key("edit-filing"));
+        r = r.child(link_btn(label, k).label(name).on_press(|s: &mut App| s.tags_editing = true).key("edit-filing"));
     }
     r
 }
@@ -126,13 +118,14 @@ fn filing_row(s: &App, p: &Paper, k: &Kit) -> El {
 /// A small text button in the muted ink.
 fn link_btn(label: &str, k: &Kit) -> El {
     row()
-        .h(if k.touch_controls() { 40.0 } else { 22.0 })
+        .min_h(24.0)
+        .touch_target(k)
         .px(6.0)
         .radius(k.radius.sm)
-        .items_center()
+        .center()
         .hover_fill(k.c.hover)
         .role("button")
-        .focusable(true)
+        .keyboard(k)
         .label(label.to_owned())
         .child(text(label.to_owned()).font(k.ty.small).color(k.c.text_muted))
 }
@@ -147,10 +140,10 @@ fn collections_picker(s: &App, p: &Paper, k: &Kit) -> El {
         let inside = p.collections.contains(&col_.name);
         let cid = col_.id;
         r = r.child(
-            chip(&format!("{} {}", if inside { g::CHECK } else { g::PLUS }, col_.name), if inside { c.text_base } else { c.text_muted }, if inside { c.layer_03 } else { rune::Color::TRANSPARENT }, k)
+            action_chip(if inside { g::CHECK } else { g::PLUS }, &col_.name, if inside { c.text_base } else { c.text_muted }, if inside { c.layer_03 } else { rune::Color::TRANSPARENT }, k)
                 .border(1.0, if inside { rune::Color::TRANSPARENT } else { c.border_weak })
                 .hover_fill(c.layer_03)
-                .role("checkbox")
+                .role("checkbox").keyboard(k)
                 .checked(inside)
                 .label(col_.name.clone())
                 .on_press(move |s: &mut App| s.send(Cmd::SetInCollection(id, cid, !inside)))
@@ -158,7 +151,7 @@ fn collections_picker(s: &App, p: &Paper, k: &Kit) -> El {
         );
     }
     r.child(
-        TextInput::new(&s.collection_edit)
+        TextInput::new(&s.collection_edit).label("New collection name")
             .placeholder("New collection")
             .on_edit(|s: &mut App| &mut s.collection_edit)
             .on_submit(move |s: &mut App, _: &mut Tx| {
@@ -178,11 +171,13 @@ fn collections_picker(s: &App, p: &Paper, k: &Kit) -> El {
 fn reading_control(p: &Paper, k: &Kit) -> El {
     let c = &k.c;
     let id = p.id;
-    let mut r = row().gap(0.0).items_center().radius(k.radius.md).border(1.0, c.border_weak).clip_soft(k.radius.md).key("reading");
+    let mut r = row().gap(0.0).items_center().radius(k.radius.md).border(1.0, c.border_weak).clip_soft(k.radius.md).key("reading")
+        .role("radiogroup").label("Reading status").focus_group().no_focus_follows()
+        .focus_group_axis(rune::FocusGroupAxis::Horizontal);
     for (i, st) in ReadState::MARKED.into_iter().enumerate() {
         let on = p.read_state == st;
         let mut seg = row()
-            .h(if k.touch_controls() { 40.0 } else { 28.0 })
+            .h(if k.touch_controls() { 44.0 } else { 28.0 })
             .px(if k.touch_controls() { 13.0 } else { 10.0 })
             .gap(6.0)
             .items_center()
@@ -190,7 +185,8 @@ fn reading_control(p: &Paper, k: &Kit) -> El {
             .hover_fill(if on { c.layer_03 } else { c.hover })
             .role("radio")
             .checked(on)
-            .focusable(true)
+            .keyboard(k)
+            .focus_selected(on)
             .label(st.label())
             .help(if on { "Click again to clear" } else { "Mark it" })
             .on_press(move |s: &mut App| s.send(Cmd::SetReadState(id, if on { ReadState::None } else { st })))
@@ -722,7 +718,9 @@ fn tabs(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .border_sides([0.0, 0.0, 2.0, 0.0], if on { k.c.text_accent } else { rune::Color::TRANSPARENT })
             .child(text(label.to_owned()).font(k.ty.ui_medium).color(if on { k.c.text_strong } else { k.c.text_muted }))
     };
-    let mut r = row().key("tabs").min_w(0.0).grow(1.0).items_center().role("tablist");
+    let mut r = row().key("tabs").min_w(0.0).grow(1.0).items_center()
+        .role("tablist").label("Paper sections").focus_group().no_focus_follows()
+        .focus_group_axis(rune::FocusGroupAxis::Horizontal);
     if s.compact.get() {
         r = r.justify_between().px(6.0);
     }
@@ -730,14 +728,14 @@ fn tabs(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         let i = tab.index();
         let label = Tab::LABELS[i];
         let on = tab == s.tab;
-        r = r.child(cell(label, on).role("tab").focusable(true).checked(on).label(label)
+        r = r.child(cell(label, on).role("tab").keyboard(k).focus_selected(on).a11y_selected(on).label(label)
             .on_press(move |s: &mut App| s.show_tab(tab)).key(format!("tab-{i}")));
     }
     if condensed {
         // Name the active secondary section so readers know where they are.
         let active = !PRIMARY.contains(&s.tab);
         let label = if active { Tab::LABELS[s.tab.index()] } else { "More" };
-        let trigger = cell(&format!("{label} ▾"), active).key("sections-btn");
+        let trigger = cell(&format!("{label} ▾"), active).focus_selected(active).key("sections-btn");
         let mut menu = rune_kit::Menu::new("sections")
             .label("More paper sections")
             .trigger(trigger)
@@ -768,7 +766,7 @@ fn connections(s: &App, p: &Paper, k: &Kit) -> El {
         let key = l.other_key.clone();
         out = out.child(
             crate::theme::card(col(), k).hover_fill(c.layer_02)
-                .role("link")
+                .role("link").keyboard(k).touch_target(k)
                 .label(l.other_title.clone())
                 .on_press(move |s: &mut App| s.open_key(&key))
                 .child(
@@ -805,7 +803,7 @@ fn connections(s: &App, p: &Paper, k: &Kit) -> El {
                     .radius(k.radius.md)
                     .hover_fill(c.layer_01)
                     .items_center()
-                    .role("link")
+                    .role("link").keyboard(k).touch_target(k).label(o.display_title().to_owned())
                     .on_press(move |s: &mut App| s.open_key(&key))
                     .child(text(o.display_title().to_owned()).font(k.ty.ui).color(c.text_base).truncate().shrink().grow(1.0))
                     .child(text(format!("{n} tags")).font(k.ty.small).color(c.text_faint))
@@ -829,7 +827,7 @@ fn paper_link(s: &App, id: i64, k: &Kit) -> Option<El> {
             .radius(k.radius.md)
             .hover_fill(k.c.layer_01)
             .items_center()
-            .role("link")
+            .role("link").keyboard(k).touch_target(k).label(o.display_title().to_owned())
             .on_press(move |s: &mut App| s.open_key(&key))
             .child(text(o.display_title().to_owned()).font(k.ty.ui).color(k.c.text_base).truncate().shrink().grow(1.0))
             .child(text(meta).font(k.ty.small).color(k.c.text_faint))
@@ -897,7 +895,7 @@ fn references(s: &App, p: &Paper, k: &Kit) -> El {
                 );
                 if let Some(other) = r.in_library.and_then(|o| s.paper(o)) {
                     let key = other.key.clone();
-                    line = line.child(chip(&format!("{} in library", g::CHECK), c.text_accent, c.layer_02, k).hover_fill(c.layer_03).role("link").on_press(move |s: &mut App| s.open_key(&key)));
+                    line = line.child(action_chip(g::CHECK, "In library", c.text_accent, c.layer_02, k).hover_fill(c.layer_03).role("link").keyboard(k).on_press(move |s: &mut App| s.open_key(&key)));
                 } else if let Some(doi) = r.doi.clone() {
                     let d2 = doi.clone();
                     line = line
@@ -954,7 +952,7 @@ fn highlights(s: &App, p: &Paper, k: &Kit) -> El {
                     .gap(6.0)
                     .items_center()
                     .child(
-                        TextInput::new(edit)
+                        TextInput::new(edit).label("Edit highlight comment")
                             .placeholder("Your comment")
                             .text_style(s.excerpt(k))
                             .on_edit(|s: &mut App| &mut s.editing_highlight.as_mut().expect("editing").1)
@@ -984,7 +982,7 @@ fn highlights(s: &App, p: &Paper, k: &Kit) -> El {
                 .w_full()
                 .gap(12.0)
                 .items_center()
-                .child(text(format!("Page {}", h.page + 1)).font(k.ty.small_medium).color(c.text_accent).role("link").help("Show it in the PDF").on_press(move |s: &mut App| s.show_highlight(page, &quote)))
+                .child(text(format!("Page {}", h.page + 1)).font(k.ty.small_medium).color(c.text_accent).role("link").keyboard(k).min_h(24.0).touch_target(k).help("Show it in the PDF").on_press(move |s: &mut App| s.show_highlight(page, &quote)))
                 .child(text(ago(h.created_at)).font(k.ty.small).color(c.text_faint))
                 .child(el_spacer())
                 .child(gbtn(g::PENCIL, "Edit the comment", k).on_press(move |s: &mut App, tx: &mut Tx| {
@@ -1023,7 +1021,7 @@ fn figures_tab(s: &App, p: &Paper, k: &Kit) -> El {
             .gap(10.0)
             .items_center()
             .child(text(f.figure.label.clone()).font(k.ty.ui_medium).color(c.text_strong))
-            .child(text(format!("p. {page}")).font(k.ty.small).color(c.text_accent).role("link").help("Open the PDF at this page").on_press(move |s: &mut App| s.show_page(page.saturating_sub(1))))
+            .child(text(format!("p. {page}")).font(k.ty.small).color(c.text_accent).role("link").keyboard(k).min_h(24.0).touch_target(k).help("Open the PDF at this page").on_press(move |s: &mut App| s.show_page(page.saturating_sub(1))))
             .child(el_spacer())
             .child(gbtn(g::ZOOM_IN, "Enlarge it (z)", k).on_press(move |s: &mut App| s.open_figure(i)))
             .children((!MOBILE).then(|| {
@@ -1079,6 +1077,7 @@ fn notes_tab(s: &App, k: &Kit) -> El {
         .child(text("Edit here. Papyrus regenerates the Markdown file and keeps external edits in notes/recovered/.").font(k.ty.small).color(k.c.text_muted).wrap())
         .child(
             TextArea::new(&s.notes)
+                .label("My notes")
                 .placeholder("Thoughts, how it relates to your work, things to try…")
                 .return_inserts_newline(true)
                 .auto_grow(10, 40)
@@ -1166,7 +1165,7 @@ fn bar(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut bar = row().w_full().h(if k.touch_controls() { 44.0 } else { BAR_HEIGHT }).pl(if s.paper_alone() { 8.0 } else { 24.0 }).pr(if tight { 8.0 } else { 16.0 }).gap(if tight { 2.0 } else { 8.0 }).items_center().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
     if s.paper_alone() && !s.reading {
         bar = bar.child(gbtn(g::LEFT, "Back to library (Esc)", k)
-            .on_press(|s: &mut App| s.leave_screen(crate::phone::Screen::Paper)).key("back-to-list"));
+            .on_press(App::back_from_paper).key("back-to-list"));
     }
     bar = if has_tabs(s, p) { bar.child(tabs(s, k, layer)) } else { bar.child(el_spacer()) };
     if s.tab == Tab::Pdf && p.pdf.is_some() {
@@ -1216,7 +1215,7 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                             .gap(6.0)
                             .items_center()
                             .child(
-                                TextInput::new(&s.highlight_note)
+                                TextInput::new(&s.highlight_note).label("Comment on highlighted passage")
                                     .placeholder("Add a comment (optional), then Return")
                                     .on_edit(|s: &mut App| &mut s.highlight_note)
                                     .on_submit(|s: &mut App, _: &mut Tx| s.save_highlight())
@@ -1319,7 +1318,7 @@ fn welcome(s: &App, k: &Kit) -> El {
                         .py(2.0)
                         .radius(k.radius.xs)
                         .fill(fill)
-                        .role("button")
+                        .role("button").keyboard(k).min_h(24.0).touch_target(k)
                         .help("Adds 10.1186/s13059-014-0550-8")
                         .on_press(|s: &mut App| {
                             s.add = TextEdit::new("10.1186/s13059-014-0550-8");

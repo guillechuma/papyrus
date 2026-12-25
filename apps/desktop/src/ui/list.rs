@@ -1,7 +1,7 @@
 //! The middle column: add a paper, search, and the list of papers.
 
 use crate::state::{App, Filter, Page, Sort};
-use crate::theme::{GLYPH, GLYPH_LARGE, GLYPH_SMALL, glyph, citation, g, gbtn, icon, read_glyph, status_look};
+use crate::theme::{Control, GLYPH, GLYPH_LARGE, GLYPH_SMALL, glyph, citation, g, gbtn, icon, read_glyph, status_look};
 use papyrus_core::{Paper, ReadState, Status};
 use rune_kit::{Combobox, ComboboxOption};
 use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row, text};
@@ -17,6 +17,7 @@ fn add_bar(s: &App, k: &Kit) -> El {
         }
     };
     let input = TextInput::new(&s.add)
+        .label("Add a paper by title, DOI or link")
         .placeholder("Title, DOI or link")
         .autocorrect(false)
         .on_edit(|s: &mut App| &mut s.add)
@@ -39,6 +40,7 @@ fn add_bar(s: &App, k: &Kit) -> El {
             });
         })
         .build(k)
+        .label("Add PDF files")
         .key("open-pdf-btn");
     row().w_full().gap(6.0).items_center().child(input).child(add).child(open)
 }
@@ -70,7 +72,7 @@ fn found(s: &App, find: &crate::state::Find, k: &Kit) -> El {
                 .hover_fill(c.hover)
                 .role("button")
                 .label(format!("{act}: {}", f.title))
-                .focusable(true)
+                .keyboard(k)
                 .on_press(move |s: &mut App| match have {
                     Some(id) => {
                         s.close_find();
@@ -102,6 +104,7 @@ fn short_authors(all: &str) -> String {
 
 fn search_bar(s: &App, k: &Kit) -> El {
     TextInput::new(&s.search)
+        .label("Search papers and tags")
         .placeholder(format!("{}  Search papers and tags…", g::SEARCH))
         .on_edit(|s: &mut App| &mut s.search)
         .on_change(|s: &mut App, _: &mut Tx| s.search_changed())
@@ -169,16 +172,21 @@ fn paper_row(s: &App, p: &Paper, k: &Kit) -> El {
         .hover_fill(if active { crate::theme::selected(k) } else { c.hover })
         .role(if picking { "checkbox" } else { "listitem" })
         .checked(picked)
-        .label(p.display_title().to_owned())
+        .focus_selected(selected)
+        .a11y_selected(if picking { picked } else { selected })
+        .label([p.display_title(), &citation(p), p.status.label()].into_iter().filter(|v| !v.is_empty()).collect::<Vec<_>>().join(", "))
         .help(p.display_title().to_owned())
-        .focusable(true)
-        .on_press(move |s: &mut App| {
+        .keyboard(k)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             if s.selecting {
                 s.toggle_picked(id);
                 return;
             }
             s.save_notes();
             s.open_paper(id);
+            if s.paper_alone() && tx.focus_visible() {
+                tx.focus("back-to-list", true);
+            }
         })
         // A right click, or a finger held on it.
         .on_secondary_press(move |s: &mut App, at, _| s.row_menu = (!s.selecting).then_some((id, at)))
@@ -318,12 +326,14 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .gap(4.0)
         .items_center()
         .px(6.0)
-        .h(if k.touch_controls() { 44.0 } else { 21.0 })
+        .h(if k.touch_controls() { 44.0 } else { 24.0 })
         .radius(k.radius.sm)
         .hover_fill(c.layer_01)
         .child(text(label).font(k.ty.small).color(c.text_faint))
         .child(text(g::SORT).font(glyph(GLYPH_SMALL, k)).color(c.text_faint))
         .role("button")
+        .keyboard(k)
+        .label(format!("Sort papers, currently by {label}"))
         .help("Change the order: date added, year, title")
         .on_press(move |s: &mut App| s.sort = next)
         .key("sort");
@@ -394,14 +404,21 @@ pub fn list(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         let keys = ids.clone();
         let order = ids.clone();
         let kit = k.clone();
-        let rows = col().key("paper-rows").w_full().gap(2.0).growth(rune::GrowthSpec::default())
+        let rows = col().key("paper-rows").role("list").label("Papers").focus_group().w_full().gap(2.0).growth(rune::GrowthSpec::default())
             .virtual_rows(
                 ids.len(),
                 ENTRY_HEIGHT,
                 move |_: &App, i| format!("paper-{}", keys[i]).into(),
                 move |s: &App, i| s.paper(ids[i]).map_or_else(rune::el, |p| paper_row(s, p, &kit)),
             )
-            .virtual_rows_version(&*order);
+            .virtual_rows_version(&*order)
+            // Actions such as star and remove must target the row reached by keyboard.
+            // Selecting isn't opening: a narrow window stays on the list until Return.
+            .on_focus_group_move(move |s: &mut App, mv, _| {
+                if !s.selecting && let Some(&id) = order.get(mv.index) {
+                    s.select(id);
+                }
+            });
         coming.child(rows)
     };
     let rows = with_menu(s, rows, k, layer);
@@ -465,6 +482,7 @@ fn select_bar(s: &App, shown: &[&Paper], k: &Kit) -> El {
     }
     let focus = (n >= 2).then(|| {
         TextInput::new(&s.compare_focus)
+            .label("Comparison focus (optional)")
             .placeholder("Compare on (optional), e.g. sample sizes")
             .on_edit(|s: &mut App| &mut s.compare_focus)
             .on_submit(|s: &mut App, _: &mut Tx| s.start_compare())
@@ -566,6 +584,128 @@ mod tests {
         fn deleted(&self) -> Vec<Vec<i64>> {
             self.cmds.try_iter().filter_map(|c| if let Cmd::Delete(ids) = c { Some(ids) } else { None }).collect()
         }
+    }
+
+    #[test]
+    fn desktop_controls_pass_the_structural_accessibility_audit() {
+        let mut w = Window::new((1200.0, 800.0));
+        w.rt.update(|s, _| {
+            s.snap.papers[0].summary = Some(Default::default());
+            s.snap.papers[0].tags = vec!["science".into()];
+            s.open_paper(1);
+            s.snap.feeds.push(papyrus_core::Feed { id: 8, query: "Genomics".into(), unseen: 3, ..Default::default() });
+            s.snap.feed.items.push(papyrus_core::FeedItem { id: 3, feed_id: 8, title: "Genome".into(), ..Default::default() });
+        });
+        for page in [Page::Library, Page::Feed, Page::Settings, Page::Ask] {
+            w.rt.update(|s, _| s.page = page);
+            w.wait(0.3);
+            let issues = w.rt.a11y_audit();
+            assert!(issues.is_empty(), "{page:?}: {issues:?}");
+            if page == Page::Library {
+                let tree = w.rt.accessibility_tree();
+                for label in ["Search papers and tags", "Add PDF files", "Reading status", "Paper sections"] {
+                    assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some(label)), "missing {label}");
+                }
+            }
+        }
+        w.rt.update(|s, tx| {
+            s.page = Page::Library;
+            crate::keys::open_palette(s, tx);
+        });
+        w.wait(0.5);
+        let issues = w.rt.a11y_audit();
+        assert!(issues.is_empty(), "Palette: {issues:?}");
+        let selected = w.rt.accessibility_tree().nodes.into_iter()
+            .filter(|(_, n)| n.is_selected() == Some(true)).count();
+        assert_eq!(selected, 1);
+    }
+
+    #[test]
+    fn phone_paper_controls_have_finger_sized_targets() {
+        let mut w = Window::new((393.0, 852.0));
+        w.rt.update(|s, _| {
+            s.snap.papers[0].summary = Some(Default::default());
+            s.open_paper(1);
+        });
+        w.wait(0.6);
+        let tree = w.rt.accessibility_tree();
+        for name in ["Overview", "PDF", "Notes", "Star", "Reading", "Read", "Tags and collections"] {
+            let bounds = tree.nodes.iter().find(|(_, n)| n.label() == Some(name)).and_then(|(_, n)| n.bounds())
+                .unwrap_or_else(|| panic!("no bounds for {name}"));
+            assert!(bounds.width() >= 44.0 && bounds.height() >= 44.0, "{name}: {bounds:?}");
+        }
+    }
+
+    #[test]
+    fn help_and_palette_do_not_dispatch_library_removals() {
+        let mut w = Window::new((1200.0, 800.0));
+        w.rt.update(|s, tx| {
+            let remove = rune::KeyEvent {
+                key: rune::Key::Backspace,
+                mods: rune::Mods { cmd: true, ..Default::default() },
+            };
+            for palette in [false, true] {
+                s.palette_open = palette;
+                s.help_open = !palette;
+                assert!(!crate::keys::on_key(s, &remove, tx));
+                assert!(s.undo.is_none());
+            }
+        });
+    }
+
+    #[test]
+    fn keyboard_tabs_and_reading_marks_require_explicit_activation() {
+        use crate::state::Tab;
+        use rune::{Key, KeyEvent};
+        let mut w = Window::new((1200.0, 800.0));
+        w.rt.update(|s, tx| {
+            s.snap.papers[0].summary = Some(Default::default());
+            s.open_paper(1);
+            tx.focus("tab-0", false);
+        });
+        w.wait(0.3);
+        let key = |w: &mut Window, key| {
+            w.rt.key(KeyEvent { key, mods: Default::default() });
+            w.wait(0.15);
+        };
+        key(&mut w, Key::Right);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("tab-1")));
+        assert_eq!(w.rt.state.tab, Tab::Overview);
+        key(&mut w, Key::Enter);
+        assert_eq!(w.rt.state.tab, Tab::Methods);
+        key(&mut w, Key::Left);
+        key(&mut w, Key::Enter);
+        w.rt.update(|_, tx| tx.focus("read-to-read", false));
+        w.wait(0.2);
+        key(&mut w, Key::Right);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("read-reading")));
+        assert!(!w.cmds.try_iter().any(|c| matches!(c, Cmd::SetReadState(..))));
+        key(&mut w, Key::Enter);
+        assert!(w.cmds.try_iter().any(|c| matches!(c, Cmd::SetReadState(1, ReadState::Reading))));
+    }
+
+    #[test]
+    fn keyboard_list_reaches_unmounted_papers_without_opening_them() {
+        let mut w = Window::new((900.0, 560.0));
+        w.rt.update(|s, tx| {
+            s.snap.papers.extend((5..=500).map(|id| Paper { id, key: format!("p{id}"), ..Default::default() }));
+            s.snap.indexes = Default::default();
+            tx.focus("paper-1", false);
+        });
+        w.wait(0.2);
+        w.rt.key(rune::KeyEvent { key: rune::Key::End, mods: Default::default() });
+        w.wait(0.4);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("paper-500")));
+        assert!(!w.rt.state.paper_open);
+        assert_eq!(w.rt.state.selected, Some(500));
+        w.rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
+        w.wait(0.3);
+        assert_eq!(w.rt.state.selected, Some(500));
+        assert!(w.rt.state.paper_open);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("back-to-list")));
+        w.rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
+        w.wait(0.4);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("paper-500")));
     }
 
     #[test]

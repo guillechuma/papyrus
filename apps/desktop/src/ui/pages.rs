@@ -1,7 +1,7 @@
 //! Full-width pages: ask the library, new papers, a comparison, tags, settings.
 
 use crate::state::{App, Filter, Page};
-use crate::theme::{GLYPH, GLYPH_SMALL, glyph, ago, chip, g, gbtn, icon};
+use crate::theme::{Control, action_chip, GLYPH, GLYPH_SMALL, ago, chip, g, gbtn, icon};
 use crate::ui::reading::{markdown, wikilinks, wikilinks_short};
 use crate::ui::list::el_spacer;
 use crate::worker::Cmd;
@@ -49,7 +49,7 @@ pub fn ask(s: &App, k: &Kit) -> El {
                     .border(1.0, c.border_weak)
                     .hover_fill(c.layer_01)
                     .items_center()
-                    .role("button")
+                    .role("button").keyboard(k).touch_target(k).label(*e)
                     .on_press(move |s: &mut App, tx: &mut Tx| {
                         s.question = TextEdit::new(EXAMPLES[i]);
                         tx.focus("ask-input", false);
@@ -79,7 +79,7 @@ pub fn ask(s: &App, k: &Kit) -> El {
         .gap(8.0)
         .items_end()
         .child(
-            TextArea::new(&s.question)
+            TextArea::new(&s.question).label("Ask the library")
                 .placeholder("Ask anything about the papers in your library…")
                 .auto_grow(2, 8)
                 .width(None)
@@ -111,7 +111,7 @@ pub fn tags(s: &App, k: &Kit) -> El {
         let renaming = s.rename_tag.as_ref().is_some_and(|(r, _)| r == &t.tag);
         let name: El = if renaming {
             let edit = &s.rename_tag.as_ref().unwrap().1;
-            TextInput::new(edit)
+            TextInput::new(edit).label(format!("Rename tag {}", t.tag))
                 .on_edit_opt(|s: &mut App| s.rename_tag.as_mut().map(|(_, e)| e))
                 .on_submit(|s: &mut App, _: &mut Tx| {
                     if let Some((from, e)) = s.rename_tag.take() {
@@ -124,7 +124,7 @@ pub fn tags(s: &App, k: &Kit) -> El {
                 .w(260.0)
         } else {
             let tag = tag.clone();
-            chip(&format!("#{}", t.tag), c.text_base, c.layer_02, k).hover_fill(c.layer_03).on_press(move |s: &mut App| s.set_filter(Filter::Tag(tag.clone())))
+            chip(&format!("#{}", t.tag), c.text_base, c.layer_02, k).role("link").keyboard(k).touch_target(k).hover_fill(c.layer_03).on_press(move |s: &mut App| s.set_filter(Filter::Tag(tag.clone())))
         };
         let (t1, t2) = (tag.clone(), tag.clone());
         list = list.child(
@@ -140,14 +140,14 @@ pub fn tags(s: &App, k: &Kit) -> El {
                 .child(text(if s.compact.get() { t.count.to_string() } else { format!("{} paper{}", t.count, if t.count == 1 { "" } else { "s" }) }).font(k.ty.small).color(c.text_faint))
                 .child(el_spacer())
                 .child(
-                    gbtn(g::PENCIL, "Rename or merge", k)
+                    gbtn(g::PENCIL, &format!("Rename or merge tag {tag}"), k)
                         .on_press(move |s: &mut App, tx: &mut Tx| {
                             s.rename_tag = Some((t1.clone(), TextEdit::new(t1.clone())));
                             tx.focus("rename-tag", false);
                         })
                         .key(format!("rename-{tag}")),
                 )
-                .child(gbtn(g::TRASH, "Delete tag", k).on_press(move |s: &mut App| s.remove(crate::undo::Undoable::Tag(t2.clone()), format!("Deleted the tag #{t2}"))).key(format!("delete-{tag}")))
+                .child(gbtn(g::TRASH, &format!("Delete tag {tag}"), k).on_press(move |s: &mut App| s.remove(crate::undo::Undoable::Tag(t2.clone()), format!("Deleted the tag #{t2}"))).key(format!("delete-{tag}")))
                 .key(format!("tagrow-{tag}")),
         );
     }
@@ -209,8 +209,8 @@ fn hinted(check: El, hint: &str, k: &Kit) -> El {
 }
 
 /// A setting that is typed: saved with Enter, or on leaving it.
-fn typed(edit: &TextEdit, of: fn(&mut App) -> &mut TextEdit, placeholder: &str, key: &str, k: &Kit) -> El {
-    TextInput::new(edit).placeholder(placeholder).on_edit(of).on_submit(|s: &mut App, _: &mut Tx| s.save_typed()).on_blur(|s: &mut App, _: &mut Tx| s.save_typed()).build(k).key(key.to_owned())
+fn typed(label: &str, edit: &TextEdit, of: fn(&mut App) -> &mut TextEdit, placeholder: &str, key: &str, k: &Kit) -> El {
+    TextInput::new(edit).label(label.to_owned()).placeholder(placeholder).on_edit(of).on_submit(|s: &mut App, _: &mut Tx| s.save_typed()).on_blur(|s: &mut App, _: &mut Tx| s.save_typed()).build(k).key(key.to_owned())
 }
 
 /// Pick a Claude model: its family, then a version of it or whichever is the latest.
@@ -284,7 +284,7 @@ fn reading_group(s: &App, k: &Kit) -> El {
     fields.push(match harness {
         Harness::Claude => field("Model", &model_hint(&now.model), model_picker(&now.model, "set-model", k, |s, m| s.set_reading_to(|r| r.model = m)), k),
         Harness::Pi if home => field("Model", "pi's model is chosen in the home base's own settings.", text(if now.model.is_empty() { "pi's default model".into() } else { model_name(&now.model) }).font(k.ty.ui).color(c.text_base), k),
-        Harness::Pi => field("Model", "As pi names it: provider/model (`pi --list-models` lists yours). Empty for the default set in pi.", typed(&s.settings_pi_model, |s| &mut s.settings_pi_model, "pi's default model", "set-pi-model", k), k),
+        Harness::Pi => field("Model", "As pi names it: provider/model (`pi --list-models` lists yours). Empty for the default set in pi.", typed("Model", &s.settings_pi_model, |s| &mut s.settings_pi_model, "pi's default model", "set-pi-model", k), k),
     });
     let effort = SegmentedControl::new(&effort_names(s), EFFORTS.iter().position(|e| *e == now.effort)).on_pick(|s: &mut App, i, _: &mut Tx| s.set_reading_to(|r| r.effort = EFFORTS[i.min(4)].into()));
     // Five levels need a phone's whole width.
@@ -309,7 +309,7 @@ fn reading_group(s: &App, k: &Kit) -> El {
             Some(p) => format!("Using {}.", p.display()),
             None => format!("Not found. Install it, or enter the path to `{exe}`."),
         };
-        fields.push(field(label, &hint, typed(edit, of, "found by itself", key, k), k));
+        fields.push(field(label, &hint, typed(label, edit, of, "found by itself", key, k), k));
     }
     group("Reading", fields, k)
 }
@@ -319,7 +319,7 @@ fn home_base_group(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let asked = s.settings_home.text.trim();
     let changed = asked != s.snap.config.home_base.trim();
-    let input = TextInput::new(&s.settings_home).placeholder("none").on_edit(|s: &mut App| &mut s.settings_home).on_submit(|s: &mut App, _: &mut Tx| s.save_home_base()).build(k).key("set-home").shrink();
+    let input = TextInput::new(&s.settings_home).label("Home base address").placeholder("none").on_edit(|s: &mut App| &mut s.settings_home).on_submit(|s: &mut App, _: &mut Tx| s.save_home_base()).build(k).key("set-home").shrink();
     let button = changed.then(|| {
         Button::new(if asked.is_empty() { "Read on this device" } else { "Connect" }).variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(|s: &mut App| s.save_home_base()).build(k).key("save-home")
     });
@@ -382,7 +382,7 @@ fn adding_group(s: &App, k: &Kit) -> El {
         fields.push(field(
             "Watch folder (optional)",
             "Also adds PDFs from a folder of your own, such as Downloads. Papyrus copies from it and never deletes anything there.",
-            row().w_full().gap(8.0).items_center().child(typed(&s.settings_watch, |s| &mut s.settings_watch, "~/Downloads/papers", "set-watch", k).shrink()).child(
+            row().w_full().gap(8.0).items_center().child(typed("Watch folder", &s.settings_watch, |s| &mut s.settings_watch, "~/Downloads/papers", "set-watch", k).shrink()).child(
                 outline(format!("{} Choose…", g::FOLDER_OPEN))
                     .on_press(|_: &mut App, tx: &mut Tx| {
                         let opts = rune::FileDialogOptions { title: "Folder to watch for new PDFs".into(), ..rune::FileDialogOptions::default() };
@@ -402,7 +402,7 @@ fn adding_group(s: &App, k: &Kit) -> El {
     fields.push(field(
         "Your library's access (optional)",
         "Your university library's proxy link, from its off-campus access help. A paper with no open copy then gets a button that opens it through your library.",
-        typed(&s.settings_proxy, |s| &mut s.settings_proxy, "https://login.ezproxy.yourlibrary.edu/login?url=", "set-proxy", k),
+        typed("Library proxy address", &s.settings_proxy, |s| &mut s.settings_proxy, "https://login.ezproxy.yourlibrary.edu/login?url=", "set-proxy", k),
         k,
     ));
     // The home base looks for PDFs itself, with its own.
@@ -410,7 +410,7 @@ fn adding_group(s: &App, k: &Kit) -> El {
         fields.push(field(
             "E-mail for Unpaywall (optional)",
             "Unpaywall finds open copies of papers and asks for an e-mail address. It is sent only there.",
-            typed(&s.settings_email, |s| &mut s.settings_email, "you@university.edu", "set-email", k),
+            typed("Email for Unpaywall", &s.settings_email, |s| &mut s.settings_email, "you@university.edu", "set-email", k),
             k,
         ));
     }
@@ -420,7 +420,7 @@ fn adding_group(s: &App, k: &Kit) -> El {
 /// Where the library is on this computer.
 fn library_group(s: &App, k: &Kit) -> El {
     let changed = s.settings_library.text.trim() != s.snap.config.library.trim();
-    let input = TextInput::new(&s.settings_library).placeholder("~/Papyrus").on_edit(|s: &mut App| &mut s.settings_library).on_submit(|s: &mut App, _: &mut Tx| s.save_library_folder()).build(k).key("set-library").shrink();
+    let input = TextInput::new(&s.settings_library).label("Library folder").placeholder("~/Papyrus").on_edit(|s: &mut App| &mut s.settings_library).on_submit(|s: &mut App, _: &mut Tx| s.save_library_folder()).build(k).key("set-library").shrink();
     let button = if changed {
         Button::new("Use this folder").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(|s: &mut App| s.save_library_folder()).build(k).key("save-library")
     } else {
@@ -471,7 +471,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut sources = row().gap(6.0).flex_wrap().items_center();
     if let Some(i) = s.feed_subject {
         sources = sources.child(text(format!("Everything new in bioRxiv {}, narrowed by the words if you type any", papyrus_core::fetch::subject_label(subjects[i]))).font(k.ty.small).color(c.text_muted)).child(
-            chip(&format!("{} Clear", g::TIMES), c.text_muted, rune::Color::TRANSPARENT, k).border(1.0, c.border_weak).role("button").on_press(|s: &mut App| s.feed_subject = None).key("subject-clear"),
+            action_chip(g::TIMES, "Clear", c.text_muted, rune::Color::TRANSPARENT, k).border(1.0, c.border_weak).role("button").keyboard(k).label("Clear subject").on_press(|s: &mut App| s.feed_subject = None).key("subject-clear"),
         );
     } else {
         sources = sources.child(text("in").font(k.ty.small).color(c.text_muted));
@@ -480,7 +480,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let options: Vec<rune_kit::ComboboxOption> = subjects.iter().map(|sub| rune_kit::ComboboxOption::new(*sub, papyrus_core::fetch::subject_label(sub))).collect();
     let menu = rune_kit::Combobox::new("subject-menu", &s.subject_combo, &options, |s: &mut App| &mut s.subject_combo)
         .label("bioRxiv subject")
-        .trigger(chip(&format!("{} bioRxiv subject…", g::FOLDER), c.text_muted, rune::Color::TRANSPARENT, k).border(1.0, c.border_weak).hover_fill(c.layer_01).key("subject-btn"))
+        .trigger(action_chip(g::FOLDER, "bioRxiv subject…", c.text_muted, rune::Color::TRANSPARENT, k).border(1.0, c.border_weak).hover_fill(c.layer_01).key("subject-btn"))
         .current(s.feed_subject.map(|i| subjects[i]))
         .search_placeholder("Find a subject…")
         .max_height(320.0)
@@ -492,11 +492,10 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     for (i, (label, _)) in SOURCES.iter().enumerate().filter(|_| s.feed_subject.is_none()) {
         let on = s.feed_sources[i];
         sources = sources.child(
-            chip(&format!("{} {label}", if on { g::CHECK_SQUARE } else { g::SQUARE_O }), if on { c.text_base } else { c.text_muted }, if on { c.layer_02 } else { rune::Color::TRANSPARENT }, k)
+            action_chip(if on { g::CHECK_SQUARE } else { g::SQUARE_O }, label, if on { c.text_base } else { c.text_muted }, if on { c.layer_02 } else { rune::Color::TRANSPARENT }, k)
                 .border(1.0, c.border_weak)
-                .role("checkbox")
+                .role("checkbox").keyboard(k)
                 .checked(on)
-                .label(*label)
                 .on_press(move |s: &mut App| s.feed_sources[i] = !s.feed_sources[i])
                 .key(format!("src-{i}")),
         );
@@ -511,7 +510,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     .gap(8.0)
                     .items_center()
                     .child(
-                        TextInput::new(&s.feed_query)
+                        TextInput::new(&s.feed_query).label("Topic to follow")
                             .placeholder(match (s.feed_subject.is_some(), s.compact.get()) {
                                 (true, true) => "Optional keywords",
                                 (true, false) => "Optional words to narrow it, e.g. single cell",
@@ -538,7 +537,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(sources.child(menu.build(k, layer)))
             .child(
                 row().w_full().gap(6.0).flex_wrap().items_center().child(text("Looking for one paper?").font(k.ty.small).color(c.text_muted)).child(
-                    text("Add it by its title").font(k.ty.small_medium).color(c.text_accent).role("button").focusable(true).on_press(|s: &mut App, tx: &mut Tx| {
+                    row().min_h(24.0).touch_target(k).items_center().child(text("Add it by its title").font(k.ty.small_medium).color(c.text_accent)).role("button").keyboard(k).on_press(|s: &mut App, tx: &mut Tx| {
                         s.go(Page::Library);
                         s.add_open = true;
                         tx.focus("add-input", true);
@@ -555,7 +554,7 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             let mut r = row().w_full().gap(6.0).flex_wrap().items_center().child(text("From your tags:").font(k.ty.small).color(c.text_faint));
             for t in sugg {
                 let q = t.clone();
-                r = r.child(chip(&format!("{} {t}", g::PLUS), c.text_muted, rune::Color::TRANSPARENT, k).border(1.0, c.border_weak).hover_fill(c.layer_01).role("button").on_press(move |s: &mut App| s.follow(&q)).key(format!("sugg-{t}")));
+                r = r.child(action_chip(g::PLUS, &t, c.text_muted, rune::Color::TRANSPARENT, k).border(1.0, c.border_weak).hover_fill(c.layer_01).role("button").keyboard(k).on_press(move |s: &mut App| s.follow(&q)).key(format!("sugg-{t}")));
             }
             body = body.child(r);
         }
@@ -566,27 +565,30 @@ pub fn feed(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if !s.snap.feeds.is_empty() {
         let mut r = row().w_full().gap(6.0).flex_wrap().items_center();
         let all = query.topic.is_none();
-        r = r.child(chip("All", if all { c.text_base } else { c.text_muted }, if all { c.layer_02 } else { rune::Color::TRANSPARENT }, k).border(1.0, c.border_weak).role("button").on_press(|s: &mut App| s.show_feed(None, 0)).key("feed-all"));
+        r = r.child(chip("All", if all { c.text_base } else { c.text_muted }, if all { c.layer_02 } else { rune::Color::TRANSPARENT }, k).border(1.0, c.border_weak).role("button").keyboard(k).touch_target(k).a11y_selected(all).on_press(|s: &mut App| s.show_feed(None, 0)).key("feed-all"));
         for f in &s.snap.feeds {
             let id = f.id;
             let on = query.topic == Some(id);
-            let label = if f.unseen > 0 { format!("{} {}  {}", g::RSS, f.query, f.unseen) } else { format!("{} {}", g::RSS, f.query) };
+            let label = if f.unseen > 0 { format!("{}  {}", f.query, f.unseen) } else { f.query.clone() };
             let checked = f.checked_at.map(|t| format!("checked {}", ago(t))).unwrap_or_else(|| "not checked yet".into());
             let query = f.query.clone();
-            let x = text(g::TIMES).font(glyph(GLYPH_SMALL, k)).color(c.text_faint).help("Stop following").role("button").label(format!("Stop following {}", f.query)).on_press(move |s: &mut App| {
+            let x = gbtn(g::TIMES, &format!("Stop following {}", f.query), k).key(format!("unfollow-{id}")).on_press(move |s: &mut App| {
                 s.remove(crate::undo::Undoable::Feed(id), format!("Stopped following “{query}”"));
                 if on {
                     s.show_feed(None, 0);
                 }
             });
             r = r.child(
-                chip(&label, if on { c.text_base } else { c.text_muted }, if on { c.layer_02 } else { rune::Color::TRANSPARENT }, k)
-                    .border(1.0, c.border_weak)
-                    .hover_fill(c.layer_01)
-                    .help(format!("{}; {checked}", f.sources.join(", ")))
-                    .on_press(move |s: &mut App| s.show_feed((!on).then_some(id), 0))
-                    .child(x)
-                    .key(format!("feed-{id}")),
+                row().items_center().max_w((s.width.get() - 32.0).clamp(160.0, 480.0)).border(1.0, c.border_weak).radius(12.0)
+                    .fill(if on { c.layer_02 } else { rune::Color::TRANSPARENT })
+                    .child(action_chip(g::RSS, &label, if on { c.text_base } else { c.text_muted }, rune::Color::TRANSPARENT, k)
+                        .role("button").keyboard(k).shrink().a11y_selected(on)
+                        .label(if f.unseen > 0 { format!("{label} unseen") } else { label.clone() })
+                        .hover_fill(c.layer_01)
+                        .help(format!("{}; {checked}", f.sources.join(", ")))
+                        .on_press(move |s: &mut App| s.show_feed((!on).then_some(id), 0))
+                        .key(format!("feed-{id}")))
+                    .child(x),
             );
         }
         r = r.child(el_spacer());
@@ -704,7 +706,7 @@ fn comparisons(s: &App, k: &Kit) -> El {
                 .hover_fill(c.hover)
                 .role("button")
                 .label(format!("Open the comparison of {}", names.join(" and ")))
-                .focusable(true)
+                .keyboard(k)
                 .on_press(move |s: &mut App| s.open_comparison(&open))
                 .child(
                     col()
@@ -737,7 +739,7 @@ pub fn compare(s: &App, k: &Kit) -> El {
     for id in &run.ids {
         if let Some(p) = s.paper(*id) {
             let key = p.key.clone();
-            chips = chips.child(chip(&p.key, c.text_base, c.layer_02, k).hover_fill(c.layer_03).help(p.display_title().to_owned()).role("link").on_press(move |s: &mut App| s.open_key(&key)));
+            chips = chips.child(chip(&p.key, c.text_base, c.layer_02, k).hover_fill(c.layer_03).help(p.display_title().to_owned()).role("link").keyboard(k).touch_target(k).on_press(move |s: &mut App| s.open_key(&key)));
         }
     }
     if !run.focus.is_empty() {
@@ -802,7 +804,7 @@ pub fn queue(s: &App, k: &Kit) -> El {
     let title = |id: i64| s.paper(id).map(|p| p.display_title().to_owned()).unwrap_or_else(|| "A removed paper".into());
     // A paper's title, opening it.
     let link = |id: i64, font| {
-        text(title(id)).font(font).color(c.text_base).truncate().shrink().min_w(0.0).cursor(rune::Cursor::Pointer).on_press(move |s: &mut App| {
+        text(title(id)).font(font).color(c.text_base).truncate().shrink().min_w(0.0).cursor(rune::Cursor::Pointer).role("link").keyboard(k).touch_target(k).on_press(move |s: &mut App| {
             s.set_filter(Filter::All);
             s.open_paper_from(id, Page::Queue);
         })

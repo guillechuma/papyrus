@@ -275,6 +275,11 @@ anything: a paper (by title, author, year or citekey), a page, a tag, a collecti
 The palette shows each command's key, and if nothing matches it asks the library your question.
 (On Linux and Windows, ⌘ is Ctrl.)
 
+Use **Tab** and **Shift+Tab** to move between controls. In the paper list, use **↑/↓** or
+**Home/End** to move focus, then **Return** to open the focused paper. In the paper tabs and
+reading status controls, use **←/→** to move and **Return** to activate. Moving focus alone
+doesn't change the reading status.
+
 | Anywhere | |
 |---|---|
 | ⌘P | Go to anything |

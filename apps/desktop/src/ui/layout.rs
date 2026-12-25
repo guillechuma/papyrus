@@ -30,6 +30,16 @@ impl App {
         self.single_pane() && self.page == Page::Library && self.paper_open && self.selected_paper().is_some()
     }
 
+    /// A narrow window unmounts the list. Return keyboard focus to its virtual row.
+    pub fn back_from_paper(&mut self, tx: &mut rune::Tx) {
+        self.leave_screen(crate::phone::Screen::Paper);
+        if self.page == Page::Library && tx.focus_visible() && let Some(id) = self.selected {
+            let key = format!("paper-{id}");
+            tx.scroll_into_view_in("paper-list", key.clone());
+            tx.focus_when_shown(key, true);
+        }
+    }
+
     pub(super) fn detail_width(&self) -> f32 {
         if self.compact.get() || self.reading {
             self.width.get()

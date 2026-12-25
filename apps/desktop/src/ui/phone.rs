@@ -3,7 +3,7 @@
 
 use crate::phone::{MENU_FRACTION, MOBILE, Screen};
 use crate::state::{App, Page};
-use crate::theme::{GLYPH, g, icon};
+use crate::theme::{Control, GLYPH, g, icon};
 use crate::ui::{detail, list, palette, sidebar};
 use crate::worker::Cmd;
 use papyrus_core::Status;
@@ -89,7 +89,7 @@ fn menu(s: &App, k: &Kit) -> El {
                 .items_center()
                 .border_sides([1.0, 0.0, 0.0, 0.0], c.border_weak)
                 .press_fill(c.pressed)
-                .role("button")
+                .role("button").keyboard(k)
                 .label("Sync now")
                 .on_press(|s: &mut App| s.send(Cmd::SyncNow))
                 .child(icon(glyph, GLYPH, if wrong { c.warning.icon } else { c.icon_muted }, k))
@@ -112,16 +112,16 @@ fn strip(s: &App, k: &Kit) -> Option<El> {
     };
     if let Some(p) = &s.undo {
         let undo = Button::new("Undo").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(|s: &mut App| s.undo_removal()).build(k).key("undo-btn");
-        return Some(line(g::TRASH, c.text_muted, p.label.clone()).child(undo));
+        return Some(line(g::TRASH, c.text_muted, p.label.clone()).role("status").child(undo));
     }
     if let Some((msg, error)) = &s.toast {
-        return Some(if *error { line(g::WARN, c.danger.icon, msg.clone()) } else { line(g::CHECK, c.success.icon, msg.clone()) });
+        return Some(if *error { line(g::WARN, c.danger.icon, msg.clone()).role("alert") } else { line(g::CHECK, c.success.icon, msg.clone()).role("status") });
     }
     // On the queue's own page the rest is said in full.
     if s.main_page() == Page::Queue {
         return None;
     }
-    let to_queue = |e: El| e.role("button").press_fill(c.pressed).on_press(|s: &mut App| s.go(Page::Queue));
+    let to_queue = |e: El| e.role("button").keyboard(k).press_fill(c.pressed).on_press(|s: &mut App| s.go(Page::Queue));
     if s.on_home_base() && s.home.error.is_some() {
         let (glyph, words, _) = crate::home::line(&s.home);
         return Some(to_queue(line(glyph, c.warning.icon, words)));
@@ -163,7 +163,7 @@ pub fn connect(s: &App, cx: &mut Cx<App>, k: &Kit) -> El {
                 .child(step(3, "Enter the computer's Tailscale name here.")),
         )
         .child(
-            TextInput::new(&s.settings_home)
+            TextInput::new(&s.settings_home).label("Home base address")
                 .placeholder("Tailscale name")
                 .input_mode(rune::InputMode::Url)
                 .autocorrect(false)

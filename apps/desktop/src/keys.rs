@@ -49,6 +49,8 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("⌘P", "Go to anything: papers, pages and commands"),
             ("?", "Show these keys"),
+            ("Tab / ⇧Tab", "Move between controls; arrows move within groups"),
+            ("Return", "Activate the focused control"),
             ("⌘K", "Ask the library"),
             ("⌘N or a", "Add a paper"),
             ("⌘F or /", "Search the library"),
@@ -537,11 +539,15 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // Never dispatch actions to the library behind a modal sheet.
+    if s.palette_open || s.help_open {
+        return false;
+    }
     if ev.is_command('z') && !ev.mods.shift && s.undo.is_some() && !tx.text_focused() {
         s.undo_removal();
         return true;
     }
-    if ev.key == Key::Backspace && ev.mods.cmd && s.page == Page::Library && !tx.text_focused() && !s.palette_open {
+    if ev.key == Key::Backspace && ev.mods.cmd && s.page == Page::Library && !tx.text_focused() {
         run(s, Act::Remove, tx);
         return true;
     }
@@ -562,10 +568,6 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.reading = false;
         s.page = Page::Settings;
         return true;
-    }
-    // The palette and the key sheet take their own keys.
-    if s.palette_open || s.help_open {
-        return false;
     }
     if tx.text_focused() {
         // Esc leaves a field, so the keys work again.
@@ -612,13 +614,13 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     if ev.key == Key::Escape {
-        return back(s);
+        return back(s, tx);
     }
     false
 }
 
 /// Esc: close or leave the innermost thing.
-fn back(s: &mut App) -> bool {
+fn back(s: &mut App, tx: &mut Tx) -> bool {
     if s.sections_open {
         s.sections_open = false;
     } else if s.more_open {
@@ -634,7 +636,7 @@ fn back(s: &mut App) -> bool {
     } else if s.reading {
         s.set_reading(false);
     } else if s.paper_alone() {
-        s.leave_screen(crate::phone::Screen::Paper);
+        s.back_from_paper(tx);
     } else if s.find.is_some() {
         s.close_find();
     } else if !s.search.text.is_empty() {

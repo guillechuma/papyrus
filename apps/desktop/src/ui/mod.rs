@@ -12,7 +12,7 @@ mod reading;
 pub mod sidebar;
 
 use crate::state::{App, Page};
-use crate::theme::{GLYPH_LARGE, GLYPH_SMALL, glyph, self, g, icon};
+use crate::theme::{Control, GLYPH_LARGE, GLYPH_SMALL, glyph, self, g, icon};
 use papyrus_core::Status;
 use rune::{Cx, El, Tx, col, row, text};
 use rune_kit::Kit;
@@ -25,7 +25,7 @@ fn status_bar(s: &App, k: &Kit) -> El {
     if let Some(p) = &s.undo {
         left = left
             .child(icon(g::TRASH, GLYPH_SMALL, c.text_muted, k))
-            .child(text(p.label.clone()).font(k.ty.small).color(c.text_base).truncate().shrink())
+            .child(text(p.label.clone()).role("status").font(k.ty.small).color(c.text_base).truncate().shrink())
             .child(
                 row()
                     .gap(6.0)
@@ -35,13 +35,13 @@ fn status_bar(s: &App, k: &Kit) -> El {
                     .hover_fill(c.layer_02)
                     .child(text("Undo").font(k.ty.small_medium).color(c.text_accent))
                     .child(palette::kbd("⌘Z", k))
-                    .role("button")
+                    .role("button").keyboard(k).min_h(24.0).label("Undo")
                     .on_press(|s: &mut App| s.undo_removal())
                     .key("undo-btn"),
             );
     } else if let Some((msg, error)) = &s.toast {
         let color = if *error { c.danger.icon } else { c.success.icon };
-        left = left.child(icon(if *error { g::WARN } else { g::CHECK }, GLYPH_SMALL, color, k)).child(text(msg.clone()).font(k.ty.small).color(c.text_base).truncate().shrink());
+        left = left.child(icon(if *error { g::WARN } else { g::CHECK }, GLYPH_SMALL, color, k)).child(text(msg.clone()).role(if *error { "alert" } else { "status" }).font(k.ty.small).color(c.text_base).truncate().shrink());
     } else if let Some(p) = busy.iter().find(|p| p.status != Status::Queued).or(busy.first()) {
         let q = s.queue();
         let msg = s.progress_line(p);
@@ -63,6 +63,7 @@ fn status_bar(s: &App, k: &Kit) -> El {
             .hover_fill(c.layer_01)
             .radius(k.radius.sm)
             .px(4.0)
+            .role("button").keyboard(k).min_h(24.0).label("Open reading queue")
             .on_press(|s: &mut App| s.go(Page::Queue));
     } else {
         let ready = s.snap.papers.iter().filter(|p| p.status == Status::Ready).count();
@@ -97,7 +98,8 @@ fn home_base(s: &App, k: &Kit) -> El {
         .px(4.0)
         .radius(k.radius.sm)
         .hover_fill(c.layer_01)
-        .role("button")
+        .role("button").keyboard(k).min_h(24.0)
+        .label(format!("{line}, show home base details"))
         .help(help)
         .on_press(|s: &mut App| s.go(Page::Queue))
         .child(icon(glyph, GLYPH_SMALL, if wrong { c.warning.icon } else { c.icon_faint }, k))
@@ -174,11 +176,12 @@ fn page_title(page: Page) -> &'static str {
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    cx.press_on_return();
     let window = cx.window_size();
     let compact = crate::phone::compact(window);
     s.compact.set(compact);
     s.width.set(window.0);
-    let k = theme::kit(cx.system_dark()).with_touch_controls(compact || cx.touch_controls()).with_fill_fields(compact);
+    let k = theme::kit(cx.system_dark(), compact || cx.touch_controls()).with_fill_fields(compact);
     let mut layer: Vec<El> = Vec::new();
     let mut root = if phone::needs_home(s) {
         phone::connect(s, cx, &k)

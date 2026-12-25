@@ -2,7 +2,7 @@
 
 use crate::keys::{self, Act, SHORTCUTS};
 use crate::state::App;
-use crate::theme::{GLYPH, GLYPH_SMALL, g, icon, style};
+use crate::theme::{Control, GLYPH, GLYPH_SMALL, g, icon, style};
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Dialog, Kit, TextInput};
 
@@ -53,16 +53,17 @@ fn result_row(s: &App, it: &keys::Item, i: usize, on: bool, k: &Kit) -> El {
     }
     r = r.child(crate::ui::list::el_spacer());
     if !it.keys.is_empty() {
-        r = r.child(kbd(&it.keys, k));
+        r = r.child(kbd(&it.keys, k).a11y_hidden()).description(format!("Shortcut: {}", keys::shown(&it.keys)));
     }
     if on {
         r = r.fill(crate::theme::selected(k));
     }
     let act = it.act.clone();
-    r.on_press(move |s: &mut App, tx: &mut Tx| {
-        s.palette_open = false;
-        keys::run(s, act.clone(), tx);
-    }).key(format!("pal-{i}"))
+    r.role("option").label(format!("{} {}", it.title, it.detail)).a11y_selected(on)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            s.palette_open = false;
+            keys::run(s, act.clone(), tx);
+        }).key(format!("pal-{i}"))
 }
 
 pub fn palette(s: &App, k: &Kit, layer: &mut Vec<El>) {
@@ -74,6 +75,8 @@ pub fn palette(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let n = items.items.len() + items.papers.len();
     let at = s.palette_at.min(n.saturating_sub(1));
     let input = TextInput::new(&s.palette_query)
+        .label("Go to a paper, page or command")
+        .active_descendant((n > 0).then(|| format!("pal-{at}")))
         .placeholder("Go to a paper, a page or a command…")
         .on_edit(|s: &mut App| &mut s.palette_query)
         .on_change(|s: &mut App, _: &mut Tx| s.palette_at = 0)
@@ -142,7 +145,7 @@ pub fn palette(s: &App, k: &Kit, layer: &mut Vec<El>) {
             col()
                 .w_full()
                 .child(row().w_full().gap(10.0).items_center().px(12.0).py(10.0).border_sides([0.0, 0.0, 1.0, 0.0], c.border_weak).child(icon(g::SEARCH, GLYPH, c.text_faint, k)).child(input.grow(1.0)))
-                .child(col().key("palette-list").w_full().h(420.0).px(6.0).py(6.0).scroll(ScrollSpec::default()).child(list))
+                .child(col().key("palette-list").role("listbox").label("Results").w_full().h(420.0).px(6.0).py(6.0).scroll(ScrollSpec::default()).child(list))
                 .child(footer.px(12.0).py(8.0).border_sides([1.0, 0.0, 0.0, 0.0], c.border_weak)),
         )
         .open(true)
@@ -244,9 +247,10 @@ pub fn hint(s: &App, k: &Kit) -> El {
     row()
         .gap(10.0)
         .items_center()
-        .child(row().gap(4.0).items_center().child(kbd("⌘P", k)).child(text("go to").font(k.ty.small).color(c.text_faint)))
-        .child(row().gap(4.0).items_center().child(kbd("?", k)).child(text("keys").font(k.ty.small).color(c.text_faint)))
-        .role("button")
-        .help("All the keyboard shortcuts")
-        .on_press(|s: &mut App| s.help_open = true)
+        .child(row().gap(4.0).items_center().min_h(24.0).role("button").keyboard(k)
+            .child(kbd("⌘P", k)).child(text("go to").font(k.ty.small).color(c.text_faint))
+            .help("Go to a paper, page or command").on_press(keys::open_palette).key("go-to-btn"))
+        .child(row().gap(4.0).items_center().min_h(24.0).role("button").keyboard(k)
+            .child(kbd("?", k)).child(text("keys").font(k.ty.small).color(c.text_faint))
+            .help("All the keyboard shortcuts").on_press(|s: &mut App| s.help_open = true).key("keys-btn"))
 }

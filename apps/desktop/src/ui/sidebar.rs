@@ -108,7 +108,7 @@ pub fn sidebar(s: &App, k: &Kit) -> El {
         .collect();
     if s.collection_adding {
         rows.push(
-            TextInput::new(&s.collection_edit)
+            TextInput::new(&s.collection_edit).label("New collection name")
                 .placeholder("Collection name")
                 .on_edit(|s: &mut App| &mut s.collection_edit)
                 .on_submit(|s: &mut App, _: &mut Tx| {

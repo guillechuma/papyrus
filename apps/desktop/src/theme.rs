@@ -22,7 +22,7 @@ pub const FAMILY: &str = "OpenMono Nerd";
 
 pub const SECTION_GAP: f32 = 24.0;
 
-pub fn kit(dark: bool) -> Kit {
+pub fn kit(dark: bool, touch: bool) -> Kit {
     let (bg, fg): (u32, u32) = if dark { (0x161b22, 0xdfe4ec) } else { (0xeef0e6, 0x1e232b) };
     let seed = if dark {
         // Night desk: deep blue-grey, pale ink, a light fountain-pen blue.
@@ -31,7 +31,13 @@ pub fn kit(dark: bool) -> Kit {
         // Notebook paper with a faint green-grey cast, blue-black ink, fountain-pen blue.
         PaletteSeed { bg: Color::srgb(bg), fg: Color::srgb(fg), accent: hex("#2c50bd").unwrap() }
     };
-    let mut k = Kit::from_palette(seed);
+    let mut k = Kit::from_palette(seed).with_touch_controls(touch);
+    if touch {
+        k.metrics.segmented = Some(rune_kit::SegmentedMetrics {
+            height: 44.0,
+            ..rune_kit::SegmentedMetrics::kit(&k)
+        });
+    }
     // Surfaces are paper with a little ink in it, never tinted by the accent: cards and
     // panels read as sheets on the desk.
     let steps = if dark { [0.045, 0.085, 0.125, 0.165] } else { [0.018, 0.033, 0.048, 0.063] };
@@ -40,6 +46,16 @@ pub fn kit(dark: bool) -> Kit {
     k.c.layer_02 = layer(steps[1]);
     k.c.layer_03 = layer(steps[2]);
     k.c.layer_04 = layer(steps[3]);
+    // Rune's faint token targets 3:1. We also use it for small, meaningful text.
+    k.c.text_faint = Color::srgb(if dark { 0xa2adbb } else { 0x525d68 });
+    k.c.text_muted = Color::srgb(if dark { 0xbac4d0 } else { 0x404c59 });
+    k.c.icon_faint = k.c.text_faint;
+    k.c.border_focus = seed.accent;
+    // The text editor inside the field, not just its surrounding frame, takes clicks.
+    k.ty.ui_compact.line_height = k.ty.ui_compact.line_height.max(24.0);
+    let mut buttons = rune_kit::ButtonMetrics::kit(&k);
+    buttons.small.height = 24.0;
+    k.metrics.button = Some(buttons);
     k.c.surface_raised = if dark { layer(steps[0]) } else { seed.bg.mix(hex("#ffffff").unwrap(), 0.55) };
     k.c.surface_raised_hover = layer(steps[2]);
     // A dialog dims the desk behind it enough to read as on top of it.
@@ -57,9 +73,9 @@ fn tint(from: u32, to: u32, t: f32) -> Color {
     Color::srgb_u8(part(16), part(8), part(0))
 }
 
-/// The one fill for what is selected, wherever it is: the sidebar's own.
+/// Opaque so the contrast of text in selected rows is independent of the panel below.
 pub fn selected(k: &Kit) -> Color {
-    k.c.pressed
+    Color::srgb(if k.dark { 0x2a3038 } else { 0xdfe2d9 })
 }
 
 /// Highlighter: the fill behind marked text, and the ink to set on it.
@@ -205,6 +221,22 @@ impl App {
     }
 }
 
+/// Shared behavior for hand-built controls. Kit widgets already supply their own.
+pub trait Control {
+    fn keyboard(self, k: &Kit) -> El;
+    fn touch_target(self, k: &Kit) -> El;
+}
+
+impl Control for El {
+    fn keyboard(self, k: &Kit) -> El {
+        self.focusable(true).press_on_return().focus_ring(2.0, 0.0, k.c.border_focus)
+    }
+
+    fn touch_target(self, k: &Kit) -> El {
+        if k.touch_controls() { self.min_w(44.0).min_h(44.0) } else { self }
+    }
+}
+
 /// Glyphs come in three sizes: beside small words, beside or as a control, and alone on an
 /// empty page.
 pub const GLYPH_SMALL: f32 = 10.0;
@@ -227,7 +259,7 @@ pub fn card(el: El, k: &Kit) -> El {
 
 /// An icon glyph in a fixed square so rows line up.
 pub fn icon(glyph: &str, size: f32, color: Color, k: &Kit) -> El {
-    row().size(size + 4.0, size + 4.0).center().child(text(glyph.to_owned()).font(style(k.ty.ui, size, 400.0)).color(color))
+    row().size(size + 4.0, size + 4.0).center().a11y_hidden().child(text(glyph.to_owned()).font(style(k.ty.ui, size, 400.0)).color(color))
 }
 
 /// Status colour and glyph.
@@ -254,9 +286,17 @@ pub fn status_look(s: Status, k: &Kit) -> (Color, &'static str) {
     }
 }
 
+/// A named control with a decorative glyph that readers should not pronounce.
+pub fn action_chip(symbol: &str, name: &str, fg: Color, bg: Color, k: &Kit) -> El {
+    row().min_h(24.0).touch_target(k).px(8.0).radius(12.0).fill(bg).items_center().gap(4.0)
+        .label(name.to_owned())
+        .child(icon(symbol, GLYPH_SMALL, fg, k))
+        .child(text(name.to_owned()).font(k.ty.small).color(fg).truncate().shrink())
+}
+
 /// A small rounded label.
 pub fn chip(label: &str, fg: Color, bg: Color, k: &Kit) -> El {
-    row().h(22.0).px(8.0).radius(11.0).fill(bg).items_center().gap(4.0).child(text(label.to_owned()).font(k.ty.small).color(fg))
+    row().min_h(24.0).px(8.0).radius(12.0).fill(bg).items_center().gap(4.0).child(text(label.to_owned()).font(k.ty.small).color(fg))
 }
 
 /// "2 minutes ago" style.
@@ -284,8 +324,8 @@ pub fn gbtn(glyph: &str, help: &str, k: &Kit) -> El {
         .role("button")
         .label(help.to_owned())
         .help(help.to_owned())
-        .focusable(true)
-        .child(text(glyph.to_owned()).font(style(k.ty.ui, glyph_size, 400.0)).color(k.c.icon_muted))
+        .keyboard(k)
+        .child(text(glyph.to_owned()).font(style(k.ty.ui, glyph_size, 400.0)).color(k.c.icon_muted).a11y_hidden())
 }
 
 /// The words a search or a followed topic is made of, lowercased, for [`mark`]: as the search
@@ -333,6 +373,28 @@ pub fn mark(el: El, terms: &[String], k: &Kit) -> El {
 #[cfg(test)]
 mod mark_tests {
     use super::*;
+
+    #[test]
+    fn text_and_focus_contrast_on_paper_and_panels() {
+        for dark in [false, true] {
+            let k = kit(dark, false);
+            let c = &k.c;
+            for bg in [c.page, c.layer_01, c.layer_02, c.layer_03, c.layer_04, selected(&k)] {
+                assert_eq!(bg.a, 1.0);
+                let contrast = |ink: Color| {
+                    let a = ink.luminance() * ink.a + bg.luminance() * (1.0 - ink.a);
+                    let b = bg.luminance();
+                    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+                };
+                for ink in [c.text_base, c.text_muted, c.text_faint, c.text_accent] {
+                    assert!(contrast(ink) >= 4.5, "{ink:?} on {bg:?}: {}", contrast(ink));
+                }
+                for ink in [c.border_focus, c.icon_muted, c.icon_faint] {
+                    assert!(contrast(ink) >= 3.0, "{ink:?} on {bg:?}: {}", contrast(ink));
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_little_ink_stays_dark() {

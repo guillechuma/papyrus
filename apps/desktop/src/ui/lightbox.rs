@@ -2,7 +2,7 @@
 //! the paper's figures, Escape closes.
 
 use crate::state::App;
-use crate::theme::{g, gbtn};
+use crate::theme::{Control, g, gbtn};
 use rune::{El, Key, KeyEvent, Tx, row, text};
 use rune_kit::{Kit, Preview};
 
@@ -30,7 +30,7 @@ pub fn lightbox(s: &App, k: &Kit, window: (f32, f32), reduced_motion: bool, safe
         .radius(16.0)
         .fill(c.layer_01)
         .child(text(format!("p. {page}")).font(k.ty.small).color(c.text_accent))
-        .role("link")
+        .role("link").keyboard(k).touch_target(k).label(format!("p. {page}, open PDF"))
         .cursor(rune::Cursor::Pointer)
         .help("Open the PDF at this page")
         .on_press(move |s: &mut App| {
@@ -42,7 +42,7 @@ pub fn lightbox(s: &App, k: &Kit, window: (f32, f32), reduced_motion: bool, safe
     // the figure alone.
     let compact = s.compact.get();
     layer.push(rune::el().absolute(0.0, 0.0).w_full().h_full().fill(if compact { c.page } else { c.scrim }).key("lightbox-scrim"));
-    let image = rune::el().pixels(&f.pixels).fill(rune::Color::WHITE).radius(k.radius.sm).key(format!("lightbox-{i}"));
+    let image = rune::el().role("image").label(f.figure.label.clone()).pixels(&f.pixels).fill(rune::Color::WHITE).radius(k.radius.sm).key(format!("lightbox-{i}"));
     let preview = Preview::new(|s: &mut App| &mut s.zoom, [w as f32, h as f32], image).label(f.figure.label.clone());
     // Beside the zoom buttons there is no room for the rest on a phone: it goes on top.
     let (preview, above) = if compact {
