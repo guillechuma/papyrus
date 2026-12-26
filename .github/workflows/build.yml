@@ -61,6 +61,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: command -v rune || scripts/package.sh --rune
       - run: scripts/package.sh dist
+      - name: Install the .deb and draw a window
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./dist/*.deb
+          papyrus --snap "$RUNNER_TEMP/window.png" --scene overview --settle
+          test -s "$RUNNER_TEMP/window.png"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: papyrus-${{ matrix.name }}

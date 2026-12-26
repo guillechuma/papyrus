@@ -31,6 +31,21 @@ archive() {
   tar -C "$work" -czf "$out/$1.tar.gz" papyrus-cli LICENSE
 }
 
+# better_deb <from> <to>: Rune's .deb leaves out its folders, the libraries it opens, and what it is.
+better_deb() {
+  dpkg-deb -R "$1" "$work/deb"
+  sed -i '/^Description:/d' "$work/deb/DEBIAN/control"
+  cat >> "$work/deb/DEBIAN/control" <<'CONTROL'
+Depends: libc6 (>= 2.35), libgcc-s1, libfontconfig1, libvulkan1, libwayland-client0, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0
+Recommends: mesa-vulkan-drivers, xdg-utils
+Homepage: https://github.com/guillechuma/papyrus
+Description: Scientific paper reader, summarizer and knowledge base
+ Keeps your papers and what they found, read for you by Claude Code, pi or
+ Codex, whichever you have.
+CONTROL
+  dpkg-deb --build --root-owner-group "$work/deb" "$2"
+}
+
 case "$(uname -s)" in
   Darwin)
     export MACOSX_DEPLOYMENT_TARGET=13.0
@@ -81,7 +96,7 @@ case "$(uname -s)" in
     APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$arch rune bundle -p papyrus --bin-path "$work/papyrus" \
       --icon apps/desktop/assets/icon/papyrus.png --category Science --format deb,appimage \
       --appimagetool "$work/appimagetool" --appimage-runtime-file "$work/runtime" -o "$work/app"
-    cp "$work"/app/*.deb "$out/papyrus-$v-linux-$label.deb"
+    better_deb "$work"/app/*.deb "$out/papyrus-$v-linux-$label.deb"
     cp "$work"/app/*.AppImage "$out/papyrus-$v-linux-$label.AppImage"
     archive "papyrus-cli-$v-linux-$label"
     ;;
