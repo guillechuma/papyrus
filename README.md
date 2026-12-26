@@ -14,7 +14,10 @@ links it to the related ones you have. Then you can search, question and compare
 It runs on Mac and Linux, the iPhone and iPad, and in a terminal. An always-on computer, such as a Raspberry
 Pi, can hold the library and do the reading for all your devices.
 
-![A tour: a paper's overview, results, figures and PDF, then an answer drawn from the library](docs/images/tour.gif)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tour-dark.gif">
+  <img src="docs/images/tour.gif" alt="A tour: a paper's overview, results, figures and PDF, then an answer drawn from the library">
+</picture>
 
 **Download 0.1.0:** [Mac](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-macos-universal.dmg) ·
 [Ubuntu, Debian](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-x64.deb) ·
