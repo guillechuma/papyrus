@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Bumped when finding figures improves, so older indexes are made again.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Rendering resolution: sharp on a Retina screen at the width the app shows them.
 const DPI: f32 = 200.0;
 /// A band thinner than this (points) holds no figure.
@@ -56,6 +56,11 @@ pub fn label(caption: &str) -> Option<String> {
     Some(format!("Figure {n}"))
 }
 
+/// Whether a caption's label ends in a bar, as Nature's do; no sentence of the text opens so.
+fn barred(caption: &str) -> bool {
+    caption.split_once('|').is_some_and(|(before, _)| before.split_whitespace().count() <= 4 && before.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == ' '))
+}
+
 fn union(a: Rect, b: Rect) -> Rect {
     Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }
 }
@@ -69,6 +74,26 @@ struct Found {
     page: usize,
     rect: Rect,
     caption: String,
+    /// Nothing but its place under the caption says it is the caption's.
+    guessed_below: bool,
+}
+
+/// Leave out what a caption took from under it that is another's: a caption alone on the page
+/// after its figure would show the next figure as its own.
+fn drop_taken(found: &mut Vec<Found>) {
+    let area = |r: &Rect| (r.x1 - r.x0).max(0.0) * (r.y1 - r.y0).max(0.0);
+    let taken: Vec<bool> = (0..found.len())
+        .map(|i| {
+            let f = &found[i];
+            f.guessed_below
+                && found.iter().enumerate().any(|(j, o)| {
+                    let both = Rect { x0: f.rect.x0.max(o.rect.x0), y0: f.rect.y0.max(o.rect.y0), x1: f.rect.x1.min(o.rect.x1), y1: f.rect.y1.min(o.rect.y1) };
+                    j != i && o.page == f.page && !o.guessed_below && area(&both) > 0.5 * area(&f.rect)
+                })
+        })
+        .collect();
+    let mut taken = taken.into_iter();
+    found.retain(|_| !taken.next().unwrap_or(false));
 }
 
 /// What is written on a page that a figure doesn't reach over.
@@ -201,8 +226,9 @@ fn plain(i: &reader_export::Inline) -> String {
 fn caption_of(b: &Block) -> Option<String> {
     match b {
         Block::Caption(t) => Some(plain(t)),
-        // A caption set as a paragraph that opens with its label in bold ("Fig 1." in PLOS).
-        Block::Para(t) if t.first().is_some_and(|s| s.bold) && label(&plain(t)).is_some() => Some(plain(t)),
+        // A caption set as a paragraph that opens with its label in bold ("Fig 1." in PLOS), or
+        // with a bar after it ("Figure 1 | Coverage of…" in Nature).
+        Block::Para(t) => Some(plain(t)).filter(|p| label(p).is_some() && (t.first().is_some_and(|s| s.bold) || barred(p))),
         _ => None,
     }
 }
@@ -295,18 +321,20 @@ fn find(doc: &Document, cancel: &CancelToken) -> Result<Vec<Found>> {
                             Some((fp, f)) if fp == page && (f.x0..f.x1).contains(&cx) && (f.y0..f.y1).contains(&cy) => union(r, f),
                             _ => r,
                         };
-                        out.push(Found { page, rect, caption: caption.clone() });
+                        out.push(Found { page, rect, caption: caption.clone(), guessed_below: false });
                     }
                 } else if label.is_some()
                     && let Some((page, rect)) = free
                 {
-                    out.push(Found { page, rect, caption });
+                    let guessed_below = b.source.iter().filter(|s| s.page == page).all(|s| s.rect.y1 <= rect.y0);
+                    out.push(Found { page, rect, caption, guessed_below });
                 }
             }
             (Block::Page { .. }, _, _) => {}
             _ => waiting.clear(),
         }
     }
+    drop_taken(&mut out);
     Ok(out)
 }
 
@@ -347,6 +375,26 @@ mod tests {
         assert_eq!(label("Extended Data Fig. 1 | Performance").as_deref(), Some("Extended Data Figure 1"));
         assert_eq!(label("Table 1 Methods"), None);
         assert_eq!(label("Figures were made with R"), None);
+    }
+
+    #[test]
+    fn a_bar_after_the_label_makes_a_caption() {
+        for yes in ["Figure 1 | Coverage of the gut", "Fig. 4 | Phylogenetic distribution", "Extended Data Fig. 1 | Performance"] {
+            assert!(barred(yes) && label(yes).is_some(), "{yes}");
+        }
+        for no in ["Figure 1 shows the coverage", "Figure 2 gives P(a | b) for each", "Fig. 3b, the values |x| fall"] {
+            assert!(!barred(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_caption_does_not_take_the_next_figure() {
+        let r = |y0, y1| Rect { x0: 40.0, y0, x1: 555.0, y1 };
+        let f = |page, rect, caption: &str, guessed_below| Found { page, rect, caption: caption.into(), guessed_below };
+        // Nature Communications: Figure 4's caption is on the page after it, over Figure 5.
+        let mut found = vec![f(9, r(165.0, 470.0), "Fig. 4 |", true), f(9, r(165.0, 470.0), "Fig. 5 |", false), f(10, r(165.0, 470.0), "Fig. 6 |", true)];
+        drop_taken(&mut found);
+        assert_eq!(found.iter().map(|f| f.caption.as_str()).collect::<Vec<_>>(), ["Fig. 5 |", "Fig. 6 |"]);
     }
 
     #[test]
