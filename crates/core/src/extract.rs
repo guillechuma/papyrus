@@ -20,7 +20,7 @@ pub fn pdf_to_markdown(path: &Path) -> Result<Extracted> {
     let opts = reader_export::Options { page_markers: true, ..reader_export::Options::default() };
     let mut bytes = Vec::new();
     reader_export::export(&doc, &pages, &opts, None, &CancelToken::new(), &mut bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let markdown = String::from_utf8_lossy(&bytes).into_owned();
+    let markdown = join_soft_hyphens(&String::from_utf8_lossy(&bytes));
     let info = doc.info();
     let head: String = markdown.chars().take(20_000).collect();
     let doi = arxiv_doi(&doc).or_else(|| [info.subject.as_deref(), info.keywords.as_deref(), Some(head.as_str())].into_iter().flatten().find_map(crate::fetch::find_doi));
@@ -49,7 +49,29 @@ fn printed_doi(doc: &Document) -> Option<String> {
     [info.subject.as_deref(), info.keywords.as_deref(), Some(head.as_ref())].into_iter().flatten().find_map(crate::fetch::find_doi)
 }
 
+/// Words split at the end of a line by a soft hyphen, whole again. Darkline passes the hyphen on
+/// where the PDF says it is one, unseen but in the way of searches and of quotes matched exactly.
+pub fn join_soft_hyphens(text: &str) -> String {
+    let mut parts = text.split('\u{ad}');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        out.push_str(p.trim_start_matches(' '));
+    }
+    out
+}
+
 /// Text with enough words to be worth summarizing (scans without a text layer have none).
 pub fn has_text(md: &str) -> bool {
     md.split_whitespace().filter(|w| w.chars().any(char::is_alphabetic)).take(300).count() >= 300
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soft_hyphens_join_the_word_they_split() {
+        assert_eq!(join_soft_hyphens("core poly\u{ad} saccharide use, MetaS\u{ad}PAdes"), "core polysaccharide use, MetaSPAdes");
+        assert_eq!(join_soft_hyphens("the end\u{ad}\n\nA well-known start"), "the end\n\nA well-known start");
+    }
 }

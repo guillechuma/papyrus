@@ -194,7 +194,7 @@ pub fn page_rgba(pdf: &Path, page: usize, width: u32) -> Result<(u32, u32, Vec<u
 }
 
 fn plain(i: &reader_export::Inline) -> String {
-    i.iter().map(|s| s.text.as_str()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::extract::join_soft_hyphens(&i.iter().map(|s| s.text.as_str()).collect::<String>()).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// What a block says as a figure's or table's caption.

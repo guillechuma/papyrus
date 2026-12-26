@@ -846,7 +846,7 @@ impl App {
     /// Take the PDF's selected passage as a highlight draft.
     pub fn capture_highlight(&mut self) -> bool {
         let Some(id) = self.selected else { return false };
-        let quote = self.pdf.selected_text().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
+        let quote = self.pdf.selected_text().map(|t| papyrus_core::extract::join_soft_hyphens(&t.split_whitespace().collect::<Vec<_>>().join(" "))).filter(|t| !t.is_empty());
         let Some(quote) = quote else {
             self.notify("Select a passage in the PDF first, then highlight it", true);
             return false;

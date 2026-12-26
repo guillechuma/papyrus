@@ -737,7 +737,7 @@ checksum = "adbed896e99325bc312778bb9c9c289d795d51c12775c44dd5e4352f679c7e46"
 [[package]]
 name = "hayro-cmap"
 version = "0.1.1"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "brotli",
  "hayro-postscript",
@@ -746,7 +746,7 @@ dependencies = [
 [[package]]
 name = "hayro-font"
 version = "0.5.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "bitflags",
  "hayro-cmap",
@@ -761,7 +761,7 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.9.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "bitflags",
  "hayro-cmap",
@@ -777,7 +777,7 @@ dependencies = [
 [[package]]
 name = "hayro-jbig2"
 version = "0.4.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "fearless_simd 1.3.0",
  "hayro-ccitt",
@@ -786,7 +786,7 @@ dependencies = [
 [[package]]
 name = "hayro-jpeg2000"
 version = "0.5.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "fearless_simd 1.3.0",
 ]
@@ -800,7 +800,7 @@ checksum = "bc2d80da85f31c3fdc0366431f44cfd645a9da1e242ed1f4a61f213d9765660f"
 [[package]]
 name = "hayro-syntax"
 version = "0.9.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "brotli-decompressor",
  "flate2",
@@ -1489,7 +1489,7 @@ dependencies = [
 [[package]]
 name = "reader-3d"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "bytemuck",
  "flate2",
@@ -1501,7 +1501,7 @@ dependencies = [
 [[package]]
 name = "reader-core"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "ab_glyph_rasterizer",
  "blake3",
@@ -1532,7 +1532,7 @@ dependencies = [
 [[package]]
 name = "reader-export"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "image-webp",
  "jpeg-encoder",
@@ -1545,7 +1545,7 @@ dependencies = [
 [[package]]
 name = "reader-ops"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "aes",
  "fax",
@@ -1580,7 +1580,7 @@ dependencies = [
 [[package]]
 name = "reader-rune-view"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "libc",
  "reader-core",
@@ -1593,7 +1593,7 @@ dependencies = [
 [[package]]
 name = "reader-view-core"
 version = "1.0.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "reader-core",
  "rune",
@@ -3041,7 +3041,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "vello_common"
 version = "0.3.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "bytemuck",
  "fearless_simd 0.7.0",
@@ -3056,7 +3056,7 @@ dependencies = [
 [[package]]
 name = "vello_cpu"
 version = "0.3.0"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "bytemuck",
  "crossbeam-channel",
@@ -3517,7 +3517,7 @@ checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
 [[package]]
 name = "zune-jpeg"
 version = "0.5.15"
-source = "git+https://github.com/anomalyco/darkline?rev=64817acae1bfa42772c6aabe83eb4190c5f1eb6a#64817acae1bfa42772c6aabe83eb4190c5f1eb6a"
+source = "git+https://github.com/anomalyco/darkline?rev=bcbc83be3ab753d9f101e68c66ba2096475ed6da#bcbc83be3ab753d9f101e68c66ba2096475ed6da"
 dependencies = [
  "zune-core",
 ]
