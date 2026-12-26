@@ -28,6 +28,7 @@
 //! ```
 
 mod http;
+mod jobs;
 pub mod tailscale;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -47,6 +48,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use http::{Listener, Request, Response, Service};
+use jobs::{JobState, Jobs};
 
 /// The port when none is given.
 pub use papyrus_core::homebase::DEFAULT_PORT;
@@ -103,12 +105,6 @@ impl Guard {
     }
 }
 
-enum JobState {
-    Running,
-    Done(String),
-    Failed(String),
-}
-
 struct Shared {
     root: PathBuf,
     spare: Mutex<Vec<Library>>,
@@ -118,8 +114,7 @@ struct Shared {
     queue: Arc<Queue>,
     guard: Guard,
     serving: String,
-    jobs: Arc<Mutex<HashMap<u64, JobState>>>,
-    next_job: AtomicU64,
+    jobs: Arc<Jobs>,
     /// Papers came in with PDFs whose figures are still to be found.
     figures: mpsc::Sender<()>,
 }
@@ -161,7 +156,7 @@ impl Server {
         drop(lib);
 
         let (figures, wanted) = mpsc::channel();
-        let shared = Arc::new(Shared { spare: Mutex::default(), edits: Mutex::default(), root: opts.root.clone(), queue: queue.clone(), guard, jobs: Arc::default(), serving, next_job: AtomicU64::new(1), figures });
+        let shared = Arc::new(Shared { spare: Mutex::default(), edits: Mutex::default(), root: opts.root.clone(), queue: queue.clone(), guard, jobs: Arc::default(), serving, figures });
         let http = Listener::start(SocketAddr::new(ip, opts.port), http::SILENCE, shared.clone()).with_context(|| format!("listening on {ip}:{}", opts.port))?;
 
         let root = opts.root.clone();
@@ -499,7 +494,7 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
             if body.question.trim().is_empty() {
                 return Err(bad("Ask a question"));
             }
-            Ok(Reply::Json(json!({ "job": start_job(shared, move |lib| lib.ask(&body.question)) })))
+            Ok(Reply::Json(json!({ "job": start_job(shared, move |lib| lib.ask(&body.question))? })))
         }
         ("POST", ["v1", "compare"]) => {
             #[derive(Deserialize)]
@@ -513,12 +508,11 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
             if ids.len() < 2 {
                 return Err(bad("Pick at least two papers to compare"));
             }
-            Ok(Reply::Json(json!({ "job": start_job(shared, move |lib| lib.compare(&ids, &body.focus).map(|(text, _)| text)) })))
+            Ok(Reply::Json(json!({ "job": start_job(shared, move |lib| lib.compare(&ids, &body.focus).map(|(text, _)| text))? })))
         }
         ("GET", ["v1", "jobs", id]) => {
             let id: u64 = id.parse().map_err(|_| Fail(404, "No such job".into()))?;
-            let jobs = shared.jobs.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(Reply::Json(match jobs.get(&id) {
+            Ok(Reply::Json(match shared.jobs.state(id) {
                 Some(JobState::Running) => json!({ "state": "running" }),
                 Some(JobState::Done(answer)) => json!({ "state": "done", "answer": answer }),
                 Some(JobState::Failed(error)) => json!({ "state": "failed", "error": error }),
@@ -559,21 +553,10 @@ fn status(shared: &Shared, lib: &Library, query: &HashMap<String, String>) -> Re
     })))
 }
 
-/// Run a question or comparison on a thread of its own; its answer is kept under the job's id.
-fn start_job(shared: &Shared, work: impl FnOnce(&Library) -> Result<String> + Send + 'static) -> u64 {
-    let id = shared.next_job.fetch_add(1, Ordering::SeqCst);
-    shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(id, JobState::Running);
+/// Run a question or comparison when its turn comes; its answer is kept under the job's id.
+fn start_job(shared: &Shared, work: impl FnOnce(&Library) -> Result<String> + Send + 'static) -> Result<u64, Fail> {
     let root = shared.root.clone();
-    let jobs = shared.jobs.clone();
-    std::thread::spawn(move || {
-        let r = Library::open(&root).and_then(|lib| work(&lib));
-        let state = match r {
-            Ok(answer) => JobState::Done(answer),
-            Err(e) => JobState::Failed(format!("{e:#}")),
-        };
-        jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(id, state);
-    });
-    id
+    shared.jobs.start(move || work(&Library::open(&root)?)).map_err(|e| Fail(503, format!("{e:#}")))
 }
 
 fn json_body<T: serde::de::DeserializeOwned>(req: &mut Request) -> Result<T, Fail> {
