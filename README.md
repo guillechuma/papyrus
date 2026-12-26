@@ -60,17 +60,18 @@ Nearly everything has a key: press **?** to see them, and **⌘P** to go to anyt
 | | What you get | Reads papers itself |
 |---|---|---|
 | **Mac** | The full app, and `papyrus-cli` | Yes, or through a home base |
+| **Linux PC** | The same app and `papyrus-cli`. New, and tried only on Ubuntu | Yes, or through a home base |
 | **iPhone, iPad** | The same app, laid out for touch | No, it needs a home base |
 | **Raspberry Pi, Linux server** | `papyrus-cli`, also as the home base | Yes |
 | **Terminal, scripts, agents** | `papyrus-cli`, with JSON output and a skill for coding agents | Yes, or through a home base |
 
 Two ways to use it:
 
-- **One Mac.** The library is a folder on it, and it reads the papers. Nothing else to set up.
+- **One computer.** The library is a folder on it, and it reads the papers. Nothing else to set up.
 - **Several devices.** One always-on computer is the [home base](#home-base). Every device keeps a
   copy to read offline, and changes sync over your own Tailscale network.
 
-The app is written to run on Linux and Windows too, but hasn't been tested there.
+The app is written to run on Windows too, but hasn't been tested there.
 
 ![Papyrus on a phone: the list, a paper, an answer](docs/images/phone.png)
 
@@ -102,6 +103,16 @@ everything and takes a while. Then:
 
 To update, run `git pull` and the script again. To remove it, delete `~/Applications/Papyrus.app`
 and run `cargo uninstall papyrus papyrus-cli`. Your library stays in `~/Papyrus`.
+
+**The app on Linux.** It needs a graphics driver with Vulkan, which current desktops have. On Ubuntu
+22.04 or later:
+
+```sh
+sudo apt install build-essential curl git libxkbcommon-dev libwayland-dev
+scripts/package.sh --rune               # Rune's packager, once
+scripts/package.sh                      # makes a .deb, an AppImage and papyrus-cli in dist/
+sudo apt install ./dist/papyrus-*.deb
+```
 
 **Only the terminal program**, on a Mac or Linux:
 
@@ -260,15 +271,15 @@ flowchart LR
   server --> reader
 ```
 
-Without a home base, the Mac app and `papyrus-cli` hold the library and run the reader themselves.
+Without a home base, the desktop app and `papyrus-cli` hold the library and run the reader themselves.
 
 | | |
 |---|---|
-| `apps/desktop` | The app: one crate for macOS and iOS |
+| `apps/desktop` | The app: one crate for macOS, Linux and iOS |
 | `crates/core` | The library: papers, reading, search, figures, import and export, sync |
 | `crates/server` | The home base |
 | `crates/cli` | `papyrus-cli` |
-| `scripts` | Installing on a Mac, building for iOS, daily backups |
+| `scripts` | Installing on a Mac, making the packages, building for iOS, daily backups |
 | `skills/papyrus` | The guide for coding agents |
 | `docs` | The [guide](docs/guide.md), and [how the home base works](docs/home-base.md) |
 
