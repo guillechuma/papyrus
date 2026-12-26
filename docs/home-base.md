@@ -27,7 +27,7 @@ GET  /v1/changes?since=N          records changed after N, as they are now (sync
 POST /v1/ops                      {"ops": [...], "ids": [...]}: a device's edits and requests (sync push)
 GET  /v1/files/<path>             a paper's PDF, text or figure (ETag: its content hash)
 PUT  /v1/pdfs/<key>               the PDF for a paper; POST /v1/pdfs?name=… adds a new one
-PUT  /v1/reading                  {"model", "effort", "show_figures"}: how it reads from now on
+PUT  /v1/reading                  {"harness", "model", "effort", "show_figures"}: how it reads from now on
 GET  /v1/queue                    what is being read and what waits
 GET  /v1/papers                   which papers it has (key, DOI, PDF hash)
 GET  /v1/backup                   every file, for a backup; …/library.db and …/file?path= give them
