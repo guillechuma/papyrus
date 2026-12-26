@@ -2,5 +2,6 @@
 *.png
 !docs/images/*.png
 !apps/desktop/ios/icon.png
+!apps/desktop/assets/icon/papyrus.png
 !apps/desktop/assets/icon/Papyrus.icon/Assets/*.png
 /dist
