@@ -36,7 +36,8 @@ Pi, can hold the library and do the reading for all your devices.
 **Read**
 - Every finding and number says which PDF page it is on. Click it to check it at the source.
 - Figures are cut out with their captions, to browse and zoom.
-- Read the PDF itself, with dark pages, find, highlights with comments, and a way back after a link.
+- Read the PDF itself, with its contents beside it, dark pages, find, and highlights with comments.
+- Copy a table from a PDF as CSV.
 - Read a paper again with another model or thinking level; earlier readings are kept.
 
 **Connect**

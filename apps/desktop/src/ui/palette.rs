@@ -178,6 +178,7 @@ fn glyph(act: &Act) -> &'static str {
         Act::OpenPdf => g::EXTERNAL,
         Act::DarkPages => g::MOON,
         Act::FindInPdf => g::SEARCH,
+        Act::PdfContents => g::BARS,
         Act::PdfBack => g::ARROW_LEFT,
         Act::PdfForward => g::ARROW_RIGHT,
         Act::CopyLink => g::LINK,

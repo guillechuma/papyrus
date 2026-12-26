@@ -5,6 +5,7 @@ pub mod agent;
 pub mod answers;
 pub mod archive;
 pub mod backup;
+pub mod contents;
 pub mod bibimport;
 pub mod db;
 pub mod extract;

@@ -66,6 +66,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let changed = changed | s.keep_page_theme();
     let changed = changed | s.pdf_touch.poll(&mut s.pdf, now, tx);
     let changed = changed | s.pdf.poll(tx) | s.pdf_tiles_changed();
+    s.keep_contents();
     s.math.changed() | s.zoom.poll(now, tx) | changed
 }
 
@@ -92,6 +93,11 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         s.show_page(0);
         s.pdf_find = Some(rune::TextEdit::new("microbiome"));
         s.pdf_find_changed();
+    }),
+    ("pdf-contents", |s| {
+        ready(s);
+        s.show_page(0);
+        s.contents_open = true;
     }),
     ("reading", |s| { ready(s); s.tab = Tab::Results; s.reading = true; }),
     ("unread", |s| {
@@ -317,6 +323,10 @@ static SCENES: &[(&str, fn(&mut App))] = &[
         s.show_page(2);
         s.pdf_find = Some(rune::TextEdit::new("resistance"));
         s.pdf_find_changed();
+    }),
+    ("phone-pdf-contents", |s| {
+        phone_paper(s, Tab::Pdf);
+        s.contents_open = true;
     }),
     ("phone-figures", |s| phone_paper(s, Tab::Figures)),
     ("phone-reread", |s| {

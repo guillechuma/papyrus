@@ -68,6 +68,8 @@ pub enum Cmd {
     SyncNow,
     /// A small picture of a PDF page (zero-based), for a `[p. N]` preview.
     PagePreview(i64, usize),
+    /// The sections and tables of a paper's PDF.
+    LoadContents(i64),
     /// (paper, page, quote, comment)
     AddHighlight(i64, usize, String, String),
     SetHighlightComment(i64, String),
@@ -124,6 +126,7 @@ pub enum Ev {
     Refs(i64, Result<Vec<Reference>, String>),
     Figures(i64, Result<Vec<Shown>, String>),
     PagePreview(i64, usize, Option<rune::Pixels>),
+    Contents(i64, Result<papyrus_core::contents::Contents, String>),
     /// A paper's files came from the home base, or couldn't.
     Files(i64, Result<(), String>),
     History(i64, Vec<SummaryVersion>),
@@ -699,6 +702,17 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                     // Twice the card's width, for a sharp picture on a Retina screen.
                                     let px = pdf.and_then(|p| papyrus_core::figures::page_rgba(&p, page, 760).ok()).map(|(w, h, rgba)| rune::Pixels::from_rgba(w, h, rgba));
                                     let _ = ev.send(Ev::PagePreview(id, page, px));
+                                    wake();
+                                });
+                                false
+                            }
+                            Cmd::LoadContents(id) => {
+                                let pdf = lib.db.paper(id).ok().and_then(|p| lib.pdf_path(&p));
+                                let ev = ev_tx.clone();
+                                let wake = wake.clone();
+                                std::thread::spawn(move || {
+                                    let r = pdf.ok_or_else(|| "it isn't here".to_string()).and_then(|p| papyrus_core::contents::read(&p).map_err(err));
+                                    let _ = ev.send(Ev::Contents(id, r));
                                     wake();
                                 });
                                 false

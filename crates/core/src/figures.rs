@@ -218,7 +218,7 @@ pub fn page_rgba(pdf: &Path, page: usize, width: u32) -> Result<(u32, u32, Vec<u
     Ok((bm.width, bm.height, bm.data))
 }
 
-fn plain(i: &reader_export::Inline) -> String {
+pub(crate) fn plain(i: &reader_export::Inline) -> String {
     crate::extract::join_soft_hyphens(&i.iter().map(|s| s.text.as_str()).collect::<String>()).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -233,8 +233,8 @@ fn caption_of(b: &Block) -> Option<String> {
     }
 }
 
-/// Every captioned figure of the document, in reading order.
-fn find(doc: &Document, cancel: &CancelToken) -> Result<Vec<Found>> {
+/// The document's blocks in reading order, and the text left out of them.
+pub(crate) fn flow(doc: &Document, cancel: &CancelToken) -> Result<(Vec<reader_export::FlowBlock>, Vec<reader_export::Source>)> {
     let pass = reader_export::Pass::sample(doc, cancel).map_err(|e| anyhow::anyhow!("{e}"))?;
     let n = doc.page_count();
     let mut blocks = Vec::new();
@@ -245,6 +245,12 @@ fn find(doc: &Document, cancel: &CancelToken) -> Result<Vec<Found>> {
         blocks.extend(flow.blocks);
         left_out.extend(flow.left_out);
     }
+    Ok((blocks, left_out))
+}
+
+/// Every captioned figure of the document, in reading order.
+fn find(doc: &Document, cancel: &CancelToken) -> Result<Vec<Found>> {
+    let (blocks, left_out) = flow(doc, cancel)?;
     let size = |page: usize| doc.page_size(page).map(|s| (s.w, s.h)).unwrap_or((612.0, 792.0));
     let body = body_height(&blocks);
     let mut texts: std::collections::HashMap<usize, Text> = std::collections::HashMap::new();

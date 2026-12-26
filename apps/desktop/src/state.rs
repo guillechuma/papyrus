@@ -218,6 +218,11 @@ pub struct App {
     pub pdf_tiles: (usize, usize),
     /// What is being looked for in the open PDF; `None` while its find bar is closed.
     pub pdf_find: Option<TextEdit>,
+    /// The panel with the PDF's sections and tables; what the last PDF it showed holds, and the
+    /// paper whose PDF is being read for it.
+    pub contents_open: bool,
+    pub contents: Option<(i64, Result<papyrus_core::contents::Contents, String>)>,
+    contents_loading: Option<i64>,
     /// Has the window poll again.
     pub wake: Option<rune::Waker>,
     /// Whether the app is showing dark, as of the last frame.
@@ -381,6 +386,9 @@ impl App {
             compact: Default::default(),
             pdf_tiles: (0, 0),
             pdf_find: None,
+            contents_open: false,
+            contents: None,
+            contents_loading: None,
             wake: None,
             dark: std::cell::Cell::new(false),
             show_connect: false,
@@ -944,6 +952,42 @@ impl App {
         tx.focus("pdf-view-viewport", false);
     }
 
+    /// Read what the open PDF holds, once its panel shows and the PDF is here.
+    pub fn keep_contents(&mut self) {
+        // On a phone the list is in the PDF's place: left behind, it would be there instead of the PDF.
+        if self.compact.get() && (self.tab != Tab::Pdf || !self.paper_open) {
+            self.contents_open = false;
+        }
+        if !self.contents_open || !self.pdf_shows() {
+            return;
+        }
+        if let Some(id) = self.selected.filter(|id| self.contents_loading != Some(*id) && self.contents.as_ref().is_none_or(|(had, _)| had != id)) {
+            self.contents_loading = Some(id);
+            self.send(Cmd::LoadContents(id));
+        }
+    }
+
+    /// The open paper's contents, once they are read.
+    pub fn contents_of_selected(&self) -> Option<&Result<papyrus_core::contents::Contents, String>> {
+        self.contents.as_ref().filter(|(id, _)| Some(*id) == self.selected).map(|(_, r)| r)
+    }
+
+    /// Go to a section or a table in the PDF, a little above it. On a phone the list was in its place.
+    pub fn go_to_place(&mut self, page: usize, top: Option<f32>) {
+        self.pdf.go_to_page_top(page, top.map(|t| (t - 8.0).max(0.0)));
+        if self.compact.get() {
+            self.contents_open = false;
+        }
+    }
+
+    pub fn copy_table(&mut self, i: usize, tx: &mut Tx) {
+        let Some(Ok(c)) = self.contents_of_selected() else { return };
+        let Some(t) = c.tables.get(i) else { return };
+        let (csv, said) = (t.csv(), format!("Copied {} as CSV: {} × {} cells. Check it against the PDF", t.label, t.rows.len(), t.columns()));
+        tx.copy(csv);
+        self.notify(said, false);
+    }
+
     /// What the find bar says of its search.
     pub fn pdf_find_says(&self) -> String {
         if self.pdf_find.as_ref().is_none_or(|f| f.text.trim().is_empty()) {
@@ -1070,6 +1114,8 @@ impl App {
                         // The viewer looks again.
                         if self.pdf_for == Some(id) {
                             self.pdf_for = None;
+                            self.contents = None;
+                            self.contents_loading = None;
                         }
                         self.invalidate_images(id);
                     }
@@ -1241,6 +1287,13 @@ impl App {
                 Ev::PagePreview(id, page, px) => {
                     if self.preview_loading.take() == Some((id, page)) && self.paper(id).is_some() {
                         self.page_previews.finish((id, page), px);
+                    }
+                }
+                Ev::Contents(id, r) => {
+                    // One asked for since, for another paper, is still to come.
+                    if self.contents_loading == Some(id) {
+                        self.contents_loading = None;
+                        self.contents = Some((id, r));
                     }
                 }
                 Ev::Figures(id, r) => {

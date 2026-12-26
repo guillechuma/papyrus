@@ -1,5 +1,6 @@
 //! The window: sidebar, then the library (list + detail) or a page, and a status bar.
 
+mod contents;
 pub mod detail;
 mod layout;
 pub mod list;

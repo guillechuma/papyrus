@@ -379,6 +379,10 @@ mod tests {
 
     impl Phone {
         fn new(name: &str) -> Self {
+            Self::sized(name, (393.0, 852.0))
+        }
+
+        fn sized(name: &str, size: (f32, f32)) -> Self {
             let root = std::env::temp_dir().join(format!("papyrus-touch-{name}-{}", std::process::id()));
             std::fs::create_dir_all(root.join("pdfs")).unwrap();
             std::fs::write(root.join("pdfs/a.pdf"), pdf(8)).unwrap();
@@ -387,7 +391,7 @@ mod tests {
             s.pdf.set_fit(reader_rune_view::Fit::Width);
             s.open_paper(1);
             s.tab = Tab::Pdf;
-            let mut p = Phone { rt: Runtime::new(s, crate::ui::view, (393.0, 852.0), Env::new(false, 3.0)), now: 0.0 };
+            let mut p = Phone { rt: Runtime::new(s, crate::ui::view, size, Env::new(false, 3.0)), now: 0.0 };
             p.wait(1.5);
             assert_eq!(p.rt.state.pdf.page_count(), 8);
             p
@@ -645,6 +649,50 @@ mod tests {
         p.rt.state.tab = Tab::Overview;
         press(&mut p, rune::Key::Command('f'), false);
         assert!(p.rt.state.pdf_find.is_none());
+    }
+
+    #[test]
+    fn the_contents_lead_to_a_section() {
+        use papyrus_core::contents::{Contents, Section, Table};
+        let mut p = Phone::new("contents");
+        p.rt.on_key = Some(crate::keys::on_key);
+        press(&mut p, rune::Key::Text("i".into()), false);
+        assert!(p.rt.state.contents_open);
+        let section = |title: &str, page| Section { title: title.into(), depth: 0, page, top: Some(100.0) };
+        let table = Table { label: "Table 1".into(), caption: "Table 1. Sizes".into(), page: 1, top: 50.0, rows: vec![vec!["a".into(), "b,c".into()]] };
+        assert_eq!(table.about(), "Sizes");
+        p.rt.state.contents = Some((1, Ok(Contents { sections: vec![section("Methods", 2), section("Results", 5)], tables: vec![table] })));
+        p.wait(0.2);
+        p.rt.update(|s, tx| s.copy_table(0, tx));
+        assert!(p.rt.state.toast.as_ref().is_some_and(|(t, wrong)| t.starts_with("Copied Table 1 as CSV: 1 × 2 cells") && !wrong));
+        // A section's row: it goes there, and the PDF is back.
+        p.rt.update(|s, _| s.go_to_place(5, Some(100.0)));
+        p.wait(0.5);
+        assert!(!p.rt.state.contents_open);
+        assert_eq!(p.rt.state.pdf.current_page(), 5);
+        press(&mut p, rune::Key::Command('['), false);
+        assert_eq!(p.rt.state.pdf.current_page(), 0, "back to where it was");
+        press(&mut p, rune::Key::Text("i".into()), false);
+        // Going back from the paper leaves no list to come back to.
+        press(&mut p, rune::Key::Escape, false);
+        p.wait(0.5);
+        assert!(!p.rt.state.paper_open && !p.rt.state.contents_open);
+    }
+
+    #[test]
+    fn the_contents_stay_beside_the_pdf_until_esc() {
+        let mut p = Phone::sized("beside", (1360.0, 860.0));
+        p.rt.on_key = Some(crate::keys::on_key);
+        p.wait(0.5);
+        let was = p.rt.state.pdf.viewport()[0];
+        press(&mut p, rune::Key::Text("i".into()), false);
+        p.wait(0.5);
+        assert!((was - p.rt.state.pdf.viewport()[0] - 264.0).abs() < 2.0, "the PDF gives it room");
+        p.rt.update(|s, _| s.go_to_place(4, None));
+        p.wait(0.3);
+        assert!(p.rt.state.contents_open && p.rt.state.pdf.current_page() == 4);
+        press(&mut p, rune::Key::Escape, false);
+        assert!(!p.rt.state.contents_open && p.rt.state.paper_open, "Esc closed the list, not the paper");
     }
 
     #[test]

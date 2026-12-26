@@ -351,6 +351,10 @@ pub fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
             s.more_open = false;
             s.open_pdf_find(tx);
         }));
+        menu = menu.item(rune_kit::MenuItem::new(if s.contents_open { "Hide the contents" } else { "Contents and tables" }).on_select(|s: &mut App| {
+            s.more_open = false;
+            s.contents_open = !s.contents_open;
+        }));
     }
     menu = menu
         .item(rune_kit::MenuItem::new("Copy BibTeX").on_select_tx(move |s: &mut App, tx: &mut Tx| {
@@ -1184,7 +1188,7 @@ fn bar(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     bar = if has_tabs(s, p) { bar.child(tabs(s, k, layer)) } else { bar.child(el_spacer()) };
     if s.tab == Tab::Pdf && p.pdf.is_some() {
-        bar = pdf_places(s, bar, k).child(find_button(s, k)).children(k.dark.then(|| dark_pages_button(s, k)));
+        bar = pdf_places(s, bar, k).child(contents_button(s, k)).child(find_button(s, k)).children(k.dark.then(|| dark_pages_button(s, k)));
         // Lit once a passage is selected.
         let picked = s.pdf.selected_text().is_some_and(|t| !t.trim().is_empty());
         bar = bar.child(gbtn(g::BRUSH, "Highlight the selected passage (H)", k).fill(if picked { crate::theme::selected(k) } else { rune::Color::TRANSPARENT }).on_press(highlight).key("highlight-btn"));
@@ -1210,6 +1214,14 @@ fn pdf_places(s: &App, bar: El, k: &Kit) -> El {
     let help = |what: &str, keys: &str| if crate::phone::MOBILE { what.to_string() } else { format!("{what} ({})", crate::keys::shown(keys)) };
     bar.children(s.pdf.can_back().then(|| gbtn(g::ARROW_LEFT, &help("Back to where you were in the PDF", "⌘["), k).on_press(|s: &mut App| _ = s.pdf.back()).key("pdf-back")))
         .children((s.pdf.can_forward() && !s.compact.get()).then(|| gbtn(g::ARROW_RIGHT, &help("Forward in the PDF", "⌘]"), k).on_press(|s: &mut App| _ = s.pdf.forward()).key("pdf-forward")))
+}
+
+fn contents_button(s: &App, k: &Kit) -> El {
+    let on = s.contents_open;
+    gbtn(g::BARS, if crate::phone::MOBILE { "Contents and tables" } else { "Contents and tables (I)" }, k)
+        .fill(if on { crate::theme::selected(k) } else { rune::Color::TRANSPARENT })
+        .on_press(move |s: &mut App| s.contents_open = !on)
+        .key("pdf-contents-btn")
 }
 
 fn find_button(s: &App, k: &Kit) -> El {
@@ -1313,7 +1325,11 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             );
         }
         pane = pane.children(s.pdf_find.as_ref().filter(|_| s.pdf_shows()).map(|f| find_bar(s, f, k)));
-        return pane.child(pdf_pane(s, p, k));
+        return pane.child(match (s.contents_open && s.pdf_shows(), compact) {
+            (false, _) => pdf_pane(s, p, k),
+            (true, true) => super::contents::panel(s, k),
+            (true, false) => row().w_full().grow(1.0).min_h(0.0).child(super::contents::panel(s, k)).child(pdf_pane(s, p, k).shrink()),
+        });
     }
     let content = super::layout::page_column(compact, 724.0)
         .children(shows_header(s, p).then(|| header(s, p, k)));

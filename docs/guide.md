@@ -17,11 +17,16 @@ it, see the [README](../README.md).
   on dark paper, with photos as they are. The PDF isn't changed.
 - **Find in the PDF.** On the PDF tab, press ⌘F (on a phone, ⋯ and *Find in the PDF…*) to find words
   in the paper, also where a line break splits them. ⌘G and ⌘⇧G step through the places.
+- **Contents and tables.** On the PDF tab, press I (on a phone, ⋯ and *Contents and tables*) for a
+  list of the PDF's sections and tables. Click one to go to it. The button beside a table copies it as
+  CSV. When a PDF has no bookmarks the sections are found from its headings, and tables are rebuilt from
+  where their words stand, so check a copied table against the page. Only tables with a caption are listed.
 - **Back in the PDF.** After following a link or a page reference in a PDF, press ⌘[ or the arrow over it
   to return to where you were, and ⌘] to go forward again. Links to the web open in your browser.
 - **Ask.** Press ⌘K to ask a question across your library; the answer cites the papers. You can ask
   follow-ups. Each conversation is saved to `answers/`, and the Ask page lists them, to open, go on
-  with or delete. Like comparisons, they stay on the device that asked.
+  with or delete. Like comparisons, they stay on the device that asked. The papers closest to the
+  question are put first, whatever their age, and the reader can search the others.
 - **BibTeX.** Copy a paper's entry with ⇧Y, or run `papyrus-cli bib` for the whole library.
 - **Citations.** Each paper's reference list comes from Crossref. References already in your
   library are linked both ways ("cites" and "cited by", also in the notes), and the others can
@@ -146,6 +151,7 @@ doesn't change the reading status.
 | Y / ⇧Y | Copy the note link [[key]] / Copy BibTeX |
 | . | More actions |
 | H | Highlight the selected PDF text (PDF tab) |
+| I | The PDF's sections and tables (PDF tab) |
 | ⌘⌫ | Remove from the library, or the selected papers (you can undo it) |
 
 On **Following**, J and K move through the list, A or Enter adds the paper, X dismisses it and
