@@ -419,6 +419,30 @@ fn fts_words(q: &str) -> Vec<String> {
     q.split(|c: char| !c.is_alphanumeric() && c != '-').filter(|w| w.contains(|c: char| c != '-')).map(|w| format!("\"{w}\"*")).collect()
 }
 
+/// Words that say nothing of what a question or a paper is about.
+const LITTLE: &[&str] = &[
+    "a", "about", "after", "again", "all", "also", "among", "an", "and", "answer", "any", "are", "as", "at", "be", "been", "before", "between", "both", "but", "by", "can", "compare", "could", "did", "do", "does",
+    "each", "find", "for", "from", "had", "has", "have", "here", "how", "if", "in", "into", "is", "it", "its", "library", "many", "may", "me", "more", "most", "much", "my", "no", "not", "of", "on", "one", "or",
+    "other", "our", "over", "paper", "papers", "question", "say", "show", "shows", "should", "so", "some", "study", "studies", "such", "than", "that", "the", "their", "them", "then", "there", "these", "they", "this",
+    "those", "through", "to", "under", "used", "using", "was", "we", "were", "what", "when", "where", "whether", "which", "while", "who", "why", "will", "with", "within", "would", "you", "your",
+];
+
+/// The words of a text that tell what it is about, as an FTS5 query for the papers with any of
+/// them. The first ones only: a question's own, or a paper's title and abstract.
+fn fts_about(text: &str) -> Option<String> {
+    const MOST: usize = 64;
+    let mut seen = HashSet::new();
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() > 1)
+        .map(str::to_lowercase)
+        .filter(|w| !LITTLE.contains(&w.as_str()) && seen.insert(w.clone()))
+        .take(MOST)
+        .map(|w| format!("\"{w}\""))
+        .collect();
+    (!words.is_empty()).then(|| words.join(" OR "))
+}
+
 /// A paper that a search found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hit {
@@ -879,6 +903,27 @@ impl Db {
             hits.extend(by_text.into_iter().filter(|id| rest.contains(id)).map(|id| Hit { id, in_text: true }));
         }
         Ok(hits)
+    }
+
+    /// The papers closest to what `text` is about, best first: those with any of its words, the
+    /// rare ones counting most, in their record and reading or in their own text.
+    pub fn relevant(&self, text: &str) -> Result<Vec<i64>> {
+        let Some(q) = fts_about(text) else { return Ok(Vec::new()) };
+        let mut score: HashMap<i64, f64> = HashMap::new();
+        // The two indexes' scores don't compare, so their orders are joined (reciprocal ranks).
+        // What a paper's title and reading say of it tells more than a word somewhere in it.
+        for (weight, sql) in [
+            (2.0, "SELECT rowid FROM papers_fts WHERE papers_fts MATCH ?1 ORDER BY bm25(papers_fts, 10.0, 4.0, 1.0, 6.0), rowid DESC"),
+            (1.0, "SELECT rowid FROM texts_fts WHERE texts_fts MATCH ?1 ORDER BY rank, rowid DESC"),
+        ] {
+            let ids: Vec<i64> = self.conn.prepare_cached(sql)?.query_map([&q], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            for (rank, id) in ids.into_iter().enumerate() {
+                *score.entry(id).or_default() += weight / (60.0 + rank as f64);
+            }
+        }
+        let mut ids: Vec<(i64, f64)> = score.into_iter().collect();
+        ids.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)));
+        Ok(ids.into_iter().map(|(id, _)| id).collect())
     }
 
     /// Which version of its text each paper is indexed with.
@@ -1533,6 +1578,26 @@ mod tests {
         db.dismiss_feed_item(older[0].id).unwrap();
         assert_eq!(db.feed_identity(older[0].id).unwrap(), None);
         assert!(db.feed_page(Some(quiet), 0, 2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_papers_closest_to_a_question_come_first() {
+        let db = Db::in_memory().unwrap();
+        let add = |key: &str, title: &str, text: &str| {
+            let id = db.insert(&Paper { key: key.into(), title: title.into(), status: Status::Ready, ..Paper::default() }).unwrap();
+            db.reindex(id).unwrap();
+            db.index_text(id, text, "1").unwrap();
+            id
+        };
+        let old = add("a", "Shrinkage of fold changes in RNA-seq", "negative binomial");
+        let text_only = add("b", "A gut catalogue", "we applied shrinkage to the counts");
+        for i in 0..20 {
+            add(&format!("n{i}"), "Which methods the study used for the genome", "methods");
+        }
+        let found = db.relevant("Which papers used shrinkage of fold changes?").unwrap();
+        assert_eq!(found[..2], [old, text_only], "{found:?}");
+        assert!(db.relevant("which of the papers?").unwrap().is_empty(), "nothing it is about");
+        assert!(db.relevant("\"NEAR( * OR -").unwrap().len() <= 22, "typed signs are no query");
     }
 
     #[test]

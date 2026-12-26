@@ -85,6 +85,13 @@ impl Conversation {
     }
 }
 
+const FOLLOWS: &str = "This follows up on an earlier conversation. Answer only the question above; what was said before is:";
+
+/// What a question is about, without what [`follow_up`] tells the reader.
+pub(crate) fn about(question: &str) -> String {
+    question.replacen(FOLLOWS, "", 1)
+}
+
 /// `question` with the conversation it follows, for a reader that remembers nothing.
 pub fn follow_up(question: &str, earlier: &[Turn]) -> String {
     let mut said: Vec<String> = Vec::new();
@@ -102,7 +109,7 @@ pub fn follow_up(question: &str, earlier: &[Turn]) -> String {
         return question.to_string();
     }
     said.reverse();
-    format!("{question}\n\nThis follows up on an earlier conversation. Answer only the question above; what was said before is:\n\n{}", said.join("\n"))
+    format!("{question}\n\n{FOLLOWS}\n\n{}", said.join("\n"))
 }
 
 /// A file name from a question: its first words.

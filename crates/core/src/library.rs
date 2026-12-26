@@ -659,11 +659,13 @@ impl Library {
         })
     }
 
-    /// One line per paper for the agent: `key | year | title | tags | tldr`.
-    pub fn catalog(&self, except: Option<i64>) -> Result<Vec<String>> {
-        Ok(self
-            .db
-            .papers()?
+    /// One line per paper for the agent: `key | year | title | tags | tldr`. Those closest to
+    /// what `about` says come first, then the newest: the agent is given only so many.
+    pub fn catalog(&self, about: &str, except: Option<i64>) -> Result<Vec<String>> {
+        let rank: std::collections::HashMap<i64, usize> = self.db.relevant(about)?.into_iter().enumerate().map(|(i, id)| (id, i)).collect();
+        let mut papers = self.db.papers()?;
+        papers.sort_by_key(|p| rank.get(&p.id).copied().unwrap_or(usize::MAX));
+        Ok(papers
             .iter()
             .filter(|p| Some(p.id) != except && p.status == Status::Ready)
             .map(|p| {
@@ -883,7 +885,9 @@ impl Library {
             Vec::new()
         };
         self.step(p, Status::Summarizing, &format!("{} is reading the paper…", agent.describe()), progress)?;
-        let ctx = LibraryContext { tags: self.db.tag_counts()?.into_iter().map(|t| (t.tag, t.count)).collect(), catalog: self.catalog(Some(p.id))? };
+        // What the paper is about: its title and abstract, or how its text begins.
+        let about = format!("{} {}", p.title, p.abstract_.clone().unwrap_or_else(|| text.chars().take(3000).collect()));
+        let ctx = LibraryContext { tags: self.db.tag_counts()?.into_iter().map(|t| (t.tag, t.count)).collect(), catalog: self.catalog(&about, Some(p.id))? };
         let mut hints = String::new();
         if !p.title.is_empty() && p.source.as_deref() != Some("local") || p.doi.is_some() {
             hints = format!(
@@ -1356,7 +1360,9 @@ impl Library {
             bail!("The library has no summarized papers yet");
         }
         let agent = self.agent()?;
-        agent.ask(question, &self.catalog(None)?, &self.root)
+        // A home base has no app that keeps the index in step. Without it, titles and readings do.
+        let _ = self.index_texts();
+        agent.ask(question, &self.catalog(&crate::answers::about(question), None)?, &self.root)
     }
 }
 

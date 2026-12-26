@@ -248,6 +248,10 @@ Write mathematics as LaTeX: inline as $...$ and display equations as $$...$$ on 
 before a number (write USD 5, not a dollar sign). Write each LaTeX command with a single backslash, \
 as in $\\alpha_0 \\approx 1/\\bar\\mu$.";
 
+/// The most papers of the library named to a reader, for a paper's links and for a question.
+const LINKABLE: usize = 400;
+const LISTED: usize = 600;
+
 /// Everything the agent sees besides the paper.
 pub struct LibraryContext {
     /// `(tag, count)` pairs already in use.
@@ -733,11 +737,11 @@ impl Agent {
             prompt.push_str(&tags.join(", "));
             prompt.push('\n');
         }
-        prompt.push_str("\n## Papers already in the library (key | year | title | tags | tldr) — link only genuine relations\n");
+        prompt.push_str("\n## Papers already in the library, the closest to this one first (key | year | title | tags | tldr) — link only genuine relations\n");
         if ctx.catalog.is_empty() {
             prompt.push_str("(empty)\n");
         } else {
-            for line in ctx.catalog.iter().take(400) {
+            for line in ctx.catalog.iter().take(LINKABLE) {
                 prompt.push_str(line);
                 prompt.push('\n');
             }
@@ -820,10 +824,13 @@ impl Agent {
             tools: Tools::Library,
             schema: None,
         };
-        let mut prompt = String::from("Library catalog (key | year | title | tags | tldr):\n");
-        for line in catalog.iter().take(600) {
+        let mut prompt = String::from("Library catalog, the papers closest to the question first (key | year | title | tags | tldr):\n");
+        for line in catalog.iter().take(LISTED) {
             prompt.push_str(line);
             prompt.push('\n');
+        }
+        if catalog.len() > LISTED {
+            prompt.push_str(&format!("({} more papers are not listed here: search notes/ and text/ for them.)\n", catalog.len() - LISTED));
         }
         prompt.push_str("\nQuestion: ");
         prompt.push_str(question);
