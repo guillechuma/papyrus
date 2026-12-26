@@ -19,10 +19,10 @@ Pi, can hold the library and do the reading for all your devices.
   <img src="docs/images/tour.gif" alt="A tour: a paper's overview, results, figures and PDF, then an answer drawn from the library">
 </picture>
 
-**Download 0.1.0:** [Mac](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-macos-universal.dmg) ·
-[Ubuntu, Debian](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-x64.deb) ·
-[other Linux](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-x64.AppImage) ·
-[all files](https://github.com/guillechuma/papyrus/releases/tag/v0.1.0)
+**Download 0.1.1:** [Mac](https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-0.1.1-macos-universal.dmg) ·
+[Ubuntu, Debian](https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-0.1.1-linux-x64.deb) ·
+[other Linux](https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-0.1.1-linux-x64.AppImage) ·
+[all files](https://github.com/guillechuma/papyrus/releases/tag/v0.1.1)
 
 [What it does](#what-it-does) · [Where it runs](#where-it-runs) · [Install](#install) ·
 [Home base](#home-base) · [iPhone and iPad](#iphone-and-ipad) · [Who reads](#who-reads-and-what-it-can-see) ·
@@ -95,24 +95,24 @@ Then download the app. This is an early version:
 
 | | Download |
 |---|---|
-| **Mac**, macOS 13 or later | [papyrus-0.1.0-macos-universal.dmg](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-macos-universal.dmg) |
-| **Ubuntu 22.04, Debian 12** or later | [.deb for PCs](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-x64.deb), [.deb for ARM](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-arm64.deb) |
-| **Other Linux**, as recent | [AppImage for PCs](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-x64.AppImage), [AppImage for ARM](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-arm64.AppImage) |
+| **Mac**, macOS 13 or later | [papyrus-0.1.1-macos-universal.dmg](https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-0.1.1-macos-universal.dmg) |
+| **Ubuntu 22.04, Debian 12** or later | [.deb for PCs](https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-0.1.1-linux-x64.deb), [.deb for ARM](https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-0.1.1-linux-arm64.deb) |
+| **Other Linux**, as recent | [AppImage for PCs](https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-0.1.1-linux-x64.AppImage), [AppImage for ARM](https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-0.1.1-linux-arm64.AppImage) |
 
 **On a Mac**, open the file and drag Papyrus onto Applications. The app isn't signed with a paid Apple
 developer account, so macOS stops it the first time. Open it once, then go to **System Settings →
 Privacy & Security**, choose **Open Anyway** next to Papyrus, and open it again. If you would rather
 not, [build it yourself](#build-it-yourself).
 
-**On Ubuntu or Debian**, run `sudo apt install ./papyrus-0.1.0-linux-x64.deb` in the folder you
+**On Ubuntu or Debian**, run `sudo apt install ./papyrus-0.1.1-linux-x64.deb` in the folder you
 downloaded it to.
 
 **On other Linux systems**, make the AppImage executable and run it. Some systems need FUSE installed
 for that:
 
 ```sh
-chmod +x papyrus-0.1.0-linux-x64.AppImage
-./papyrus-0.1.0-linux-x64.AppImage
+chmod +x papyrus-0.1.1-linux-x64.AppImage
+./papyrus-0.1.1-linux-x64.AppImage
 ```
 
 On Linux the app needs a graphics driver with Vulkan, which current desktops have.
@@ -129,13 +129,13 @@ To update, install the newer version over the old one. Removing the app leaves y
 
 ### The terminal program
 
-`papyrus-cli` comes on its own, for [Mac](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-cli-0.1.0-macos-universal.tar.gz),
-[Linux PCs](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-cli-0.1.0-linux-x64.tar.gz) and
-[ARM Linux](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-cli-0.1.0-linux-arm64.tar.gz). For example, on a Mac:
+`papyrus-cli` comes on its own, for [Mac](https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-cli-0.1.1-macos-universal.tar.gz),
+[Linux PCs](https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-cli-0.1.1-linux-x64.tar.gz) and
+[ARM Linux](https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-cli-0.1.1-linux-arm64.tar.gz). For example, on a Mac:
 
 ```sh
 mkdir -p ~/.local/bin
-curl -L https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-cli-0.1.0-macos-universal.tar.gz | tar -xz -C ~/.local/bin papyrus-cli
+curl -L https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-cli-0.1.1-macos-universal.tar.gz | tar -xz -C ~/.local/bin papyrus-cli
 ```
 
 With `~/.local/bin` in your `PATH`:
@@ -216,7 +216,7 @@ Pi (for a PC, take `linux-x64` instead of `linux-arm64`):
 
 ```sh
 mkdir -p ~/.local/bin
-curl -L https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-cli-0.1.0-linux-arm64.tar.gz | tar -xz -C ~/.local/bin papyrus-cli
+curl -L https://github.com/guillechuma/papyrus/releases/download/v0.1.1/papyrus-cli-0.1.1-linux-arm64.tar.gz | tar -xz -C ~/.local/bin papyrus-cli
 ```
 
 Then save this as `~/.config/systemd/user/papyrus.service`:
