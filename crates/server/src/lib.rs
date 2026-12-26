@@ -18,7 +18,7 @@
 //! GET  /v1/backup/file?path=<path> one of those files
 //! PUT  /v1/pdfs/<key>              the PDF for a paper (one that needs it, say), then read it
 //! POST /v1/pdfs?name=<file name>   a new paper from a PDF, then read it
-//! PUT  /v1/reading                {"model", "effort", "show_figures"}: how it reads from now on
+//! PUT  /v1/reading                {"harness", "model", "effort", "show_figures"}: how it reads from now on
 //! GET  /v1/queue                   what is being read and what waits
 //! GET  /v1/papers                  every paper's key, DOI and PDF hash
 //! POST /v1/import                  merge a .papyrus export into the library
@@ -453,11 +453,19 @@ fn route(shared: &Shared, lib: &Library, req: &mut Request, method: &str, path: 
             let r: Reading = json_body(req)?;
             r.check().map_err(|e| bad(format!("{e:#}")))?;
             let _one = shared.edits.lock().unwrap_or_else(|e| e.into_inner());
+            let picked = (!r.harness.is_empty()).then(|| Harness::parse(&r.harness));
+            // One that isn't here would leave every paper unread.
+            if let Some(h) = picked
+                && lib.config.harness() != h
+                && !lib.config.has_program(h)
+            {
+                return Err(bad(format!("{} isn't installed on the home base", h.program())));
+            }
             let c = Config::change(|c| {
-                match c.harness() {
-                    Harness::Claude => c.model = r.model.clone(),
-                    Harness::Pi => c.pi_model = r.model.clone(),
+                if let Some(h) = picked {
+                    c.harness = h.as_str().into();
                 }
+                c.set_model_of(c.harness(), r.model.clone());
                 c.effort = r.effort.clone();
                 c.show_figures = r.show_figures;
             })?;
@@ -539,6 +547,7 @@ fn status(shared: &Shared, lib: &Library, query: &HashMap<String, String>) -> Re
         "effort": config.reading_effort(),
         "show_figures": config.show_figures,
         "reading_settable": true,
+        "readers": Harness::ALL.map(|h| json!({ "harness": h.as_str(), "model": config.model_of(h), "installed": config.has_program(h) })),
         "latest": lib.db.latest_change()?,
         "papers": lib.db.paper_count()?,
         "queue": {

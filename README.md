@@ -19,7 +19,7 @@ You need:
 - A Mac with [Rust](https://rustup.rs) and the Xcode command line tools (`xcode-select --install`).
   It is written to run on Linux and Windows too, but is used and tested on macOS.
 - [Claude Code](https://claude.com/claude-code), logged in (run `claude` once), or
-  [pi](https://pi.dev). Papyrus uses your own login; there is no API key to set.
+  [pi](https://pi.dev) or [Codex](https://developers.openai.com/codex). Papyrus uses your own login; there is no API key to set.
 
 Then:
 
@@ -161,22 +161,27 @@ your own login. Choose it under Reader in Settings:
   Choose the model and its version (default: the latest Opus).
 - **[pi](https://pi.dev)** (`pi`), run as `pi --mode json` with read-only tools. It reads with
   pi's default model, or the one you name as pi names it (`pi --list-models` lists yours).
+- **[Codex](https://developers.openai.com/codex)** (`codex`), run as `codex exec`. It reads with
+  Codex's default model, or the one you name.
 
 A PDF could hold hidden instructions for whatever reads it. Claude Code is run with `--restricted`
 and `--strict-mcp-config`: it can open only files in the library (in a reading, only that paper's
 figures, if you let it look at them), has no shell or web, and loads none of your own settings or
 MCP servers. One too old for these options is not used. pi has read-only tools too, but Papyrus
-can't keep it to the library's files.
+can't keep it to the library's files. Codex can open the library's files and the system's own, not
+your others: Papyrus gives it a permission profile that closes the rest, for its shell and its image
+tool, with no web and none of your Codex settings.
 
 Choose the thinking level (default medium) in Settings too. In `config.json` these are
-`harness` (`claude` or `pi`), `model`, `pi_model`, `effort`, `claude_path` and `pi_path`.
+`harness` (`claude`, `pi` or `codex`), `model`, `pi_model`, `codex_model`, `effort`, `claude_path`,
+`pi_path` and `codex_path`. With a home base, Settings changes the reader there, for all your devices.
 
 ## Home base
 
 One always-on computer, a Raspberry Pi for example, can hold the library and read the papers for all
 your devices. They sync with it over [Tailscale](https://tailscale.com).
 
-1. Put `papyrus-cli` on that computer, with Claude Code or pi logged in and Tailscale running.
+1. Put `papyrus-cli` on that computer, with Claude Code, pi or Codex logged in and Tailscale running.
 2. Run `papyrus-cli serve` there, as a service so that it starts with the computer. On a Mac, let
    it accept incoming connections when the firewall asks.
 3. On each device, put the computer's Tailscale name in Settings, under **Home base**.

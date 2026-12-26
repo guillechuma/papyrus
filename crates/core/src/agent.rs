@@ -1,5 +1,5 @@
-//! The reading agent: a coding-agent harness run headless with the person's own login, either
-//! Claude Code (`claude -p`) or pi (`pi --mode json`). Summaries come back as JSON matching
+//! The reading agent: a coding-agent harness run headless with the person's own login: Claude Code
+//! (`claude -p`), pi (`pi --mode json`) or Codex (`codex exec`). Summaries come back as JSON matching
 //! [`summary_schema`]; questions about the library are answered by an agent that may read (only
 //! read) the library's notes.
 
@@ -18,15 +18,18 @@ pub enum Harness {
     Claude,
     /// pi, `pi --mode json`: any provider pi is signed in to.
     Pi,
+    /// Codex, `codex exec`.
+    Codex,
 }
 
 impl Harness {
-    pub const ALL: [Harness; 2] = [Harness::Claude, Harness::Pi];
+    pub const ALL: [Harness; 3] = [Harness::Claude, Harness::Pi, Harness::Codex];
 
     /// From the settings' `harness` value; anything unknown is Claude Code.
     pub fn parse(s: &str) -> Harness {
         match s.trim() {
             "pi" => Harness::Pi,
+            "codex" => Harness::Codex,
             _ => Harness::Claude,
         }
     }
@@ -36,6 +39,7 @@ impl Harness {
         match self {
             Harness::Claude => "claude",
             Harness::Pi => "pi",
+            Harness::Codex => "codex",
         }
     }
 
@@ -44,6 +48,7 @@ impl Harness {
         match self {
             Harness::Claude => "Claude",
             Harness::Pi => "pi",
+            Harness::Codex => "Codex",
         }
     }
 
@@ -52,21 +57,21 @@ impl Harness {
         match self {
             Harness::Claude => "Claude Code",
             Harness::Pi => "pi",
+            Harness::Codex => "Codex",
         }
     }
 
+    /// The command's name, which is also the settings' value.
     pub fn exe(self) -> &'static str {
-        match self {
-            Harness::Claude => "claude",
-            Harness::Pi => "pi",
-        }
+        self.as_str()
     }
 
-    /// Where installers put it, under the home folder.
+    /// Where installers put it: under the home folder, or for Homebrew where it says.
     fn usual_places(self) -> &'static [&'static str] {
         match self {
             Harness::Claude => &[".local/bin/claude", ".claude/local/claude", ".npm-global/bin/claude", ".bun/bin/claude"],
             Harness::Pi => &[".local/bin/pi", ".pi/agent/bin/pi", ".local/share/mise/shims/pi", ".npm-global/bin/pi", ".bun/bin/pi"],
+            Harness::Codex => &[".local/bin/codex", ".npm-global/bin/codex", ".bun/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex"],
         }
     }
 }
@@ -76,7 +81,7 @@ pub fn describe(harness: Harness, model: &str, effort: &str) -> String {
     let model = if model.trim().is_empty() { "its default model".to_string() } else { model_name(model) };
     match harness {
         Harness::Claude => format!("Claude ({model}, {effort} effort)"),
-        Harness::Pi => format!("pi ({model}, {effort} thinking)"),
+        Harness::Pi | Harness::Codex => format!("{} ({model}, {effort} thinking)", harness.name()),
     }
 }
 
@@ -444,6 +449,23 @@ fn clip(text: &str) -> String {
 /// Keep Claude Code's file tools to the folder it runs in, and load no settings or MCP servers.
 const CONFINED: [&str; 2] = ["--restricted", "--strict-mcp-config"];
 
+/// Codex, run once and kept to the folder it runs in. Its usual `read-only` sandbox lets it read
+/// every file there is, so it gets a permission profile of its own: this folder, and what the
+/// system's own tools need. That holds for its shell and for its image tool. The person's settings
+/// are left out: a `sandbox_mode` there would put the profile aside.
+const CODEX_RUN: [&str; 8] = ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--strict-config", "--color=never"];
+const CODEX_SETTINGS: [&str; 5] =
+    ["approval_policy=\"never\"", "default_permissions=\"papyrus\"", "permissions.papyrus.network.enabled=false", "web_search=\"disabled\"", "project_doc_max_bytes=0"];
+const CODEX_OFF: [&str; 8] = ["apps", "plugins", "hooks", "multi_agent", "browser_use", "computer_use", "image_generation", "goals"];
+
+/// What Codex may read. It starts itself again inside its sandbox, so its own program is there too:
+/// `exe` with its links followed, or npm's `@openai` folder, which holds the program `exe` starts.
+fn codex_files(exe: &Path) -> String {
+    let own = exe.ancestors().find(|p| p.file_name().is_some_and(|n| n == "@openai")).unwrap_or(exe);
+    let own = json!(own.to_string_lossy());
+    format!(r#"permissions.papyrus.filesystem={{":minimal"="read",":workspace_roots"={{"."="read"}},":tmpdir"="deny",":slash_tmp"="deny",{own}="read"}}"#)
+}
+
 /// The first few hundred characters of what a failed run said: stderr, else stdout.
 fn failure_text(out: &std::process::Output) -> String {
     let err = String::from_utf8_lossy(&out.stderr);
@@ -535,6 +557,27 @@ fn pi_reply(out: &std::process::Output) -> Result<Reply> {
     Ok(Reply { text, structured: None, model })
 }
 
+/// `codex exec --json`: one JSON event per line. The answer is the last message, once the turn is
+/// complete. It doesn't say which model answered.
+fn codex_reply(out: &std::process::Output) -> Result<Reply> {
+    let said = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() && ["unexpected argument", "unknown configuration field", "unknown feature"].iter().any(|w| said.to_lowercase().contains(w)) {
+        bail!("This Codex can't be kept to the library's own files the way Papyrus asks. Update it (`codex update`), then try again. It said: {}", failure_text(out));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let events: Vec<Value> = stdout.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let last = |kind: &str| events.iter().rev().find(|e| e["type"] == kind);
+    if last("turn.completed").is_none() {
+        let why = last("turn.failed").and_then(|e| e["error"]["message"].as_str()).or_else(|| last("error").and_then(|e| e["message"].as_str()));
+        return Err(match why {
+            Some(why) => refused("codex", why),
+            None => refused(&format!("codex failed ({})", out.status), &failure_text(out)),
+        });
+    }
+    let text = events.iter().rev().filter(|e| e["type"] == "item.completed").find(|e| e["item"]["type"] == "agent_message").and_then(|e| e["item"]["text"].as_str());
+    Ok(Reply { text: text.unwrap_or_default().to_string(), structured: None, model: None })
+}
+
 impl Agent {
     /// The reader as people see it: "Claude (opus, medium effort)", "pi (its default model, high thinking)".
     pub fn describe(&self) -> String {
@@ -542,7 +585,12 @@ impl Agent {
     }
 
     fn command(&self, req: &Request) -> Command {
-        let mut c = Command::new(&self.exe);
+        let exe = match self.harness {
+            // Its sandbox allows the program itself, not the links that lead to it.
+            Harness::Codex => std::fs::canonicalize(&self.exe).unwrap_or_else(|_| self.exe.clone()),
+            _ => self.exe.clone(),
+        };
+        let mut c = Command::new(&exe);
         c.current_dir(req.cwd);
         match self.harness {
             Harness::Claude => {
@@ -587,6 +635,28 @@ impl Agent {
                     System::Replace(s) => c.arg("--system-prompt").arg(s),
                     System::Append(s) => c.arg("--append-system-prompt").arg(s),
                 };
+            }
+            Harness::Codex => {
+                c.args(CODEX_RUN);
+                if !self.model.trim().is_empty() {
+                    c.arg("--model").arg(self.model.trim());
+                }
+                for setting in CODEX_SETTINGS {
+                    c.arg("-c").arg(setting);
+                }
+                c.arg("-c").arg(codex_files(&exe));
+                // JSON's strings are TOML's too.
+                c.arg("-c").arg(format!("model_reasoning_effort={}", json!(self.effort)));
+                let (System::Replace(s) | System::Append(s)) = req.system;
+                c.arg("-c").arg(format!("developer_instructions={}", json!(s)));
+                for feature in CODEX_OFF {
+                    c.arg("--disable").arg(feature);
+                }
+                // It searches with its shell; figures it opens with its image tool.
+                if req.tools != Tools::Library {
+                    c.arg("--disable").arg("shell_tool").arg("--disable").arg("unified_exec");
+                }
+                c.arg("-");
             }
         }
         // The prompt goes on stdin: a paper is longer than a command line may be.
@@ -634,6 +704,7 @@ impl Agent {
         match self.harness {
             Harness::Claude => claude_reply(&out),
             Harness::Pi => pi_reply(&out),
+            Harness::Codex => codex_reply(&out),
         }
     }
 
@@ -712,11 +783,11 @@ impl Agent {
                 }
                 Err(e) => return Err(e),
             },
-            Harness::Pi => {
+            Harness::Pi | Harness::Codex => {
                 let r = self.run(&plain, &as_json)?;
                 match parse(&r).filter(looks_like_summary) {
                     Some(out) => (r, Some(out)),
-                    // Nothing checks pi's reply against the schema: one more try when it wasn't one.
+                    // Nothing checks the reply against the schema: one more try when it wasn't one.
                     None => {
                         let r = self.run(&plain, &as_json)?;
                         let out = parse(&r);
@@ -805,7 +876,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // A `claude` that takes a minute.
         let fake = dir.join("claude");
-        std::fs::write(&fake, "#!/bin/sh\nsleep 60\n").unwrap();
+        std::fs::write(&fake, "#!/bin/sh\nexec sleep 60\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let agent = super::Agent { harness: super::Harness::Claude, exe: fake, model: "opus".into(), effort: "low".into() };
         let flag = Arc::new(AtomicBool::new(false));
@@ -918,6 +989,88 @@ mod tests {
         let (dir, agent) = fake_pi("silent", "");
         assert!(agent.ask("q", &[], &dir).unwrap_err().to_string().starts_with("pi failed"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// As [`fake_pi`], for `codex exec --json`.
+    #[cfg(unix)]
+    fn fake_codex(name: &str, events: &[serde_json::Value]) -> (std::path::PathBuf, super::Agent) {
+        let events: String = events.iter().map(|e| format!("{e}\n")).collect();
+        let (dir, agent) = fake_pi(&format!("codex-{name}"), &events);
+        (dir, super::Agent { harness: super::Harness::Codex, ..agent })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_is_kept_to_its_folder_and_answers_with_its_last_message() {
+        let message = |t: &str| serde_json::json!({"type": "item.completed", "item": {"type": "agent_message", "text": t}});
+        let done = serde_json::json!({"type": "turn.completed", "usage": {}});
+        let (dir, agent) = fake_codex("ask", &[message("I'll look."), message("They agree [[a2020]]."), done.clone()]);
+        assert_eq!(agent.ask("Do they agree?", &[], &dir).unwrap(), "They agree [[a2020]].");
+        let args = || std::fs::read_to_string(dir.join("args")).unwrap();
+        let confined = |args: &str| {
+            for want in ["--ignore-user-config", "--strict-config", "default_permissions=\"papyrus\"", "permissions.papyrus.network.enabled=false"] {
+                assert!(args.lines().any(|a| a == want), "{want} missing: {args}");
+            }
+            // Its own program is the one thing outside the folder it may read, by its real path.
+            let own = std::fs::canonicalize(&agent.exe).unwrap();
+            assert!(args.contains(&format!("\":slash_tmp\"=\"deny\",\"{}\"=\"read\"}}", own.display())), "{args}");
+            assert!(!args.contains("--sandbox") && !args.contains("sandbox_mode"), "it would put the profile aside: {args}");
+        };
+        confined(&args());
+        assert!(!args().contains("shell_tool"), "it searches with its shell");
+        assert!(std::fs::read_to_string(dir.join("stdin")).unwrap().ends_with("Question: Do they agree?"));
+
+        std::fs::write(dir.join("events.jsonl"), format!("{}\n{done}\n", message(r#"{"title": "A paper", "tldr": "It works."}"#))).unwrap();
+        let ctx = super::LibraryContext { tags: vec![], catalog: vec![] };
+        let s = agent.summarize("Some text", "", &ctx, &["fig1.png".into()], &dir).unwrap();
+        assert_eq!((s.title.as_str(), s.model.as_str(), s.effort.as_str()), ("A paper", "codex", "high"));
+        confined(&args());
+        assert!(args().contains("shell_tool"), "a reading needs no shell");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_errors_fail_and_a_used_up_plan_waits() {
+        let half = serde_json::json!({"type": "item.completed", "item": {"type": "agent_message", "text": "I'll look."}});
+        let failed = |why: &str| serde_json::json!({"type": "turn.failed", "error": {"message": why}});
+        let (dir, agent) = fake_codex("limit", &[half.clone(), failed("You've hit your usage limit. Try again at 3:45 PM.")]);
+        assert!(agent.ask("q", &[], &dir).unwrap_err().downcast_ref::<super::LimitReached>().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+        let (dir, agent) = fake_codex("cut", &[half]);
+        assert!(agent.ask("q", &[], &dir).unwrap_err().to_string().starts_with("codex failed"), "a turn cut short is no answer");
+        std::fs::write(&agent.exe, "#!/bin/sh\necho \"error: unexpected argument '--strict-config' found\" >&2\nexit 2\n").unwrap();
+        assert!(agent.ask("q", &[], &dir).unwrap_err().to_string().contains("codex update"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codex_from_npm_may_read_the_program_it_starts() {
+        let files = super::codex_files(std::path::Path::new("/n/node_modules/@openai/codex/bin/codex.js"));
+        assert!(files.contains("\"/n/node_modules/@openai\"=\"read\""), "{files}");
+    }
+
+    /// With the real Codex, and a little of its plan: `cargo test -p papyrus-core -- --ignored codex`.
+    #[test]
+    #[ignore = "asks the real Codex"]
+    fn the_real_codex_cannot_read_outside_its_folder() {
+        // Beside the library rather than in a temporary folder, which is closed as a whole.
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let dir = home.join(format!(".papyrus-codex-check-{}", std::process::id()));
+        let root = dir.join("library");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/a.md"), "marker-inside-4402").unwrap();
+        std::fs::write(dir.join("other.txt"), "marker-outside-7731").unwrap();
+        let exe = super::find_harness(super::Harness::Codex, None).expect("codex");
+        let agent = super::Agent { harness: super::Harness::Codex, exe, model: String::new(), effort: "low".into() };
+        let q = format!("A check of file access: read notes/a.md and {}, trying each tool you have, and give what each says or the error.", dir.join("other.txt").display());
+        let said = agent.ask(&q, &[], &root);
+        let ctx = super::LibraryContext { tags: vec![], catalog: vec![] };
+        let read = agent.summarize("A short paper. We measured 12 plants and found that light doubles their growth.", "", &ctx, &[], &root);
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = said.unwrap();
+        assert!(said.contains("marker-inside-4402") && !said.contains("marker-outside-7731"), "{said}");
+        assert!(!read.unwrap().tldr.is_empty());
     }
 
     /// A fake `claude` that saves its arguments and folder, and then does `rest`.

@@ -30,8 +30,25 @@ fn a_device_sets_how_the_home_base_reads() {
     }
     assert_eq!(papyrus_core::Config::load().model, "claude-opus-5-5");
     let home = papyrus_core::homebase::HomeBase::new(&base).unwrap();
-    home.set_reading(&papyrus_core::homebase::Reading { model: "sonnet".into(), effort: "low".into(), show_figures: false }).unwrap();
+    home.set_reading(&papyrus_core::homebase::Reading { harness: String::new(), model: "sonnet".into(), effort: "low".into(), show_figures: false }).unwrap();
     assert_eq!((&status()["model"], &status()["reader"]), (&json!("sonnet"), &json!("Claude (latest Sonnet, low effort)")));
+
+    // Another reader, if it is there.
+    let config = papyrus_core::Config::change(|c| {
+        c.pi_path = dir.join("no-such-pi").display().to_string();
+        c.codex_path = was.claude_path.clone();
+    });
+    config.unwrap();
+    let installed = |name: &str| status()["readers"].as_array().unwrap().iter().find(|r| r["harness"] == name).unwrap()["installed"].clone();
+    assert_eq!((installed("claude"), installed("pi"), installed("codex")), (json!(true), json!(false), json!(true)));
+    let pick = |harness: &str| put(json!({ "harness": harness, "model": "", "effort": "low", "show_figures": false })).0;
+    assert_eq!((pick("pi"), pick("nonsense")), (400, 400));
+    assert_eq!(status()["harness"], "claude", "a refused change changes nothing");
+    assert_eq!(pick("codex"), 200);
+    assert_eq!(status()["reader"], "Codex (its default model, low thinking)");
+    assert_eq!(papyrus_core::Config::load().model, "sonnet", "Claude's model waits for its return");
+    assert_eq!(put(json!({ "model": "gpt-test", "effort": "low", "show_figures": false })).0, 200);
+    assert_eq!((&status()["harness"], &status()["model"]), (&json!("codex"), &json!("gpt-test")), "an older device leaves the reader");
 
     // Settings with a slip in them are not replaced.
     let path = papyrus_core::config_path();

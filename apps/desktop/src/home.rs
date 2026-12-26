@@ -120,7 +120,7 @@ impl App {
     pub fn reading_now(&self) -> Reading {
         let (model, effort) = self.reading_defaults();
         let show_figures = if self.on_home_base() { self.home.status.show_figures } else { self.snap.config.show_figures };
-        Reading { model, effort, show_figures }
+        Reading { harness: self.reading_harness().as_str().into(), model, effort, show_figures }
     }
 
     /// Change it, here or on the home base. It shows at once.
@@ -129,11 +129,13 @@ impl App {
         change(&mut r);
         if self.on_home_base() {
             let now = &mut self.home.status;
+            now.harness = r.harness.clone();
             (now.model, now.effort, now.show_figures) = (r.model.clone(), r.effort.clone(), r.show_figures);
             self.send(Cmd::SetReading(r));
             return;
         }
         let c = &mut self.snap.config;
+        // The others' models are typed in Settings, and saved from there.
         if c.harness() == papyrus_core::Harness::Claude {
             c.model = r.model;
         }

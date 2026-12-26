@@ -75,13 +75,28 @@ pub struct BaseStatus {
     pub show_figures: bool,
     /// Its reader's settings can be changed from a device ([`HomeBase::set_reading`]).
     pub reading_settable: bool,
+    /// What could read there. Empty from a home base too old to change it from a device.
+    pub readers: Vec<ReaderThere>,
     pub latest: i64,
     pub papers: usize,
 }
 
-/// How a home base reads, as a device may set it. What reads (Claude Code or pi) is its own.
+/// One of the programs that could read on a home base.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ReaderThere {
+    pub harness: String,
+    /// The model it would read with; empty for its own default.
+    pub model: String,
+    pub installed: bool,
+}
+
+/// How a home base reads, as a device may set it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Reading {
+    /// What reads; empty leaves it as it is (devices from before this could be chosen).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub harness: String,
     pub model: String,
     pub effort: String,
     pub show_figures: bool,
@@ -90,6 +105,7 @@ pub struct Reading {
 impl Reading {
     /// What is wrong with it, if anything: it ends up on a command line.
     pub fn check(&self) -> Result<()> {
+        ensure!(self.harness.is_empty() || crate::Harness::ALL.iter().any(|h| h.as_str() == self.harness), "“{}” is not a reader this home base knows", self.harness);
         let m = &self.model;
         let plain = m.len() <= 100 && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._/:[]@*".contains(c));
         ensure!(plain, "“{m}” is not a model's name");

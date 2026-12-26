@@ -217,10 +217,10 @@ fn reread_panel(s: &App, p: &Paper, k: &Kit) -> El {
     panel = panel
         .child(row().gap(8.0).items_center().child(icon(g::REFRESH, GLYPH, c.text_accent, k)).child(text("Read it again").font(k.ty.ui_medium).color(c.text_base)))
         .child(text(current.unwrap_or_else(|| "Not read yet".into())).font(k.ty.small).color(c.text_muted));
-    // pi's models are whatever pi is signed in to: it reads with the one in Settings.
+    // Only Claude's models are known here: the others read with the one in Settings.
     let model_pick = match s.reading_harness() {
         Harness::Claude => crate::ui::pages::model_picker(&s.reread_model, "reread-model", k, |s: &mut App, m| s.reread_model = m),
-        Harness::Pi => text(format!("pi, {} (set in {})", if s.reread_model.is_empty() { "its default model" } else { s.reread_model.as_str() }, if s.on_home_base() { "the home base's settings" } else { "Settings" })).font(k.ty.small).color(c.text_base).key("reread-model"),
+        other => text(format!("{}, {} (set in {})", other.name(), if s.reread_model.is_empty() { "its default model" } else { s.reread_model.as_str() }, if s.on_home_base() { "the home base's settings" } else { "Settings" })).font(k.ty.small).color(c.text_base).key("reread-model"),
     };
     panel = panel
         .child({

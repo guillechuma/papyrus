@@ -39,11 +39,11 @@ pub struct Config {
     pub dark_pages: bool,
     /// The library folder; empty means ~/Papyrus.
     pub library: String,
-    /// What reads papers and answers questions: `claude` (Claude Code, also when empty) or `pi`.
+    /// What reads papers and answers questions: `claude` (Claude Code, also when empty), `pi` or `codex`.
     pub harness: String,
     /// Claude model alias or id for reading papers and answering questions.
     pub model: String,
-    /// Thinking effort, for either harness: low, medium, high, xhigh or max.
+    /// Thinking effort, for every harness: low, medium, high, xhigh or max.
     pub effort: String,
     /// Path to the `claude` executable; empty finds it on PATH.
     pub claude_path: String,
@@ -51,6 +51,10 @@ pub struct Config {
     pub pi_model: String,
     /// Path to the `pi` executable; empty finds it on PATH.
     pub pi_path: String,
+    /// Codex's model; empty uses Codex's own default.
+    pub codex_model: String,
+    /// Path to the `codex` executable; empty finds it on PATH.
+    pub codex_path: String,
     /// Sent to Unpaywall, which asks API users for a contact address. Empty skips Unpaywall.
     pub contact_email: String,
     /// PDFs saved here (or in its subfolders) are added automatically; empty turns it off.
@@ -93,12 +97,41 @@ impl Config {
         Harness::parse(&self.harness)
     }
 
-    /// The model the harness reads with: Claude's (opus when unset), or pi's (empty for its default).
+    /// The model the harness reads with: Claude's (opus when unset), or another's (empty for its default).
     pub fn reading_model(&self) -> String {
-        match self.harness() {
+        self.model_of(self.harness())
+    }
+
+    /// The model `harness` reads with when it is the one that reads.
+    pub fn model_of(&self, harness: Harness) -> String {
+        match harness {
             Harness::Claude => or(&self.model, "opus"),
             Harness::Pi => self.pi_model.trim().to_string(),
+            Harness::Codex => self.codex_model.trim().to_string(),
         }
+    }
+
+    pub fn set_model_of(&mut self, harness: Harness, model: String) {
+        match harness {
+            Harness::Claude => self.model = model,
+            Harness::Pi => self.pi_model = model,
+            Harness::Codex => self.codex_model = model,
+        }
+    }
+
+    /// Where `harness`'s program is: the path in the settings, there or not, or where it is found.
+    pub fn program_of(&self, harness: Harness) -> Option<PathBuf> {
+        let configured = match harness {
+            Harness::Claude => &self.claude_path,
+            Harness::Pi => &self.pi_path,
+            Harness::Codex => &self.codex_path,
+        };
+        find_harness(harness, Some(configured))
+    }
+
+    /// Whether `harness` is installed here. Being signed in is another matter.
+    pub fn has_program(&self, harness: Harness) -> bool {
+        self.program_of(harness).is_some_and(|p| p.is_file())
     }
 
     /// The reader as people see it: "Claude (opus, medium effort)".
@@ -126,6 +159,8 @@ impl Default for Config {
             claude_path: String::new(),
             pi_model: String::new(),
             pi_path: String::new(),
+            codex_model: String::new(),
+            codex_path: String::new(),
             contact_email: String::new(),
             watch_folder: String::new(),
             show_figures: false,
@@ -467,14 +502,10 @@ impl Library {
 
     pub fn agent(&self) -> Result<Agent> {
         let harness = self.config.harness();
-        let configured = match harness {
-            Harness::Claude => &self.config.claude_path,
-            Harness::Pi => &self.config.pi_path,
-        };
-        let exe = find_harness(harness, Some(configured)).ok_or_else(|| match harness {
-            Harness::Claude => anyhow!("Couldn't find the `claude` command. Install Claude Code or set its path in Settings."),
-            Harness::Pi => anyhow!("Couldn't find the `pi` command. Install pi or set its path in Settings."),
-        })?;
+        let exe = self
+            .config
+            .program_of(harness)
+            .ok_or_else(|| anyhow!("Couldn't find the `{}` command. Install {} or set its path in Settings.", harness.exe(), harness.program()))?;
         Ok(Agent { harness, exe, model: self.config.reading_model(), effort: self.config.reading_effort() })
     }
 

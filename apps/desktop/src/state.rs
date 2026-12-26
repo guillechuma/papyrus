@@ -177,6 +177,8 @@ pub struct App {
     pub settings_claude: TextEdit,
     pub settings_pi_model: TextEdit,
     pub settings_pi_path: TextEdit,
+    pub settings_codex_model: TextEdit,
+    pub settings_codex_path: TextEdit,
     pub settings_email: TextEdit,
     pub settings_library: TextEdit,
     pub settings_watch: TextEdit,
@@ -350,6 +352,8 @@ impl App {
             settings_claude: TextEdit::new(c.claude_path),
             settings_pi_model: TextEdit::new(c.pi_model),
             settings_pi_path: TextEdit::new(c.pi_path),
+            settings_codex_model: TextEdit::new(c.codex_model),
+            settings_codex_path: TextEdit::new(c.codex_path),
             settings_email: TextEdit::new(c.contact_email),
             settings_library: TextEdit::new(c.library),
             settings_watch: TextEdit::new(c.watch_folder),
@@ -747,6 +751,8 @@ impl App {
         c.claude_path = self.settings_claude.text.trim().to_string();
         c.pi_model = self.settings_pi_model.text.trim().to_string();
         c.pi_path = self.settings_pi_path.text.trim().to_string();
+        c.codex_model = self.settings_codex_model.text.trim().to_string();
+        c.codex_path = self.settings_codex_path.text.trim().to_string();
         c.contact_email = self.settings_email.text.trim().to_string();
         c.watch_folder = self.settings_watch.text.trim().to_string();
         c.library_proxy = self.settings_proxy.text.trim().to_string();
@@ -763,6 +769,8 @@ impl App {
             (&self.settings_claude, &c.claude_path),
             (&self.settings_pi_model, &c.pi_model),
             (&self.settings_pi_path, &c.pi_path),
+            (&self.settings_codex_model, &c.codex_model),
+            (&self.settings_codex_path, &c.codex_path),
             (&self.settings_email, &c.contact_email),
             (&self.settings_watch, &c.watch_folder),
             (&self.settings_proxy, &c.library_proxy),
@@ -793,8 +801,19 @@ impl App {
         self.save_settings();
     }
 
-    /// The reader picked in Settings: saved right away.
+    /// The reader picked in Settings, here or for the home base: saved right away.
     pub fn pick_harness(&mut self, h: papyrus_core::Harness) {
+        if self.on_home_base() {
+            let there = self.home.status.readers.iter().find(|r| r.harness == h.as_str()).cloned();
+            let Some(there) = there.filter(|r| r.installed) else {
+                self.notify(format!("{} isn't installed on the home base", h.program()), true);
+                return;
+            };
+            if h != self.reading_harness() {
+                self.set_reading_to(|r| (r.harness, r.model) = (there.harness, there.model));
+            }
+            return;
+        }
         self.snap.config.harness = h.as_str().to_string();
         self.save_settings();
     }
@@ -1810,5 +1829,15 @@ mod tests {
         assert_eq!(s.reading_now(), r, "it shows at once");
         assert_eq!(s.snap.config.model, "claude-opus-5-5");
         assert!(cmds.try_recv().is_err());
+
+        // So does what reads, with the model it has there; one that isn't there can't be picked.
+        let there = |harness: &str, model: &str, installed| papyrus_core::homebase::ReaderThere { harness: harness.into(), model: model.into(), installed };
+        s.home.status.readers = vec![there("claude", "opus", true), there("pi", "", false), there("codex", "gpt-test", true)];
+        s.pick_harness(papyrus_core::Harness::Pi);
+        assert!(cmds.try_recv().is_err());
+        s.pick_harness(papyrus_core::Harness::Codex);
+        let Ok(Cmd::SetReading(r)) = cmds.try_recv() else { panic!("not sent") };
+        assert_eq!((r.harness.as_str(), r.model.as_str(), r.effort.as_str()), ("codex", "gpt-test", "high"));
+        assert_eq!((s.reader(), s.snap.config.harness.as_str()), ("Codex", "claude"), "this device's own reader stays");
     }
 }

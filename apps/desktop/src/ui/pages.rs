@@ -365,18 +365,30 @@ fn reading_group(s: &App, k: &Kit) -> El {
     let mut fields = Vec::new();
     if home {
         fields.push(note("Your home base reads the papers, so this is how it reads, for all your devices.".into()));
+    }
+    // A home base from before the reader could be chosen from here doesn't say what it has.
+    if home && status.readers.is_empty() {
+        fields.push(field("Reader", "Update Papyrus on the home base to change its reader from here.", text(harness.program()).font(k.ty.ui).color(c.text_base), k));
     } else {
-        fields.push(field(
-            "Reader",
-            if harness == Harness::Pi { "pi reads with the models you are signed in to in pi. Papyrus can't keep pi to the library's own files: a PDF with hidden instructions could try to have it open others." } else { "Uses your own Claude login. Claude can open only the library's own files." },
-            SegmentedControl::new(&["Claude Code", "pi"], Harness::ALL.iter().position(|h| *h == harness)).fit().on_pick(|s: &mut App, i, _: &mut Tx| s.pick_harness(Harness::ALL[i.min(1)])).build(k).key("set-harness").self_start(),
-            k,
-        ));
+        let about = match harness {
+            Harness::Claude => "Uses your own Claude login. Claude can open only the library's own files.",
+            Harness::Pi => "pi reads with the models you are signed in to in pi. Papyrus can't keep pi to the library's own files: a PDF with hidden instructions could try to have it open others.",
+            Harness::Codex => "Uses your own ChatGPT login in Codex. Codex can open the library's own files and the system's, and none of your others.",
+        };
+        let missing: Vec<&str> = Harness::ALL.iter().filter(|h| status.readers.iter().any(|r| r.harness == h.as_str() && !r.installed)).map(|h| h.program()).collect();
+        let about = match (home, missing.as_slice()) {
+            (false, _) | (_, []) => about.to_string(),
+            (true, missing) => format!("{about} Not installed on the home base: {}. Install and sign in there to use {}.", missing.join(", "), if missing.len() == 1 { "it" } else { "them" }),
+        };
+        let names = Harness::ALL.map(|h| h.program());
+        let pick = SegmentedControl::new(&names, Harness::ALL.iter().position(|h| *h == harness)).fit().on_pick(|s: &mut App, i, _: &mut Tx| s.pick_harness(Harness::ALL[i.min(Harness::ALL.len() - 1)]));
+        fields.push(field("Reader", &about, pick.build(k).key("set-harness").self_start(), k));
     }
     fields.push(match harness {
         Harness::Claude => field("Model", &model_hint(&now.model), model_picker(&now.model, "set-model", k, |s, m| s.set_reading_to(|r| r.model = m)), k),
-        Harness::Pi if home => field("Model", "pi's model is chosen in the home base's own settings.", text(if now.model.is_empty() { "pi's default model".into() } else { model_name(&now.model) }).font(k.ty.ui).color(c.text_base), k),
+        other if home => field("Model", &format!("{}'s model is chosen in the home base's own settings.", other.name()), text(if now.model.is_empty() { format!("{}'s default model", other.name()) } else { model_name(&now.model) }).font(k.ty.ui).color(c.text_base), k),
         Harness::Pi => field("Model", "As pi names it: provider/model (`pi --list-models` lists yours). Empty for the default set in pi.", typed("Model", &s.settings_pi_model, |s| &mut s.settings_pi_model, "pi's default model", "set-pi-model", k), k),
+        Harness::Codex => field("Model", "As Codex names it (`/model` in Codex lists yours). Empty for Codex's default.", typed("Model", &s.settings_codex_model, |s| &mut s.settings_codex_model, "Codex's default model", "set-codex-model", k), k),
     });
     let effort = SegmentedControl::new(&effort_names(s), EFFORTS.iter().position(|e| *e == now.effort)).on_pick(|s: &mut App, i, _: &mut Tx| s.set_reading_to(|r| r.effort = EFFORTS[i.min(4)].into()));
     // Five levels need a phone's whole width.
@@ -395,6 +407,7 @@ fn reading_group(s: &App, k: &Kit) -> El {
         let (label, edit, of, key): (_, _, fn(&mut App) -> &mut TextEdit, _) = match harness {
             Harness::Claude => ("Claude Code program", &s.settings_claude, |s| &mut s.settings_claude, "set-claude"),
             Harness::Pi => ("pi program", &s.settings_pi_path, |s| &mut s.settings_pi_path, "set-pi-path"),
+            Harness::Codex => ("Codex program", &s.settings_codex_path, |s| &mut s.settings_codex_path, "set-codex-path"),
         };
         let exe = harness.exe();
         let hint = match papyrus_core::agent::find_harness(harness, Some(&edit.text)) {
