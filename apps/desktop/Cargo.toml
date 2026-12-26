@@ -3,6 +3,13 @@ name = "papyrus"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
+description = "A scientific paper reader, summarizer and knowledge base"
+
+# What `rune bundle` makes the downloads from (scripts/package.sh).
+[package.metadata.rune.bundle]
+name = "Papyrus"
+id = "app.papyrus.reader"
+copyright = "The Papyrus authors"
 
 [dependencies]
 papyrus-core = { workspace = true }

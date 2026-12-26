@@ -335,6 +335,8 @@ fn phone_paper(s: &mut App, tab: Tab) {
 }
 
 fn main() {
+    // On Linux: ties the window and its notifications to the installed app and its icon.
+    rune::set_app_id("app.papyrus.reader");
     let spec = AppSpec {
         fonts: theme::FONTS,
         families: (theme::FAMILY, theme::FAMILY),
