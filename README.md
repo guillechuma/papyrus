@@ -11,10 +11,15 @@ reads the paper and writes a structured digest: a short summary, the key finding
 evidence and page, methods, statistics, limitations, equations and a glossary. It tags the paper and
 links it to the related ones you have. Then you can search, question and compare all of them.
 
-It runs on the Mac, the iPhone and iPad, and in a terminal. An always-on computer, such as a Raspberry
+It runs on Mac and Linux, the iPhone and iPad, and in a terminal. An always-on computer, such as a Raspberry
 Pi, can hold the library and do the reading for all your devices.
 
 ![A tour: a paper's overview, results, figures and PDF, then an answer drawn from the library](docs/images/tour.gif)
+
+**Download 0.1.0:** [Mac](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-macos-universal.dmg) ·
+[Ubuntu, Debian](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-x64.deb) ·
+[other Linux](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-x64.AppImage) ·
+[all files](https://github.com/guillechuma/papyrus/releases/tag/v0.1.0)
 
 [What it does](#what-it-does) · [Where it runs](#where-it-runs) · [Install](#install) ·
 [Home base](#home-base) · [iPhone and iPad](#iphone-and-ipad) · [Who reads](#who-reads-and-what-it-can-see) ·
@@ -77,47 +82,61 @@ The app is written to run on Windows too, but hasn't been tested there.
 
 ## Install
 
-There is no ready-made download yet: you build it from source, which one script does.
+Papyrus reads with a program you already have. Install one of these and log in first:
+[Claude Code](https://claude.com/claude-code), [pi](https://pi.dev) or
+[Codex](https://developers.openai.com/codex). Papyrus uses that login, so there is no API key to set,
+and readings count toward that plan.
 
-You need:
+Then download the app. This is an early version:
 
-- A Mac with the Xcode command line tools (`xcode-select --install`) and [Rust](https://rustup.rs).
-  The right Rust version is fetched by itself.
-- One of these, installed and logged in: [Claude Code](https://claude.com/claude-code),
-  [pi](https://pi.dev) or [Codex](https://developers.openai.com/codex). Papyrus uses that login, so
-  there is no API key to set, and readings count toward that plan.
+| | Download |
+|---|---|
+| **Mac**, macOS 13 or later | [papyrus-0.1.0-macos-universal.dmg](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-macos-universal.dmg) |
+| **Ubuntu 22.04, Debian 12** or later | [.deb for PCs](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-x64.deb), [.deb for ARM](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-arm64.deb) |
+| **Other Linux**, as recent | [AppImage for PCs](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-x64.AppImage), [AppImage for ARM](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-0.1.0-linux-arm64.AppImage) |
+
+**On a Mac**, open the file and drag Papyrus onto Applications. The app isn't signed with a paid Apple
+developer account, so macOS stops it the first time. Open it once, then go to **System Settings →
+Privacy & Security**, choose **Open Anyway** next to Papyrus, and open it again. If you would rather
+not, [build it yourself](#build-it-yourself).
+
+**On Ubuntu or Debian**, run `sudo apt install ./papyrus-0.1.0-linux-x64.deb` in the folder you
+downloaded it to.
+
+**On other Linux systems**, make the AppImage executable and run it. Some systems need FUSE installed
+for that:
 
 ```sh
-git clone https://github.com/guillechuma/papyrus.git
-cd papyrus
-scripts/install-macos.sh
+chmod +x papyrus-0.1.0-linux-x64.AppImage
+./papyrus-0.1.0-linux-x64.AppImage
 ```
 
-This puts Papyrus in `~/Applications` and installs `papyrus-cli`. The first build compiles
-everything and takes a while. Then:
+On Linux the app needs a graphics driver with Vulkan, which current desktops have.
+
+### First steps
 
 1. Open Papyrus. If you don't use Claude Code, choose your reader in **Settings → Reading**.
 2. Type a paper's title, paste a DOI, or drop a PDF on the window. To try it, add
    `10.1186/s13059-014-0550-8`. A reading takes a minute or more.
 3. In Settings, add a contact e-mail. It lets Papyrus ask Unpaywall for free copies of papers.
 
-To update, run `git pull` and the script again. To remove it, delete `~/Applications/Papyrus.app`
-and run `cargo uninstall papyrus papyrus-cli`. Your library stays in `~/Papyrus`.
+To update, install the newer version over the old one. Removing the app leaves your library in
+`~/Papyrus`.
 
-**The app on Linux.** It needs a graphics driver with Vulkan, which current desktops have. On Ubuntu
-22.04 or later:
+### The terminal program
+
+`papyrus-cli` comes on its own, for [Mac](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-cli-0.1.0-macos-universal.tar.gz),
+[Linux PCs](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-cli-0.1.0-linux-x64.tar.gz) and
+[ARM Linux](https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-cli-0.1.0-linux-arm64.tar.gz). For example, on a Mac:
 
 ```sh
-sudo apt install build-essential curl git libxkbcommon-dev libwayland-dev
-scripts/package.sh --rune               # Rune's packager, once
-scripts/package.sh                      # makes a .deb, an AppImage and papyrus-cli in dist/
-sudo apt install ./dist/papyrus-*.deb
+mkdir -p ~/.local/bin
+curl -L https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-cli-0.1.0-macos-universal.tar.gz | tar -xz -C ~/.local/bin papyrus-cli
 ```
 
-**Only the terminal program**, on a Mac or Linux:
+With `~/.local/bin` in your `PATH`:
 
 ```sh
-cargo install --locked --path crates/cli
 papyrus-cli add 10.48550/arXiv.1706.03762 --wait    # until it has been read
 papyrus-cli ask "What do these papers disagree on?"
 ```
@@ -128,6 +147,34 @@ papyrus-cli ask "What do these papers disagree on?"
 mkdir -p ~/.claude/skills/papyrus
 papyrus-cli skill > ~/.claude/skills/papyrus/SKILL.md
 ```
+
+### Build it yourself
+
+You need [Rust](https://rustup.rs), which fetches the right version by itself. The first build compiles
+everything and takes a while.
+
+```sh
+git clone https://github.com/guillechuma/papyrus.git
+cd papyrus
+```
+
+**On a Mac**, with the Xcode command line tools (`xcode-select --install`), this puts Papyrus in
+`~/Applications` and installs `papyrus-cli`. To update, run `git pull` and the script again:
+
+```sh
+scripts/install-macos.sh
+```
+
+**On Ubuntu** 22.04 or later:
+
+```sh
+sudo apt install build-essential curl git libxkbcommon-dev libwayland-dev
+scripts/package.sh --rune               # Rune's packager, once
+scripts/package.sh                      # makes a .deb, an AppImage and papyrus-cli in dist/
+sudo apt install ./dist/papyrus-*.deb
+```
+
+**Only the terminal program**: `cargo install --locked --path crates/cli`
 
 ## Home base
 
@@ -160,17 +207,15 @@ It answers only devices of the same Tailscale user, and only on its Tailscale ad
 
 ### On a Raspberry Pi or Linux
 
-A Raspberry Pi 3 with 1 GB of memory is enough to run it, but not to build it. Build on another computer
-with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild), then copy the program over:
+A Raspberry Pi 3 with 1 GB of memory is enough. It needs a 64-bit system as recent as Debian 12. On the
+Pi (for a PC, take `linux-x64` instead of `linux-arm64`):
 
 ```sh
-rustup target add aarch64-unknown-linux-gnu
-cargo zigbuild --release --locked -p papyrus-cli --target aarch64-unknown-linux-gnu
-ssh my-pi mkdir -p .local/bin
-scp target/aarch64-unknown-linux-gnu/release/papyrus-cli my-pi:.local/bin/
+mkdir -p ~/.local/bin
+curl -L https://github.com/guillechuma/papyrus/releases/download/v0.1.0/papyrus-cli-0.1.0-linux-arm64.tar.gz | tar -xz -C ~/.local/bin papyrus-cli
 ```
 
-On the Pi, save this as `~/.config/systemd/user/papyrus.service`:
+Then save this as `~/.config/systemd/user/papyrus.service`:
 
 ```ini
 [Unit]
