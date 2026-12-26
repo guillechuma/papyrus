@@ -308,6 +308,11 @@ pub fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
                 .key("reading-btn"),
         );
     }
+    // On a phone they are here, in the bar over the screen. Finding is in the menu: there is no
+    // room for all.
+    if s.compact.get() && s.pdf_shows() {
+        r = pdf_places(s, r, k);
+    }
     // Elsewhere it is in the bar over the PDF.
     if s.compact.get() && k.dark && s.tab == Tab::Pdf && p.pdf.is_some() {
         r = r.child(dark_pages_button(s, k));
@@ -340,6 +345,12 @@ pub fn actions(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
             }))
         };
         menu = menu.separator();
+    }
+    if s.compact.get() && s.pdf_shows() {
+        menu = menu.item(rune_kit::MenuItem::new("Find in the PDF…").on_select_tx(|s: &mut App, tx: &mut Tx| {
+            s.more_open = false;
+            s.open_pdf_find(tx);
+        }));
     }
     menu = menu
         .item(rune_kit::MenuItem::new("Copy BibTeX").on_select_tx(move |s: &mut App, tx: &mut Tx| {
@@ -1140,7 +1151,7 @@ fn pdf_pane(s: &App, p: &Paper, k: &Kit) -> El {
         };
     }
     let theme = reader_rune_view::PdfViewTheme::for_appearance(k.dark);
-    let view = reader_rune_view::view(s, |s: &App| &s.pdf, |s: &mut App| &mut s.pdf).key("pdf-view").theme(&theme).build().grow(1.0).min_h(0.0);
+    let view = reader_rune_view::view(s, |s: &App| &s.pdf, |s: &mut App| &mut s.pdf).key("pdf-view").theme(&theme).on_event(crate::touch::on_view_event).build().grow(1.0).min_h(0.0);
     crate::touch::fingers(view, "pdf-view", s.compact.get())
 }
 
@@ -1173,7 +1184,7 @@ fn bar(s: &App, p: &Paper, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     bar = if has_tabs(s, p) { bar.child(tabs(s, k, layer)) } else { bar.child(el_spacer()) };
     if s.tab == Tab::Pdf && p.pdf.is_some() {
-        bar = bar.children(k.dark.then(|| dark_pages_button(s, k)));
+        bar = pdf_places(s, bar, k).child(find_button(s, k)).children(k.dark.then(|| dark_pages_button(s, k)));
         // Lit once a passage is selected.
         let picked = s.pdf.selected_text().is_some_and(|t| !t.trim().is_empty());
         bar = bar.child(gbtn(g::BRUSH, "Highlight the selected passage (H)", k).fill(if picked { crate::theme::selected(k) } else { rune::Color::TRANSPARENT }).on_press(highlight).key("highlight-btn"));
@@ -1191,6 +1202,60 @@ fn dark_pages_button(s: &App, k: &Kit) -> El {
         (false, false) => "Dark pages (D)",
     };
     gbtn(g::MOON, help, k).fill(if on { crate::theme::selected(k) } else { rune::Color::TRANSPARENT }).on_press(|s: &mut App| s.toggle_dark_pages()).key("dark-pages")
+}
+
+/// Back to where you were before following a link or a page reference, and forward again. Only
+/// there while there is somewhere to go; a phone has room for back alone.
+fn pdf_places(s: &App, bar: El, k: &Kit) -> El {
+    let help = |what: &str, keys: &str| if crate::phone::MOBILE { what.to_string() } else { format!("{what} ({})", crate::keys::shown(keys)) };
+    bar.children(s.pdf.can_back().then(|| gbtn(g::ARROW_LEFT, &help("Back to where you were in the PDF", "⌘["), k).on_press(|s: &mut App| _ = s.pdf.back()).key("pdf-back")))
+        .children((s.pdf.can_forward() && !s.compact.get()).then(|| gbtn(g::ARROW_RIGHT, &help("Forward in the PDF", "⌘]"), k).on_press(|s: &mut App| _ = s.pdf.forward()).key("pdf-forward")))
+}
+
+fn find_button(s: &App, k: &Kit) -> El {
+    let on = s.pdf_find.is_some();
+    gbtn(g::SEARCH, &format!("Find in the PDF ({})", crate::keys::shown("⌘F")), k)
+        .fill(if on { crate::theme::selected(k) } else { rune::Color::TRANSPARENT })
+        .on_press(move |s: &mut App, tx: &mut Tx| if on { s.close_pdf_find(tx) } else { s.open_pdf_find(tx) })
+        .key("pdf-find-btn")
+}
+
+/// The words looked for in the PDF, how many places have them, and the way through those.
+fn find_bar(s: &App, field: &rune::TextEdit, k: &Kit) -> El {
+    let help = |what: &str, keys: &str| if crate::phone::MOBILE { what.to_string() } else { format!("{what} ({})", crate::keys::shown(keys)) };
+    row()
+        .w_full()
+        .px(if s.compact.get() { 12.0 } else { 20.0 })
+        .py(6.0)
+        .gap(4.0)
+        .items_center()
+        .fill(k.c.layer_01)
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+        .child(
+            TextInput::new(field)
+                .label("Find in the PDF")
+                .placeholder("Find in the PDF")
+                .on_edit(|s: &mut App| s.pdf_find.get_or_insert_with(|| rune::TextEdit::new("")))
+                .on_change(|s: &mut App, _: &mut Tx| s.pdf_find_changed())
+                .on_submit(|s: &mut App, _: &mut Tx| s.step_pdf_find(true))
+                .on_key_preview(|s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| {
+                    match ev.key {
+                        rune::Key::Escape => s.close_pdf_find(tx),
+                        rune::Key::Enter if ev.mods.shift => s.step_pdf_find(false),
+                        _ => return false,
+                    }
+                    true
+                })
+                .build(k)
+                .key(crate::state::PDF_FIND)
+                .grow(1.0)
+                .shrink(),
+        )
+        .child(text(s.pdf_find_says()).font(k.ty.small).color(k.c.text_muted).role("status").px(8.0))
+        .child(gbtn(g::UP, &help("Previous", "⌘⇧G"), k).on_press(|s: &mut App| s.step_pdf_find(false)).key("pdf-find-prev"))
+        .child(gbtn(g::DOWN, &help("Next", "⌘G"), k).on_press(|s: &mut App| s.step_pdf_find(true)).key("pdf-find-next"))
+        .child(gbtn(g::TIMES, &help("Close", "Esc"), k).on_press(|s: &mut App, tx: &mut Tx| s.close_pdf_find(tx)).key("pdf-find-close"))
+        .key("pdf-find")
 }
 
 /// On a phone, whose actions are in the bar above.
@@ -1247,6 +1312,7 @@ pub fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     .key("highlight-draft"),
             );
         }
+        pane = pane.children(s.pdf_find.as_ref().filter(|_| s.pdf_shows()).map(|f| find_bar(s, f, k)));
         return pane.child(pdf_pane(s, p, k));
     }
     let content = super::layout::page_column(compact, 724.0)

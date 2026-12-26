@@ -5,7 +5,7 @@
 use crate::state::App;
 use reader_rune_view::reader_core::selection::{Granularity, Selection};
 use reader_rune_view::reader_core::{LinkTarget, NamedAction};
-use reader_rune_view::{Fit, MAX_ZOOM, MIN_ZOOM, PdfView};
+use reader_rune_view::{Fit, MAX_ZOOM, MIN_ZOOM, PdfView, PdfViewEvent};
 use rune::{Drag, El, Phase, TouchEvent, TouchPhase, Tx};
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -132,7 +132,7 @@ impl PdfTouch {
                 true
             }
             _ if cancelled => true,
-            Mode::Pending { stopped: false } => tap(pdf, at),
+            Mode::Pending { stopped: false } => tap(pdf, at, tx),
             Mode::Pan([x, y]) => {
                 let [vx, vy] = self.flick(time);
                 self.speed = [if x { vx } else { 0.0 }, if y { vy } else { 0.0 }];
@@ -261,7 +261,7 @@ fn select(pdf: &mut PdfView, at: [f32; 2], extend: bool) -> bool {
 }
 
 /// A tap: lets go of a selection, or opens the link under it.
-fn tap(pdf: &mut PdfView, at: [f32; 2]) -> bool {
+fn tap(pdf: &mut PdfView, at: [f32; 2], tx: &mut Tx) -> bool {
     if pdf.selection().is_some() {
         pdf.clear_selection();
         return true;
@@ -274,9 +274,26 @@ fn tap(pdf: &mut PdfView, at: [f32; 2]) -> bool {
         Some(LinkTarget::Named(NamedAction::PrevPage)) => pdf.go_to_page(page.saturating_sub(1)),
         Some(LinkTarget::Named(NamedAction::FirstPage)) => pdf.go_to_page(0),
         Some(LinkTarget::Named(NamedAction::LastPage)) => pdf.go_to_page(pdf.page_count().saturating_sub(1)),
+        Some(LinkTarget::Uri(url)) => drop(open_link(&url, tx)),
         _ => return false,
     }
     true
+}
+
+/// Open a PDF's link to the web, or to an e-mail address; Rune refuses any other kind. PDFs often
+/// leave out the `https://`.
+fn open_link(url: &str, tx: &mut Tx) -> Result<(), rune::OpenUrlError> {
+    let url = url.trim();
+    if url.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("www.")) { tx.open_url(&format!("https://{url}")) } else { tx.open_url(url) }
+}
+
+/// What the viewer tells of a pointer's doings: a click on a link that leaves the PDF.
+pub fn on_view_event(s: &mut App, ev: PdfViewEvent, tx: &mut Tx) {
+    if let PdfViewEvent::LinkClicked { target: LinkTarget::Uri(url), .. } = ev
+        && open_link(&url, tx).is_err()
+    {
+        s.notify(format!("Can't open this link: {url}"), true);
+    }
 }
 
 /// `view`, the PDF viewer keyed `key`, for fingers too. With `back`, a swipe from the left edge is
@@ -329,9 +346,9 @@ mod tests {
             format!("<< /Length {} >>\nstream\n{lines}\nendstream", lines.len() + 1),
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
         ];
-        // Each page has a link to page 3 at its foot.
+        // Each page has a link to page 3 at its middle, and under it one to the web.
         objs.extend((0..pages).map(|_| {
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 3 0 R /Resources << /Font << /F1 4 0 R >> >> /Annots [<< /Type /Annot /Subtype /Link /Rect [72 400 540 420] /Dest [7 0 R /Fit] >>] >>".to_string()
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 3 0 R /Resources << /Font << /F1 4 0 R >> >> /Annots [<< /Type /Annot /Subtype /Link /Rect [72 400 540 420] /Dest [7 0 R /Fit] >> << /Type /Annot /Subtype /Link /Rect [72 300 540 320] /A << /S /URI /URI (www.example.org/paper) >> >>] >>".to_string()
         }));
         let mut out = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();
@@ -542,6 +559,114 @@ mod tests {
         p.drag(at, at, 1);
         p.wait(0.2);
         assert_eq!(p.rt.state.pdf.current_page(), 2);
+    }
+
+    fn press(p: &mut Phone, key: rune::Key, shift: bool) {
+        let cmd = matches!(key, rune::Key::Command(_));
+        p.rt.key(rune::KeyEvent { key, mods: rune::Mods { cmd, shift, ..Default::default() } });
+        p.frame();
+    }
+
+    /// Until the search has ended: it runs on a thread of its own.
+    fn searched(p: &mut Phone) {
+        for _ in 0..500 {
+            p.frame();
+            if p.rt.state.pdf.search_done() {
+                return p.wait(0.1);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the search didn't end");
+    }
+
+    #[test]
+    fn back_returns_from_a_link_to_where_it_was() {
+        let mut p = Phone::new("back");
+        p.rt.on_key = Some(crate::keys::on_key);
+        assert!(!p.rt.state.pdf.can_back(), "opening a PDF is not leaving a place");
+        p.drag((200.0, 700.0), (200.0, 660.0), 10);
+        // Until it stands still: a tap on a gliding page only stops it.
+        p.wait(3.0);
+        let left = p.scroll();
+        let v = p.rt.state.pdf.view();
+        let r = v.layout.page_rect(0);
+        let [x, top, ..] = p.rt.state.pdf.bounds();
+        let at = (x + r.x0 + r.width() * 0.5, top + r.y0 - left[1] + r.height() * (792.0 - 410.0) / 792.0);
+        p.drag(at, at, 1);
+        p.wait(0.2);
+        assert_eq!(p.rt.state.pdf.current_page(), 2);
+        press(&mut p, rune::Key::Command('['), false);
+        assert!((p.scroll()[1] - left[1]).abs() < 1.0, "{:?} is not {left:?}", p.scroll());
+        press(&mut p, rune::Key::Command(']'), false);
+        assert_eq!(p.rt.state.pdf.current_page(), 2);
+    }
+
+    #[test]
+    fn a_page_opened_from_a_reading_has_nowhere_to_go_back_to() {
+        let mut p = Phone::new("fresh");
+        p.rt.state.pdf_for = None;
+        p.rt.state.show_page(4);
+        assert!(!p.rt.state.pdf.can_back());
+        // Once it is open, another page is left for the next.
+        p.rt.state.show_page(6);
+        assert!(p.rt.state.pdf.can_back());
+    }
+
+    #[test]
+    fn finding_words_steps_through_the_pdf_and_esc_ends_it() {
+        let mut p = Phone::new("find");
+        p.rt.on_key = Some(crate::keys::on_key);
+        press(&mut p, rune::Key::Command('f'), false);
+        assert!(p.rt.state.pdf_find.is_some());
+        for c in "number 37".chars() {
+            press(&mut p, rune::Key::Text(c.to_string()), false);
+        }
+        assert_eq!(p.rt.state.pdf_find.as_ref().unwrap().text, "number 37");
+        searched(&mut p);
+        assert_eq!(p.rt.state.pdf_find_says(), "1 of 8");
+        let first = p.scroll()[1];
+        press(&mut p, rune::Key::Enter, false);
+        assert_eq!(p.rt.state.pdf_find_says(), "2 of 8");
+        let layout = &p.rt.state.pdf.view().layout;
+        let page = layout.page_rect(1).y0 - layout.page_rect(0).y0;
+        assert!((p.scroll()[1] - first - page).abs() < 2.0, "the same line a page on: {first} then {:?}", p.scroll());
+        press(&mut p, rune::Key::Command('g'), false);
+        assert_eq!(p.rt.state.pdf_find_says(), "3 of 8");
+        press(&mut p, rune::Key::Enter, true);
+        press(&mut p, rune::Key::Command('g'), true);
+        assert_eq!(p.rt.state.pdf_find_says(), "1 of 8");
+        press(&mut p, rune::Key::Text("x".into()), false);
+        searched(&mut p);
+        assert_eq!(p.rt.state.pdf_find_says(), "Not found");
+        press(&mut p, rune::Key::Escape, false);
+        assert!(p.rt.state.pdf_find.is_none() && p.rt.state.pdf.search_query().is_empty());
+        assert!(p.rt.state.paper_open, "Esc closed the bar, not the paper");
+        // Elsewhere, the same keys look in the library.
+        p.rt.state.tab = Tab::Overview;
+        press(&mut p, rune::Key::Command('f'), false);
+        assert!(p.rt.state.pdf_find.is_none());
+    }
+
+    #[test]
+    fn a_link_to_the_web_opens_by_finger_and_by_mouse() {
+        let mut p = Phone::new("web");
+        let r = p.rt.state.pdf.view().layout.page_rect(0);
+        let [left, top, ..] = p.rt.state.pdf.bounds();
+        let at = (left + r.x0 + r.width() * 0.5, top + r.y0 + r.height() * (792.0 - 310.0) / 792.0);
+        p.drag(at, at, 1);
+        assert_eq!(p.rt.take_url_requests(), ["https://www.example.org/paper"]);
+        p.rt.pointer_move(at.0, at.1);
+        p.frame();
+        p.rt.pointer_down(at.0, at.1);
+        p.frame();
+        p.rt.pointer_up(at.0, at.1);
+        p.frame();
+        assert_eq!(p.rt.take_url_requests(), ["https://www.example.org/paper"]);
+        // What isn't for a browser is refused, and said.
+        let event = reader_rune_view::PdfViewEvent::LinkClicked { page: 0, target: super::LinkTarget::Uri("file:///etc/hosts".into()) };
+        p.rt.update(|s, tx| super::on_view_event(s, event.clone(), tx));
+        p.frame();
+        assert!(p.rt.take_url_requests().is_empty() && p.rt.state.toast.is_some());
     }
 
     #[test]

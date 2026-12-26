@@ -158,6 +158,10 @@ pub mod g {
     pub const STOP: &str = "\u{f04d}";
     pub const LEFT: &str = "\u{f053}";
     pub const RIGHT: &str = "\u{f054}";
+    pub const UP: &str = "\u{f077}";
+    pub const DOWN: &str = "\u{f078}";
+    pub const ARROW_LEFT: &str = "\u{f060}";
+    pub const ARROW_RIGHT: &str = "\u{f061}";
     pub const ARROW_UP: &str = "\u{f062}";
     pub const QUEUE: &str = "\u{f0cb}";
     pub const ELLIPSIS: &str = "\u{f141}";

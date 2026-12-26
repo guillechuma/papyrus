@@ -158,6 +158,7 @@ impl App {
         if let Some((page, until)) = self.pdf_back {
             if self.pdf.page_count() > 0 && self.pdf.viewport()[1] > 0.0 {
                 self.pdf.go_to_page(page);
+                self.forget_pdf_places();
                 self.pdf_back = None;
             } else if self.now < until && self.tab == Tab::Pdf {
                 // Until it has, the place would read as page one: don't write it.

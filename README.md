@@ -39,6 +39,10 @@ To read on several devices, see [Home base](#home-base) and [iPhone and iPad](#i
   saved text, and earlier readings are kept so you can restore one.
 - **Dark pages.** While the app is dark, PDF pages can be too (`d`, or the moon over the PDF): light text
   on dark paper, with photos as they are. The PDF isn't changed.
+- **Find in the PDF.** On the PDF tab, press ⌘F (on a phone, ⋯ and *Find in the PDF…*) to find words
+  in the paper, also where a line break splits them. ⌘G and ⌘⇧G step through the places.
+- **Back in the PDF.** After following a link or a page reference in a PDF, press ⌘[ or the arrow over it
+  to return to where you were, and ⌘] to go forward again. Links to the web open in your browser.
 - **Ask.** Press ⌘K to ask a question across your library; the answer cites the papers. You can ask
   follow-ups. Each conversation is saved to `answers/`, and the Ask page lists them, to open, go on
   with or delete. Like comparisons, they stay on the device that asked.

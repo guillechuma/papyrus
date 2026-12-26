@@ -26,6 +26,9 @@ pub enum Act {
     Note,
     OpenPdf,
     DarkPages,
+    FindInPdf,
+    PdfBack,
+    PdfForward,
     CopyLink,
     CopyBibtex,
     More,
@@ -54,7 +57,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Return", "Activate the focused control"),
             ("⌘K", "Ask the library"),
             ("⌘N or a", "Add a paper"),
-            ("⌘F or /", "Search the library"),
+            ("/ or ⌘F", "Search the library"),
             ("⌘,", "Settings"),
             ("⌘⇧B", "Show or hide the sidebar"),
             ("Esc", "Back out one step: a menu, a field, focus mode, a page"),
@@ -102,6 +105,9 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             (".", "More actions"),
             ("⌘⌫", "Remove from the library, or the selected papers (you can undo it)"),
             ("h", "Highlight the selected PDF text (PDF tab)"),
+            ("⌘F", "Find in the PDF (PDF tab)"),
+            ("⌘G ⌘⇧G", "Next or previous place it was found"),
+            ("⌘[ or ⌘]", "Back to where you were in the PDF, or forward (PDF tab)"),
         ],
     ),
     (
@@ -136,6 +142,9 @@ fn keys_for(act: &Act) -> &'static str {
         Act::Note => "n",
         Act::OpenPdf => "o",
         Act::DarkPages => "d",
+        Act::FindInPdf => "⌘F",
+        Act::PdfBack => "⌘[",
+        Act::PdfForward => "⌘]",
         Act::CopyLink => "y",
         Act::CopyBibtex => "⇧Y",
         Act::More => ".",
@@ -203,6 +212,15 @@ fn commands(s: &App, searching: bool) -> Vec<Item> {
             v.push(item("Open the PDF in another app", here, Act::OpenPdf));
             if s.dark.get() {
                 v.push(item(if s.snap.config.dark_pages { "Original PDF pages" } else { "Dark PDF pages" }, "PDF", Act::DarkPages));
+            }
+        }
+        if s.pdf_shows() {
+            v.push(item("Find in the PDF", "PDF", Act::FindInPdf));
+            if s.pdf.can_back() {
+                v.push(item("Back to where you were in the PDF", "PDF", Act::PdfBack));
+            }
+            if s.pdf.can_forward() {
+                v.push(item("Forward in the PDF", "PDF", Act::PdfForward));
             }
         }
         v.push(item("Copy the note link", here, Act::CopyLink));
@@ -419,6 +437,9 @@ pub fn run(s: &mut App, act: Act, tx: &mut Tx) {
             tx.focus("notes-editor", true);
         }
         Act::DarkPages => s.toggle_dark_pages(),
+        Act::FindInPdf => s.open_pdf_find(tx),
+        Act::PdfBack => _ = s.pdf.back(),
+        Act::PdfForward => _ = s.pdf.forward(),
         Act::OpenPdf => {
             if let Some(path) = s.selected_paper().and_then(|p| p.pdf.as_ref()).map(|rel| s.root.join(rel)) {
                 let _ = tx.open_path(&path);
@@ -564,8 +585,18 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.is_command('f') {
-        run(s, Act::Search, tx);
+        run(s, if s.pdf_shows() { Act::FindInPdf } else { Act::Search }, tx);
         return true;
+    }
+    if s.pdf_shows() {
+        if ev.is_command('g') && !s.pdf.search_query().is_empty() {
+            s.step_pdf_find(!ev.mods.shift);
+            return true;
+        }
+        if ev.is_command('[') || ev.is_command(']') {
+            run(s, if ev.is_command('[') { Act::PdfBack } else { Act::PdfForward }, tx);
+            return true;
+        }
     }
     if ev.is_command('k') {
         s.reading = false;
@@ -637,6 +668,8 @@ fn back(s: &mut App, tx: &mut Tx) -> bool {
         s.set_selecting(false);
     } else if s.highlight_draft.is_some() {
         s.highlight_draft = None;
+    } else if s.pdf_find.is_some() && s.pdf_shows() {
+        s.close_pdf_find(tx);
     } else if s.tags_editing || s.collection_menu {
         s.tags_editing = false;
         s.tag_adding = false;
@@ -776,7 +809,7 @@ mod tests {
     #[test]
     fn every_action_key_is_in_the_sheet() {
         let sheet: Vec<&str> = SHORTCUTS.iter().flat_map(|(_, keys)| keys.iter().map(|(k, _)| *k)).collect();
-        for act in [Act::Star, Act::NextReadState, Act::Tag, Act::Collection, Act::Note, Act::OpenPdf, Act::DarkPages, Act::CopyLink, Act::CopyBibtex, Act::More, Act::Help, Act::Filter(Filter::Starred), Act::Page(Page::Feed)] {
+        for act in [Act::Star, Act::NextReadState, Act::Tag, Act::Collection, Act::Note, Act::OpenPdf, Act::DarkPages, Act::FindInPdf, Act::PdfBack, Act::PdfForward, Act::CopyLink, Act::CopyBibtex, Act::More, Act::Help, Act::Filter(Filter::Starred), Act::Page(Page::Feed)] {
             let k = keys_for(&act);
             assert!(sheet.iter().any(|s| s.split(" or ").any(|part| part == k) || *s == k), "{k} for {act:?} is not in the sheet");
         }

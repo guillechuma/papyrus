@@ -86,6 +86,13 @@ static SCENES: &[(&str, fn(&mut App))] = &[
     ("connections", |s| { ready(s); s.tab = Tab::Connections; }),
     ("notes", |s| { ready(s); s.tab = Tab::Notes; }),
     ("pdf", |s| { ready(s); s.tab = Tab::Pdf; }),
+    // Scenes start before the PDF is laid out: with `--at 4`.
+    ("pdf-find", |s| {
+        ready(s);
+        s.show_page(0);
+        s.pdf_find = Some(rune::TextEdit::new("microbiome"));
+        s.pdf_find_changed();
+    }),
     ("reading", |s| { ready(s); s.tab = Tab::Results; s.reading = true; }),
     ("unread", |s| {
         s.set_filter(Filter::Unread);
@@ -302,6 +309,13 @@ static SCENES: &[(&str, fn(&mut App))] = &[
     }),
     ("phone-methods", |s| phone_paper(s, Tab::Methods)),
     ("phone-pdf", |s| phone_paper(s, Tab::Pdf)),
+    ("phone-pdf-find", |s| {
+        phone_paper(s, Tab::Pdf);
+        s.show_page(0);
+        s.show_page(2);
+        s.pdf_find = Some(rune::TextEdit::new("resistance"));
+        s.pdf_find_changed();
+    }),
     ("phone-figures", |s| phone_paper(s, Tab::Figures)),
     ("phone-reread", |s| {
         phone_paper(s, Tab::Overview);

@@ -95,6 +95,9 @@ pub struct CompareRun {
     pub result: Option<Result<(String, PathBuf), String>>,
 }
 
+/// The key of the PDF find bar's field.
+pub const PDF_FIND: &str = "pdf-find-input";
+
 /// A passage taken from the PDF, waiting for its comment.
 pub struct HighlightDraft {
     pub paper: i64,
@@ -211,6 +214,8 @@ pub struct App {
     pub compact: std::cell::Cell<bool>,
     /// How many of the PDF's tiles were ready at the last poll, and how many of them only in draft.
     pub pdf_tiles: (usize, usize),
+    /// What is being looked for in the open PDF; `None` while its find bar is closed.
+    pub pdf_find: Option<TextEdit>,
     /// Has the window poll again.
     pub wake: Option<rune::Waker>,
     /// Whether the app is showing dark, as of the last frame.
@@ -371,6 +376,7 @@ impl App {
             nav: crate::phone::first_screens(),
             compact: Default::default(),
             pdf_tiles: (0, 0),
+            pdf_find: None,
             wake: None,
             dark: std::cell::Cell::new(false),
             show_connect: false,
@@ -869,15 +875,74 @@ impl App {
     pub fn show_page(&mut self, page: usize) {
         self.save_notes();
         self.tab = Tab::Pdf;
+        self.open_pdf_at(page);
+    }
+
+    /// Bring the open paper's PDF to a page. One only just opened has nowhere to go back to.
+    fn open_pdf_at(&mut self, page: usize) {
+        let fresh = self.pdf_for != self.selected;
         self.sync_pdf();
         self.pdf.go_to_page(page);
+        if fresh {
+            self.forget_pdf_places();
+        }
+    }
+
+    /// Nowhere to go back to in the PDF: it was brought to a page, not left for another.
+    pub fn forget_pdf_places(&mut self) {
+        self.pdf.view_mut().nav.history.clear();
+    }
+
+    /// Whether the open paper's PDF is on screen, to look for words in.
+    pub fn pdf_shows(&self) -> bool {
+        self.page == Page::Library && self.tab == Tab::Pdf && (self.paper_open || !self.compact.get()) && self.pdf_for.is_some() && self.pdf_for == self.selected && self.pdf.page_count() > 0
+    }
+
+    /// Open the PDF's find bar, or go to its field with the words there picked, to type others.
+    pub fn open_pdf_find(&mut self, tx: &mut Tx) {
+        if self.pdf_find.is_none() {
+            self.pdf_find = Some(TextEdit::new(""));
+        }
+        tx.focus(PDF_FIND, true);
+    }
+
+    /// Look for what the find bar says; the viewer goes to the first place it is in.
+    pub fn pdf_find_changed(&mut self) {
+        match self.pdf_find.as_ref().map(|f| f.text.trim().to_string()).filter(|q| !q.is_empty()) {
+            Some(q) => self.pdf.search(q),
+            None => self.pdf.clear_search(),
+        }
+    }
+
+    pub fn step_pdf_find(&mut self, forward: bool) {
+        if forward { self.pdf.next_match() } else { self.pdf.prev_match() }
+    }
+
+    /// Close the find bar and its marks. The keys go to the PDF again.
+    pub fn close_pdf_find(&mut self, tx: &mut Tx) {
+        self.pdf_find = None;
+        self.pdf.clear_search();
+        tx.focus("pdf-view-viewport", false);
+    }
+
+    /// What the find bar says of its search.
+    pub fn pdf_find_says(&self) -> String {
+        if self.pdf_find.as_ref().is_none_or(|f| f.text.trim().is_empty()) {
+            return String::new();
+        }
+        match (self.pdf.search_matches(), self.pdf.search_position()) {
+            (0, _) if self.pdf.search_done() => "Not found".into(),
+            (0, _) => "Searching…".into(),
+            (n, Some(i)) => format!("{} of {n}", i + 1),
+            (n, None) => format!("{n}"),
+        }
     }
 
     /// Show a highlight in the PDF: its page, with the passage found.
     pub fn show_highlight(&mut self, page: usize, quote: &str) {
         self.tab = Tab::Pdf;
-        self.sync_pdf();
-        self.pdf.go_to_page(page);
+        self.open_pdf_at(page);
+        self.pdf_find = None;
         // Search for the start of the passage: long quotes span lines the search can't cross.
         let probe: String = quote.split_whitespace().take(8).collect::<Vec<_>>().join(" ");
         self.pdf.search(probe);
@@ -1325,6 +1390,7 @@ impl App {
         }
         self.pdf_for = self.selected;
         self.pdf_touch = Default::default();
+        self.pdf_find = None;
         let path = self.selected_paper().and_then(|p| p.pdf.as_ref()).map(|rel| self.root.join(rel));
         if let Some(id) = self.selected.filter(|_| path.is_some() && self.on_home_base()) {
             self.fetch_files(id);
