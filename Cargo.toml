@@ -14,9 +14,9 @@ papyrus-server = { path = "crates/server" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae" }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae" }
-reader-core = { git = "https://github.com/anomalyco/darkline", rev = "07a5e3433074269014824557a313dc3bcca86cf6", default-features = false }
-reader-export = { git = "https://github.com/anomalyco/darkline", rev = "07a5e3433074269014824557a313dc3bcca86cf6", default-features = false }
-reader-rune-view = { git = "https://github.com/anomalyco/darkline", rev = "07a5e3433074269014824557a313dc3bcca86cf6", default-features = false }
+reader-core = { git = "https://github.com/anomalyco/darkline", rev = "0cbd20a192593a9903e823fcc494e093364c5dfb", default-features = false }
+reader-export = { git = "https://github.com/anomalyco/darkline", rev = "0cbd20a192593a9903e823fcc494e093364c5dfb", default-features = false }
+reader-rune-view = { git = "https://github.com/anomalyco/darkline", rev = "0cbd20a192593a9903e823fcc494e093364c5dfb", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -33,12 +33,12 @@ codegen-units = 16
 # Darkline patches its PDF dependencies (vendor/*.patch in its repo); use the same sources.
 # After moving to another rev, take over its list: without a new entry it may not compile.
 [patch.crates-io]
-hayro-syntax = { git = "https://github.com/anomalyco/darkline", rev = "07a5e3433074269014824557a313dc3bcca86cf6" }
-hayro-interpret = { git = "https://github.com/anomalyco/darkline", rev = "07a5e3433074269014824557a313dc3bcca86cf6" }
-hayro-font = { git = "https://github.com/anomalyco/darkline", rev = "07a5e3433074269014824557a313dc3bcca86cf6" }
-hayro-cmap = { git = "https://github.com/anomalyco/darkline", rev = "07a5e3433074269014824557a313dc3bcca86cf6" }
-hayro-jpeg2000 = { git = "https://github.com/anomalyco/darkline", rev = "07a5e3433074269014824557a313dc3bcca86cf6" }
-hayro-jbig2 = { git = "https://github.com/anomalyco/darkline", rev = "07a5e3433074269014824557a313dc3bcca86cf6" }
-zune-jpeg = { git = "https://github.com/anomalyco/darkline", rev = "07a5e3433074269014824557a313dc3bcca86cf6" }
-vello_common = { git = "https://github.com/anomalyco/darkline", rev = "07a5e3433074269014824557a313dc3bcca86cf6" }
-vello_cpu = { git = "https://github.com/anomalyco/darkline", rev = "07a5e3433074269014824557a313dc3bcca86cf6" }
+hayro-syntax = { git = "https://github.com/anomalyco/darkline", rev = "0cbd20a192593a9903e823fcc494e093364c5dfb" }
+hayro-interpret = { git = "https://github.com/anomalyco/darkline", rev = "0cbd20a192593a9903e823fcc494e093364c5dfb" }
+hayro-font = { git = "https://github.com/anomalyco/darkline", rev = "0cbd20a192593a9903e823fcc494e093364c5dfb" }
+hayro-cmap = { git = "https://github.com/anomalyco/darkline", rev = "0cbd20a192593a9903e823fcc494e093364c5dfb" }
+hayro-jpeg2000 = { git = "https://github.com/anomalyco/darkline", rev = "0cbd20a192593a9903e823fcc494e093364c5dfb" }
+hayro-jbig2 = { git = "https://github.com/anomalyco/darkline", rev = "0cbd20a192593a9903e823fcc494e093364c5dfb" }
+zune-jpeg = { git = "https://github.com/anomalyco/darkline", rev = "0cbd20a192593a9903e823fcc494e093364c5dfb" }
+vello_common = { git = "https://github.com/anomalyco/darkline", rev = "0cbd20a192593a9903e823fcc494e093364c5dfb" }
+vello_cpu = { git = "https://github.com/anomalyco/darkline", rev = "0cbd20a192593a9903e823fcc494e093364c5dfb" }
