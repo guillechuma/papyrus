@@ -3,7 +3,8 @@
 use crate::worker::{Cmd, Ev, Snapshot, Worker};
 use papyrus_core::{Paper, ReadState, Reference, Status, SummaryVersion};
 use reader_rune_view::PdfView;
-use reader_rune_view::reader_core::PageTheme;
+use papyrus_core::linked::Link;
+use reader_rune_view::reader_core::{LinkTarget, PageLink, PageTheme};
 use rune::{TextEdit, Tx};
 use rune_kit::shell::PaneState;
 use std::collections::{HashMap, HashSet};
@@ -110,6 +111,16 @@ pub struct Find {
     pub query: String,
     /// None while looking.
     pub found: Option<Result<Vec<papyrus_core::fetch::Found>, String>>,
+}
+
+/// A link inside the PDF with the pointer on it.
+pub struct PdfLink {
+    pub at: crate::images::LinkAt,
+    pub link: Link,
+    /// When the pointer came to it, on the app's clock.
+    pub since: f64,
+    /// How the PDF stood then.
+    view: ([f32; 2], f32, [f32; 4]),
 }
 
 pub struct App {
@@ -265,6 +276,10 @@ pub struct App {
     pub place_due: Option<f64>,
     /// The link the pointer is on in a digest: its URL, where it is, and since when.
     pub link_hover: Option<(String, [f32; 4], f64)>,
+    /// The link inside the PDF under the pointer, and what those lead to.
+    pub pdf_link: Option<PdfLink>,
+    pub pdf_links: crate::images::Links,
+    pub pdf_link_loading: Option<crate::images::LinkAt>,
     /// A cached None is an unavailable page, not another request on every poll.
     pub page_previews: crate::images::Previews,
     preview_loading: Option<(i64, usize)>,
@@ -401,6 +416,9 @@ impl App {
             was_held: false,
             undo: None,
             link_hover: None,
+            pdf_link: None,
+            pdf_links: crate::images::Links::links(),
+            pdf_link_loading: None,
             list_scroll: Default::default(),
             detail_scroll: Default::default(),
             tab_shown: None,
@@ -1289,6 +1307,11 @@ impl App {
                         self.page_previews.finish((id, page), px);
                     }
                 }
+                Ev::LinkPreview(at, linked) => {
+                    if self.pdf_link_loading.take() == Some(at) && self.pdf_for == Some(at.0) {
+                        self.pdf_links.insert(at, linked);
+                    }
+                }
                 Ev::Contents(id, r) => {
                     // One asked for since, for another paper, is still to come.
                     if self.contents_loading == Some(id) {
@@ -1362,6 +1385,7 @@ impl App {
     fn invalidate_images(&mut self, id: i64) {
         self.figures.remove(&id);
         self.page_previews.retain(|(paper, _), _| *paper != id);
+        self.pdf_links.retain(|(paper, ..), _| *paper != id);
     }
 
     /// A paper's reading ended: say so, here or through the system.
@@ -1493,6 +1517,51 @@ impl App {
         std::mem::replace(&mut self.pdf_tiles, now) != now
     }
 
+    /// The pointer is at `at`, in the PDF viewer's points; or it left.
+    pub fn point_at_pdf(&mut self, at: Option<[f32; 2]>) {
+        let was = self.pdf_link.take();
+        let (Some([x, y]), Some(id), Some(doc)) = (at, self.pdf_for, self.pdf.document().cloned()) else { return };
+        let Some((from, _)) = self.pdf.view().hit_page(x, y) else { return };
+        let Some(PageLink { rect, target: LinkTarget::Page { page, top }, .. }) = self.pdf.view_mut().link_at(&doc, x, y) else { return };
+        let key = (id, from, [rect[0] as i32, rect[1] as i32]);
+        let since = was.filter(|l| l.at == key).map_or(self.now, |l| l.since);
+        self.pdf_link = Some(PdfLink { at: key, link: Link { from, rect, page, top }, since, view: self.pdf_view() });
+    }
+
+    /// Where the PDF stands: a preview goes once this changes.
+    fn pdf_view(&self) -> ([f32; 2], f32, [f32; 4]) {
+        (self.pdf.scroll(), self.pdf.zoom(), self.pdf.bounds())
+    }
+
+    /// Where the link under the pointer is in the window: left, top, width and height.
+    pub fn pdf_link_rect(&self, l: &PdfLink) -> [f32; 4] {
+        let ([sx, sy], zoom, [left, top, ..]) = l.view;
+        let page = self.pdf.view().layout.page_rect(l.link.from);
+        let [x0, y0, x1, y1] = l.link.rect;
+        [left + page.x0 + x0 * zoom - sx, top + page.y0 + y0 * zoom - sy, (x1 - x0) * zoom, (y1 - y0) * zoom]
+    }
+
+    /// Fetch what the link under the pointer leads to once it has rested there; forget the link
+    /// once the PDF moves under it. Returns whether to draw again.
+    fn keep_pdf_link(&mut self, tx: &mut Tx) -> bool {
+        let Some(l) = &self.pdf_link else { return false };
+        if self.tab != Tab::Pdf || self.pdf_for != Some(l.at.0) || l.view != self.pdf_view() {
+            self.pdf_link = None;
+            return true;
+        }
+        let due = l.since + crate::ui::preview::DELAY;
+        if self.now < due {
+            tx.wake_at(due);
+            return false;
+        }
+        if self.pdf_link_loading.is_none() && self.pdf_links.get(&l.at).is_none() && let Some(doc) = self.pdf.document().cloned() {
+            let (at, link) = (l.at, l.link);
+            self.pdf_link_loading = Some(at);
+            self.send(Cmd::LinkPreview(at, doc, link));
+        }
+        true
+    }
+
     /// Keep the pages in step with the setting and the system's appearance.
     pub fn keep_page_theme(&mut self) -> bool {
         let theme = PageTheme::from_dark(self.dark.get() && self.snap.config.dark_pages);
@@ -1551,6 +1620,7 @@ impl App {
                 changed = true;
             }
         }
+        changed |= self.keep_pdf_link(tx);
         if let Some(at) = self.undo.as_ref().map(|p| p.at) {
             if now >= at {
                 self.commit_removal();

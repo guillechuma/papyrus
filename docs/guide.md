@@ -21,6 +21,9 @@ it, see the [README](../README.md).
   list of the PDF's sections and tables. Click one to go to it. The button beside a table copies it as
   CSV. When a PDF has no bookmarks the sections are found from its headings, and tables are rebuilt from
   where their words stand, so check a copied table against the page. Only tables with a caption are listed.
+- **See where a link leads.** In a PDF whose citations are links, rest the pointer on one to read the
+  reference without leaving the page. A link to a figure shows the figure; any other shows the place it
+  goes to. PDFs without such links have none to show.
 - **Back in the PDF.** After following a link or a page reference in a PDF, press ⌘[ or the arrow over it
   to return to where you were, and ⌘] to go forward again. Links to the web open in your browser.
 - **Ask.** Press ⌘K to ask a question across your library; the answer cites the papers. You can ask

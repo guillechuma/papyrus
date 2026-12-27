@@ -40,6 +40,7 @@ Pi, can hold the library and do the reading for all your devices.
 - Every finding and number says which PDF page it is on. Click it to check it at the source.
 - Figures are cut out with their captions, to browse and zoom.
 - Read the PDF itself, with its contents beside it, dark pages, find, and highlights with comments.
+- Rest the pointer on a citation in the PDF to read the reference, or on "Fig. 2" to see the figure.
 - Copy a table from a PDF as CSV.
 - Read a paper again with another model or thinking level; earlier readings are kept.
 

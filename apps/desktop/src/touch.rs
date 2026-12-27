@@ -312,6 +312,20 @@ pub fn fingers(view: El, key: &str, back: bool) -> El {
         }
         true
     });
+    // A mouse resting on a link sees where it leads.
+    let pane = pane
+        .on_pointer_move_local(|s: &mut App, p, tx: &mut Tx| {
+            let was = s.pdf_link.as_ref().map(|l| l.at);
+            s.point_at_pdf((!p.pressing).then_some([p.x, p.y]));
+            if s.pdf_link.as_ref().map(|l| l.at) == was {
+                tx.live_only();
+            }
+        })
+        .on_hover_change(|s: &mut App, inside: bool, _: &mut Tx| {
+            if !inside {
+                s.point_at_pdf(None);
+            }
+        });
     if !back {
         return pane;
     }
@@ -693,6 +707,35 @@ mod tests {
         assert!(p.rt.state.contents_open && p.rt.state.pdf.current_page() == 4);
         press(&mut p, rune::Key::Escape, false);
         assert!(!p.rt.state.contents_open && p.rt.state.paper_open, "Esc closed the list, not the paper");
+    }
+
+    #[test]
+    fn a_link_in_the_pdf_shows_where_it_leads() {
+        let mut p = Phone::sized("leads", (1360.0, 860.0));
+        let r = p.rt.state.pdf.view().layout.page_rect(0);
+        let [left, top, ..] = p.rt.state.pdf.bounds();
+        let at = (left + r.x0 + r.width() * 0.5, top + r.y0 + r.height() * (792.0 - 410.0) / 792.0);
+        p.rt.pointer_move(at.0, at.1);
+        p.wait(0.2);
+        assert!(p.rt.state.pdf_link.is_some() && p.rt.state.pdf_link_loading.is_none(), "not before the pointer rests");
+        let [x, y, w, h] = p.rt.state.pdf_link_rect(p.rt.state.pdf_link.as_ref().unwrap());
+        assert!(x < at.0 && at.0 < x + w && y < at.1 && at.1 < y + h, "the card stands by the link");
+        p.wait(0.3);
+        let l = p.rt.state.pdf_link.as_ref().unwrap();
+        assert_eq!((l.link.from, l.link.page), (0, 2));
+        assert_eq!(p.rt.state.pdf_link_loading, Some(l.at));
+        // Scrolled away under a still pointer, and then the pointer gone.
+        p.rt.state.pdf.scroll_by(0.0, 200.0);
+        p.wait(0.1);
+        assert!(p.rt.state.pdf_link.is_none());
+        p.rt.state.pdf.scroll_by(0.0, -200.0);
+        p.wait(0.1);
+        p.rt.pointer_move(at.0 + 1.0, at.1);
+        p.frame();
+        assert!(p.rt.state.pdf_link.is_some());
+        p.rt.pointer_leave();
+        p.frame();
+        assert!(p.rt.state.pdf_link.is_none());
     }
 
     #[test]

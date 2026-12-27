@@ -68,6 +68,8 @@ pub enum Cmd {
     SyncNow,
     /// A small picture of a PDF page (zero-based), for a `[p. N]` preview.
     PagePreview(i64, usize),
+    /// What a link inside a paper's open PDF leads to.
+    LinkPreview(crate::images::LinkAt, reader_rune_view::reader_core::Document, papyrus_core::linked::Link),
     /// The sections and tables of a paper's PDF.
     LoadContents(i64),
     /// (paper, page, quote, comment)
@@ -126,6 +128,7 @@ pub enum Ev {
     Refs(i64, Result<Vec<Reference>, String>),
     Figures(i64, Result<Vec<Shown>, String>),
     PagePreview(i64, usize, Option<rune::Pixels>),
+    LinkPreview(crate::images::LinkAt, Option<crate::images::Linked>),
     Contents(i64, Result<papyrus_core::contents::Contents, String>),
     /// A paper's files came from the home base, or couldn't.
     Files(i64, Result<(), String>),
@@ -706,6 +709,16 @@ pub fn start(root: PathBuf, queue: Arc<Queue>, sync: bool, wake: impl Fn() + Sen
                                 });
                                 false
                             }
+                            Cmd::LinkPreview(at, doc, link) => {
+                                let figures = lib.db.paper(at.0).ok().map(|p| lib.figures_dir(&p.key));
+                                let ev = ev_tx.clone();
+                                let wake = wake.clone();
+                                std::thread::spawn(move || {
+                                    let _ = ev.send(Ev::LinkPreview(at, linked(&doc, &link, figures.as_deref())));
+                                    wake();
+                                });
+                                false
+                            }
                             Cmd::LoadContents(id) => {
                                 let pdf = lib.db.paper(id).ok().and_then(|p| lib.pdf_path(&p));
                                 let ev = ev_tx.clone();
@@ -976,6 +989,52 @@ pub fn load_figures(root: &std::path::Path, id: i64, again: bool) -> anyhow::Res
         .collect())
 }
 
+/// What a link leads to: the figure it names, if that was found, or the place in the PDF.
+fn linked(doc: &reader_rune_view::reader_core::Document, link: &papyrus_core::linked::Link, figures: Option<&std::path::Path>) -> Option<crate::images::Linked> {
+    use papyrus_core::linked;
+    // Twice the card's width, for a sharp picture on a Retina screen.
+    let wide = 2 * crate::ui::preview::WIDTH as u32;
+    let found = figures.and_then(|dir| Some((dir, papyrus_core::figures::load(dir)?)));
+    let figure = found.as_ref().and_then(|(dir, all)| {
+        let f = linked::figure(doc, link, all)?;
+        let (w, h, rgba) = decode_png(&std::fs::read(dir.join(&f.file)).ok()?)?;
+        let (w, h, rgba) = shrink(w, h, rgba, wide);
+        Some(crate::images::Linked { pixels: rune::Pixels::from_rgba(w, h, rgba), figure: Some(f.label.clone()), points: w as f32 })
+    });
+    figure.or_else(|| {
+        let e = linked::excerpt(doc, link, wide)?;
+        Some(crate::images::Linked { pixels: rune::Pixels::from_rgba(e.width, e.height, e.rgba), figure: None, points: e.points })
+    })
+}
+
+/// An opaque picture brought down to `to` pixels wide, each the mean of those it stands for: drawn
+/// small from its full size, a figure's lines and letters break up.
+fn shrink(w: u32, h: u32, rgba: Vec<u8>, to: u32) -> (u32, u32, Vec<u8>) {
+    if w <= to || to == 0 {
+        return (w, h, rgba);
+    }
+    let (nw, nh) = (to, ((u64::from(h) * u64::from(to)).div_ceil(u64::from(w)) as u32).max(1));
+    let span = |i: u32, n: u32, of: u32| {
+        let at = |i: u32| (u64::from(i) * u64::from(of) / u64::from(n)) as usize;
+        at(i)..at(i + 1).max(at(i) + 1)
+    };
+    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    for y in 0..nh {
+        for x in 0..nw {
+            let (mut sum, mut n) = ([0u32; 4], 0);
+            for sy in span(y, nh, h) {
+                for sx in span(x, nw, w) {
+                    let i = (sy * w as usize + sx) * 4;
+                    sum.iter_mut().zip(&rgba[i..i + 4]).for_each(|(s, v)| *s += u32::from(*v));
+                    n += 1;
+                }
+            }
+            out.extend(sum.map(|s| (s / n) as u8));
+        }
+    }
+    (nw, nh, out)
+}
+
 /// A PNG as RGBA8.
 fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -997,6 +1056,15 @@ fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_shrinks_to_the_mean_of_its_pixels() {
+        let row = |v: [u8; 4]| v.iter().flat_map(|&g| [g, g, g, 255]).collect::<Vec<u8>>();
+        let px = [row([0, 100, 200, 200]), row([100, 200, 0, 0])].concat();
+        assert_eq!(shrink(4, 2, px.clone(), 2), (2, 1, vec![100, 100, 100, 255, 100, 100, 100, 255]));
+        assert_eq!(shrink(4, 2, px.clone(), 9).2, px, "never made larger");
+        assert_eq!(shrink(5, 1, vec![7; 20], 3).2, [7; 12]);
+    }
 
     #[test]
     fn notes_typed_over_ones_that_were_not_saved_start_from_the_last_that_were() {

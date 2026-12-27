@@ -8,6 +8,9 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 pub type Previews = Cache<(i64, usize), Option<Pixels>>;
+/// By paper, and the link in its PDF: the page it is on, and its left and top there.
+pub type LinkAt = (i64, usize, [i32; 2]);
+pub type Links = Cache<LinkAt, Option<Linked>>;
 pub type Figures = Cache<i64, Result<Vec<Shown>, String>>;
 
 const MIB: usize = 1024 * 1024;
@@ -26,6 +29,21 @@ impl Previews {
 
     pub fn finish(&mut self, key: (i64, usize), px: Option<Pixels>) {
         self.insert(key, px.filter(|p| bytes(p) <= PREVIEW_BYTES));
+    }
+}
+
+/// What a link inside a PDF leads to.
+pub struct Linked {
+    pub pixels: Pixels,
+    /// The figure it is, when it is one.
+    pub figure: Option<String>,
+    /// How wide it is on its page, in points.
+    pub points: f32,
+}
+
+impl Links {
+    pub fn links() -> Self {
+        Self::new(PREVIEW_BYTES, 64, |l| l.as_ref().map_or(0, |l| bytes(&l.pixels)))
     }
 }
 
